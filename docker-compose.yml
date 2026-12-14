@@ -13,3 +13,44 @@ services:
       - NODE_ENV=production
       - TZ=Europe/Dublin
       - DOCKER_CONTAINER=1
+      - HEIMDALL_ENRICHMENT_WORKER_URL=http://enrichment-worker:8090
+    depends_on:
+      enrichment-worker:
+        condition: service_healthy
+    networks:
+      - default
+      - heimdall_internal
+
+  enrichment-worker:
+    build: ./services/enrichment-worker
+    container_name: heimdall-enrichment-worker
+    restart: unless-stopped
+    cpu_shares: 256
+    mem_limit: 2g
+    volumes:
+      - ./data/models:/app/models
+    environment:
+      - OMP_NUM_THREADS=2
+      - ORT_INTRA_OP_NUM_THREADS=2
+      - ORT_INTER_OP_NUM_THREADS=1
+      - REMBG_MODEL=u2net_cloth_seg
+      - ONNX_IDLE_UNLOAD_SEC=180
+      - U2NET_HOME=/app/models
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health').read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - heimdall_internal
+
+networks:
+  heimdall_internal:
+    internal: true

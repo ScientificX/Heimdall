@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useImageLightbox } from "@/components/ImageLightbox";
+import { OnboardingEnrichmentView } from "@/components/OnboardingEnrichmentView";
 import { extractGarmentProfileFromFile, type ExtractedScreenshotProfile } from "@/lib/screenshot-oklch";
 import type {
   ClosetAnalyticsReport,
@@ -13,11 +14,13 @@ import type {
   OrphanDiagnosisItem,
   PatternType,
   ScoredOutfit,
+  StylePackId,
 } from "@/lib/types";
 
 interface ClosetAndSimulatorProps {
   garments: Garment[];
   studioCutoutDefault: boolean;
+  stylePack?: StylePackId;
   query?: string;
   onQueryChange?: (q: string) => void;
   catFilter?: string;
@@ -175,6 +178,7 @@ const BATCH_STEP = 36;
 export function ClosetAndSimulator({
   garments,
   studioCutoutDefault,
+  stylePack = "menswear",
   query: controlledQuery,
   onQueryChange,
   catFilter: controlledCatFilter,
@@ -190,7 +194,9 @@ export function ClosetAndSimulator({
   onUploaded,
 }: ClosetAndSimulatorProps) {
   const { openLightbox } = useImageLightbox();
-  const [closetSection, setClosetSection] = useState<"wardrobe" | "analytics" | "simulator">(
+  const [closetSection, setClosetSection] = useState<
+    "wardrobe" | "analytics" | "simulator" | "enrich"
+  >(
     controlledAnalyticsTab && controlledAnalyticsTab !== "orphans" ? "analytics" : "wardrobe"
   );
   const [internalQuery, setInternalQuery] = useState("");
@@ -260,10 +266,15 @@ export function ClosetAndSimulator({
   // Camera / File Upload Form State
   const [showUpload, setShowUpload] = useState(false);
   const [uploadName, setUploadName] = useState("");
-  const [uploadCat, setUploadCat] = useState<GarmentCategory>("trousers");
-  const [uploadColor, setUploadColor] = useState<ColorFamily>("grey");
+  const [uploadCat, setUploadCat] = useState<GarmentCategory | "auto">("auto");
+  const [uploadColor, setUploadColor] = useState<ColorFamily | "auto">("auto");
   const [uploadCost, setUploadCost] = useState("150");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadAutoTag, setUploadAutoTag] = useState(true);
+  const [uploadRunCutout, setUploadRunCutout] = useState(true);
+  const [uploadOklchProfile, setUploadOklchProfile] = useState<ExtractedScreenshotProfile | null>(
+    null
+  );
   const [uploading, setUploading] = useState(false);
 
   const incomingCount = useMemo(
@@ -419,6 +430,18 @@ export function ClosetAndSimulator({
     simulatorRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
   };
 
+  async function handleSingleUploadFilePick(file: File | null) {
+    setUploadFile(file);
+    setUploadOklchProfile(null);
+    if (!file) return;
+    try {
+      const profile = await extractGarmentProfileFromFile(file);
+      setUploadOklchProfile(profile);
+    } catch {
+      // ignore non-decodable previews cleanly
+    }
+  }
+
   async function handleUploadSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!uploadFile) return;
@@ -426,17 +449,44 @@ export function ClosetAndSimulator({
     try {
       const fd = new FormData();
       fd.append("file", uploadFile);
-      fd.append("name", uploadName || "New Wardrobe Piece");
+      if (uploadName.trim()) {
+        fd.append("name", uploadName.trim());
+      }
       fd.append("category", uploadCat);
-      fd.append("subcategory", uploadCat === "trousers" ? "wool_flannel" : "dress_shirt");
+      if (uploadCat !== "auto") {
+        fd.append("subcategory", uploadCat === "trousers" ? "wool_flannel" : "dress_shirt");
+      }
       fd.append("colorFamily", uploadColor);
-      fd.append("primaryColor", uploadColor.replace("_", " "));
-      fd.append("costEur", uploadCost);
-      await fetch("/api/upload", { method: "POST", body: fd });
-      setShowUpload(false);
-      setUploadFile(null);
-      setUploadName("");
-      await onUploaded();
+      if (uploadColor !== "auto") {
+        fd.append("primaryColor", uploadColor.replace("_", " "));
+      }
+      if (uploadCost.trim()) {
+        fd.append("costEur", uploadCost.trim());
+      }
+      fd.append("autoTag", uploadAutoTag ? "1" : "0");
+      fd.append("runCutout", uploadRunCutout ? "1" : "0");
+      if (uploadOklchProfile) {
+        fd.append(
+          "clientOklchProfile",
+          JSON.stringify({
+            dominantHex: uploadOklchProfile.dominantHex,
+            oklch: uploadOklchProfile.oklch,
+            colorFamily: uploadOklchProfile.colorFamily,
+            primaryColor: uploadOklchProfile.primaryColor,
+            undertone: uploadOklchProfile.undertone,
+            value: uploadOklchProfile.value,
+            swatches: uploadOklchProfile.swatches,
+          })
+        );
+      }
+      const res = await fetch("/api/upload", { method: "POST", body: fd });
+      if (res.ok) {
+        setShowUpload(false);
+        setUploadFile(null);
+        setUploadOklchProfile(null);
+        setUploadName("");
+        await onUploaded();
+      }
     } finally {
       setUploading(false);
     }
@@ -462,22 +512,27 @@ export function ClosetAndSimulator({
                   ? `Studio Wardrobe (${filtered.length})`
                   : closetSection === "analytics"
                     ? "Utilization, CPW & Orphan Gaps"
-                    : "Purchase Unlock Simulator"}
+                    : closetSection === "enrich"
+                      ? "Bulk ZIP Import & Studio Enrichment"
+                      : "Purchase Unlock Simulator"}
               </h2>
               <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
                 {closetSection === "wardrobe"
                   ? `${garments.length} CATALOGED PIECES WITH STUDIO CUTOUTS, OKLCH SWATCHES & WEAR TELEMETRY.`
                   : closetSection === "analytics"
                     ? "SCANS ALL WEARABLE PIECES ACROSS MODES TO ISOLATE WORKHORSES, CPW & BOTTLENECKS."
-                    : "DROP STORE SCREENSHOT OR CONFIGURE WEAVE & EUR PRICE TO SIMULATE 90+ SCORE UNLOCKS."}
+                    : closetSection === "enrich"
+                      ? "UPLOAD ZIP OR BATCH PHOTOS FOR 3×3 VLM TAGGING, 800×960 CUTOUTS & INTERACTIVE REVIEW."
+                      : "DROP STORE SCREENSHOT OR CONFIGURE WEAVE & EUR PRICE TO SIMULATE 90+ SCORE UNLOCKS."}
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] w-full lg:w-auto shrink-0">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] w-full lg:w-auto shrink-0">
               {[
                 { id: "wardrobe" as const, code: "01", label: "WARDROBE", shortLabel: "CLOSET" },
                 { id: "analytics" as const, code: "02", label: "ANALYTICS", shortLabel: "STATS" },
                 { id: "simulator" as const, code: "03", label: "SIMULATOR", shortLabel: "SIM" },
+                { id: "enrich" as const, code: "04", label: "ENRICH / ZIP", shortLabel: "IMPORT" },
               ].map((sec) => {
                 const active = closetSection === sec.id;
                 return (
@@ -1430,10 +1485,46 @@ export function ClosetAndSimulator({
       )}
 
       {/* =================================================================== */}
+      {/* 2B. BULK ENRICHMENT & REVIEW GRID                                   */}
+      {/* =================================================================== */}
+      {closetSection === "enrich" && (
+        <OnboardingEnrichmentView
+          stylePack={stylePack}
+          onCommitted={async () => {
+            await onUploaded();
+            setClosetSection("wardrobe");
+          }}
+        />
+      )}
+
+      {/* =================================================================== */}
       {/* 3. STUDIO DIGITAL CLOSET MATRIX                                     */}
       {/* =================================================================== */}
       {closetSection === "wardrobe" && (
         <div className="space-y-4">
+          {garments.length === 0 && (
+            <section className="swiss-grid">
+              <div className="swiss-cell swiss-cell--panel p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border border-[var(--signal-primary)]">
+                <div>
+                  <div className="text-xs font-bold uppercase text-[var(--signal-primary-ink)]">
+                    EMPTY CLOSET // IMPORT YOUR WARDROBE IN ONE BATCH
+                  </div>
+                  <p className="text-xs text-[var(--ink-secondary)] mt-1">
+                    Upload a ZIP or multi-photo batch to auto-tag garments ({stylePack.toUpperCase()})
+                    and extract transparent 800×960 studio cutouts + OKLCH swatches.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setClosetSection("enrich")}
+                  className="action-cell action-cell--volt px-4 py-2 text-xs font-bold"
+                >
+                  OPEN BULK IMPORT &amp; REVIEW -&gt;
+                </button>
+              </div>
+            </section>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               {incomingCount > 0 && (
@@ -1454,13 +1545,22 @@ export function ClosetAndSimulator({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowUpload(!showUpload)}
-              className="action-cell action-cell--volt py-2 px-3.5 text-xs"
-            >
-              {showUpload ? "CLOSE UPLOAD [X]" : "ADD GARMENT [+]"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setClosetSection("enrich")}
+                className="action-cell action-cell--cyan py-2 px-3 text-xs"
+              >
+                IMPORT ZIP / BATCH [+]
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUpload(!showUpload)}
+                className="action-cell action-cell--volt py-2 px-3.5 text-xs"
+              >
+                {showUpload ? "CLOSE UPLOAD [X]" : "ADD GARMENT [+]"}
+              </button>
+            </div>
           </div>
 
           {showUpload && (
@@ -1468,100 +1568,143 @@ export function ClosetAndSimulator({
               <div className="swiss-cell swiss-cell--panel p-0">
                 <div className="cap-strip cap-strip--cyan">
                   <span>INGEST NEW OWNED GARMENT</span>
-                  <span>[PHOTO -&gt; CATALOG]</span>
+                  <span>[CUTOUT + OKLCH + VLM]</span>
                 </div>
                 <form
                   onSubmit={handleUploadSubmit}
-                  className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
+                  className="p-4 space-y-3"
                 >
-                  <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                      PHOTO FILE
-                    </label>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      required
-                      onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                      className="mt-1 block w-full text-xs text-[var(--ink-secondary)]"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                    <div>
+                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        PHOTO FILE
+                      </label>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        required
+                        onChange={(e) => void handleSingleUploadFilePick(e.target.files?.[0] || null)}
+                        className="mt-1 block w-full text-xs text-[var(--ink-secondary)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        ITEM NAME {uploadAutoTag ? "(OPTIONAL W/ AI)" : ""}
+                      </label>
+                      <input
+                        value={uploadName}
+                        onChange={(e) => setUploadName(e.target.value)}
+                        placeholder={uploadAutoTag ? "Auto-detect or enter name" : "e.g. Mid-Grey Flannels"}
+                        required={!uploadAutoTag}
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        CATEGORY
+                      </label>
+                      <select
+                        value={uploadCat}
+                        onChange={(e) => setUploadCat(e.target.value as GarmentCategory | "auto")}
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="auto">Auto (AI Detect)</option>
+                        <option value="trousers">Trousers</option>
+                        <option value="shirt">Shirt</option>
+                        <option value="polo_tee">Polo / Tee</option>
+                        <option value="knitwear">Knitwear</option>
+                        <option value="blazer_suit">Blazer / Suit</option>
+                        <option value="outerwear">Outerwear</option>
+                        <option value="footwear">Footwear</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        COLOUR FAMILY
+                      </label>
+                      <select
+                        value={uploadColor}
+                        onChange={(e) => setUploadColor(e.target.value as ColorFamily | "auto")}
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="auto">Auto (OKLCH Extract)</option>
+                        {[
+                          "grey",
+                          "charcoal",
+                          "navy",
+                          "white",
+                          "black",
+                          "cream_stone",
+                          "brown",
+                          "tan_camel",
+                          "light_blue",
+                          "mid_blue",
+                          "green",
+                          "olive",
+                          "burgundy_plum",
+                          "pink",
+                          "rust_terracotta",
+                        ].map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        PRICE (€)
+                      </label>
+                      <input
+                        type="number"
+                        value={uploadCost}
+                        onChange={(e) => setUploadCost(e.target.value)}
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
+                    <button type="submit" disabled={uploading} className="action-cell action-cell--volt py-2 px-3 text-xs justify-center">
+                      {uploading ? "[ENRICHING & SAVING...]" : "SAVE TO CLOSET ->"}
+                    </button>
                   </div>
-                  <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                      ITEM NAME
-                    </label>
-                    <input
-                      value={uploadName}
-                      onChange={(e) => setUploadName(e.target.value)}
-                      placeholder="e.g. Suitsupply Mid-Grey Flannels"
-                      required
-                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
-                    />
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-grid)] text-xs">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={uploadRunCutout}
+                          onChange={(e) => setUploadRunCutout(e.target.checked)}
+                          className="accent-[var(--signal-primary)]"
+                        />
+                        STUDIO 800×960 CUTOUT SEGMENTATION
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={uploadAutoTag}
+                          onChange={(e) => setUploadAutoTag(e.target.checked)}
+                          className="accent-[var(--signal-primary)]"
+                        />
+                        AI VISION AUTO-TAG ({stylePack.toUpperCase()})
+                      </label>
+                    </div>
+
+                    {uploadOklchProfile && (
+                      <div className="flex items-center gap-2 text-[10px] text-[var(--ink-secondary)]">
+                        <span>CLIENT OKLCH: {uploadOklchProfile.primaryColor.toUpperCase()}</span>
+                        <div className="flex items-center gap-1">
+                          {uploadOklchProfile.swatches.slice(0, 3).map((sw, idx) => (
+                            <span
+                              key={idx}
+                              className="w-3 h-3 border border-[var(--border-strong)]"
+                              style={{ backgroundColor: sw.hex }}
+                              title={sw.hex}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                      CATEGORY
-                    </label>
-                    <select
-                      value={uploadCat}
-                      onChange={(e) => setUploadCat(e.target.value as GarmentCategory)}
-                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="trousers">Trousers</option>
-                      <option value="shirt">Shirt</option>
-                      <option value="polo_tee">Polo / Tee</option>
-                      <option value="knitwear">Knitwear</option>
-                      <option value="blazer_suit">Blazer / Suit</option>
-                      <option value="outerwear">Outerwear</option>
-                      <option value="footwear">Footwear</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                      COLOUR FAMILY
-                    </label>
-                    <select
-                      value={uploadColor}
-                      onChange={(e) => setUploadColor(e.target.value as ColorFamily)}
-                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
-                    >
-                      {[
-                        "grey",
-                        "charcoal",
-                        "navy",
-                        "white",
-                        "black",
-                        "cream_stone",
-                        "brown",
-                        "tan_camel",
-                        "light_blue",
-                        "mid_blue",
-                        "green",
-                        "olive",
-                        "burgundy_plum",
-                        "pink",
-                        "rust_terracotta",
-                      ].map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                      PRICE (€)
-                    </label>
-                    <input
-                      type="number"
-                      value={uploadCost}
-                      onChange={(e) => setUploadCost(e.target.value)}
-                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs tabular-nums"
-                    />
-                  </div>
-                  <button type="submit" disabled={uploading} className="action-cell action-cell--volt py-2 px-3 text-xs justify-center">
-                    {uploading ? "[SAVING...]" : "SAVE TO CLOSET ->"}
-                  </button>
                 </form>
               </div>
             </section>

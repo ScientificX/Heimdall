@@ -668,3 +668,87 @@ export interface ClosetAnalyticsReport {
   }[];
   orphanDiagnostics: OrphanDiagnosisItem[];
 }
+
+export type EnrichmentJobStatus =
+  | "queued"
+  | "normalizing"
+  | "tagging"
+  | "segmenting"
+  | "awaiting_review"
+  | "committed"
+  | "failed";
+
+export type EnrichmentSegmentationMethod = "auto" | "onnx" | "oklab";
+
+export interface EnrichmentWorkerHealth {
+  ok: boolean;
+  workerUrl: string;
+  onnxEnabled?: boolean;
+  onnxLoaded?: boolean;
+  modelName?: string;
+  idleUnloadSec?: number;
+  error?: string;
+}
+
+export interface EnrichmentItemDraft {
+  itemId: string;
+  originalFilename: string;
+  sheetIndex: number;
+  cellLabel: string;
+  deltaFromPrevSec: number | null;
+  stagingCardPath: string;
+  stagingCutoutPath: string;
+  imageVersion: number;
+  rotationCw: number;
+  segmented: boolean;
+  segmentationMethod: "onnx" | "oklab" | "none";
+  fgRatio: number;
+  tagSource: "vlm" | "fallback";
+  included: boolean;
+  isDuplicateOf: string | null;
+  isMultiItemPhoto: boolean;
+  name: string;
+  brand: string | null;
+  category: GarmentCategory;
+  subcategory: string;
+  primaryColor: string;
+  colorFamily: ColorFamily;
+  dominantHex: string;
+  oklch: { L: number; C: number; H: number };
+  undertone: "warm" | "cool" | "neutral";
+  value: "light" | "mid" | "dark";
+  swatches: OklchSwatch[];
+  pattern: PatternType;
+  fabric: string;
+  fitSilhouette: FitSilhouette;
+  sleeveType: "long" | "short" | "sleeveless" | "na";
+  collarType: string;
+  careLevel: Garment["careLevel"];
+  careTrack: string;
+  formality: number;
+  warmth: number;
+  rainSafe: boolean;
+  suede: boolean;
+  officeFriendly: boolean;
+  costEur: number | null;
+  notes: string;
+  committedGarmentId?: string;
+}
+
+export interface EnrichmentJobRecord {
+  jobId: string;
+  userSlug: string;
+  stylePack: StylePackId;
+  status: EnrichmentJobStatus;
+  stageLabel: string;
+  enableVlmTagging: boolean;
+  segMethod: EnrichmentSegmentationMethod;
+  totalItems: number;
+  processedItems: number;
+  sheetImagePaths: string[];
+  items: EnrichmentItemDraft[];
+  committedIds: string[];
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -39,6 +39,7 @@ pnpm-debug.log*
 # Python / sidecar artifacts
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .venv/
 
 # OS & editor files

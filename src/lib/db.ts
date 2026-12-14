@@ -1144,3 +1144,102 @@ export function getRecentCalibratedPairKeys(limit = 80, lane?: string): Set<stri
   }
   return set;
 }
+
+export function insertGarmentsBatch(garments: Garment[]): void {
+  if (!garments.length) return;
+  const ctx = getTenantContext();
+  const db = ctx.db;
+
+  const stmt = db.prepare(`
+    INSERT OR REPLACE INTO garments (
+      id, name, brand, category, subcategory, primary_color, color_family,
+      dominant_hex, oklch_json, undertone, value, swatches_json, pattern, fabric,
+      fit_silhouette, sleeve_type, collar_type, care_level, care_track,
+      formality, warmth, rain_safe, suede, office_friendly, status,
+      laundry_state, wears_since_wash, max_wears_override, total_wears, cost_eur,
+      last_worn_at, state_changed_at, ready_at, card_image, cutout_image, segmented, notes,
+      twin_group, suit_group
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    )
+  `);
+
+  db.exec("BEGIN");
+  try {
+    for (const g of garments) {
+      stmt.run(
+        g.id,
+        g.name,
+        g.brand,
+        g.category,
+        g.subcategory,
+        g.primaryColor,
+        g.colorFamily,
+        g.dominantHex,
+        JSON.stringify(g.oklch),
+        g.undertone,
+        g.value,
+        JSON.stringify(g.swatches || []),
+        g.pattern,
+        g.fabric,
+        g.fitSilhouette,
+        g.sleeveType,
+        g.collarType,
+        g.careLevel,
+        g.careTrack,
+        g.formality,
+        g.warmth,
+        g.rainSafe ? 1 : 0,
+        g.suede ? 1 : 0,
+        g.officeFriendly ? 1 : 0,
+        g.status || "owned",
+        g.laundryState || "clean_ready",
+        g.wearsSinceWash || 0,
+        g.maxWearsOverride ?? null,
+        g.totalWears || 0,
+        g.costEur ?? null,
+        g.lastWornAt ?? null,
+        g.stateChangedAt ?? null,
+        g.readyAt ?? null,
+        g.cardImage,
+        g.cutoutImage,
+        g.segmented ? 1 : 0,
+        g.notes || "",
+        g.twinGroup ?? null,
+        g.suitGroup ?? null
+      );
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
+  if (fs.existsSync(seedPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+      const existingList: Garment[] = Array.isArray(raw.garments) ? raw.garments : [];
+      const byId = new Map(existingList.map((item) => [item.id, item]));
+      for (const g of garments) {
+        byId.set(g.id, g);
+      }
+      raw.garments = Array.from(byId.values());
+      fs.writeFileSync(seedPath, JSON.stringify(raw, null, 2), "utf8");
+      ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+    } catch (err) {
+      logError({
+        category: "db.lifecycle",
+        event: "seed.garment_append_failed",
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed updating seed_catalog.json",
+      });
+    }
+  }
+
+  invalidateContextCaches(ctx);
+}

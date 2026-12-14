@@ -1733,6 +1733,7 @@ export default function HomePage() {
           <ClosetAndSimulator
             garments={garments}
             studioCutoutDefault={config.features.studioCutoutView}
+            stylePack={config.userProfile.stylePack}
             query={route.closetQuery}
             onQueryChange={(q) => navigate({ closetQuery: q }, { replace: true })}
             catFilter={route.closetCat}

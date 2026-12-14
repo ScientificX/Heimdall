@@ -5,10 +5,11 @@ import zipfile
 
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
+import numpy as np
 import pytest
 
 from app import app
-from pipeline import OnnxSessionManager
+from pipeline import OnnxSessionManager, _harden_onnx_alpha, oklab_border_matte
 
 
 def _make_garment_jpeg(color=(28, 42, 68), bg=(238, 238, 236), size=(600, 800)) -> bytes:
@@ -151,8 +152,39 @@ def test_slice_triptych(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_onnx_idle_unload_timer() -> None:
-    mgr = OnnxSessionManager(model_name="u2net_cloth_seg", idle_unload_sec=0.15)
+    mgr = OnnxSessionManager(model_name="isnet-general-use", idle_unload_sec=0.15)
     mgr._session = object()
     mgr._last_used_mono = time.monotonic() - 0.5
     assert mgr.reap_if_idle() is True
     assert mgr.status()["onnxLoaded"] is False
+
+
+def test_harden_onnx_alpha_rejects_ghosts_and_fills_interiors() -> None:
+    # 1. Ghostly faint mask -> rejected cleanly
+    ghost = Image.new("RGBA", (200, 240), (240, 240, 240, 0))
+    ghost_alpha = np.zeros((240, 200), dtype=np.uint8)
+    ghost_alpha[40:200, 40:160] = 60
+    ghost.putalpha(Image.fromarray(ghost_alpha))
+    _, ok_ghost = _harden_onnx_alpha(ghost)
+    assert ok_ghost is False
+
+    # 2. Strong garment outline with hollow center -> solidified cleanly
+    hollow = Image.new("RGBA", (200, 240), (30, 45, 70, 0))
+    ring_alpha = np.zeros((240, 200), dtype=np.uint8)
+    ring_alpha[40:200, 40:160] = 220
+    ring_alpha[70:170, 70:130] = 20  # hollow low-alpha interior
+    hollow.putalpha(Image.fromarray(ring_alpha))
+    solidified, ok_solid = _harden_onnx_alpha(hollow)
+    assert ok_solid is True
+    out_alpha = np.asarray(solidified.split()[3], dtype=np.uint8)
+    assert out_alpha[120, 100] == 255
+
+
+def test_oklab_full_bleed_guard_preserves_closeup() -> None:
+    # Full-bleed off-white close-up with tiny fold shadows should remain unshredded (alpha=255)
+    im = Image.new("RGB", (240, 280), (242, 242, 240))
+    draw = ImageDraw.Draw(im)
+    draw.line([(40, 60), (200, 220)], fill=(230, 230, 228), width=4)
+    out = oklab_border_matte(im)
+    alpha = np.asarray(out.split()[3], dtype=np.uint8)
+    assert int((alpha == 255).all()) == 1

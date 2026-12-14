@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV OMP_NUM_THREADS=2 \
     ORT_INTRA_OP_NUM_THREADS=2 \
     ORT_INTER_OP_NUM_THREADS=1 \
-    REMBG_MODEL=u2net_cloth_seg \
+    REMBG_MODEL=isnet-general-use \
     ONNX_IDLE_UNLOAD_SEC=180 \
     U2NET_HOME=/app/models \
     PYTHONUNBUFFERED=1

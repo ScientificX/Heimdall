@@ -42,7 +42,7 @@ class OnnxSessionManager:
     """Thread-safe lazy ONNX session loader with automatic idle eviction for CPU hosts."""
 
     def __init__(self, model_name: Optional[str] = None, idle_unload_sec: Optional[float] = None):
-        self.model_name = model_name or os.getenv("REMBG_MODEL", "u2net_cloth_seg")
+        self.model_name = model_name or os.getenv("REMBG_MODEL", "isnet-general-use")
         self.idle_unload_sec = (
             float(idle_unload_sec)
             if idle_unload_sec is not None
@@ -506,6 +506,11 @@ def oklab_border_matte(rgb_img: Image.Image) -> Image.Image:
     border_p95 = float(np.percentile(border_dists, 95))
     thresh = max(0.068, min(0.165, border_p95 * 1.38))
 
+    # Full-bleed close-ups (where the garment itself matches border tones) should stay unsegmented
+    center_dists = dist_map[int(h * 0.3) : int(h * 0.7), int(w * 0.3) : int(w * 0.7)]
+    if center_dists.size > 0 and float(np.median(center_dists)) < 0.08 and float((center_dists > thresh).mean()) < 0.50:
+        return rgb_img.convert("RGBA")
+
     fg_mask = dist_map > thresh
     fg_mask = ndimage.binary_closing(fg_mask, iterations=2)
     fg_mask = ndimage.binary_fill_holes(fg_mask)
@@ -526,12 +531,68 @@ def oklab_border_matte(rgb_img: Image.Image) -> Image.Image:
         if keep_labels:
             fg_mask = np.isin(labeled, list(keep_labels))
 
-    alpha_img = Image.fromarray((fg_mask.astype(np.uint8) * 255), mode="L").filter(
+    alpha_img = Image.fromarray(fg_mask.astype(np.uint8) * 255).filter(
         ImageFilter.GaussianBlur(radius=0.8)
     )
     rgba = rgb_img.convert("RGBA")
     rgba.putalpha(alpha_img)
     return rgba
+
+
+def _harden_onnx_alpha(rgba: Image.Image) -> tuple[Image.Image, bool]:
+    """
+    Validate and solidify soft ONNX alpha mattes:
+    - Rejects ghostly low-confidence predictions on full-bleed close-ups
+    - Closes small interior holes on low-contrast garments while keeping crisp feathered edges
+    """
+    raw_alpha = np.asarray(rgba.split()[3], dtype=np.uint8)
+    h, w = raw_alpha.shape
+    active = raw_alpha > 32
+    active_ratio = float(active.mean())
+    if active_ratio <= 0.03 or active_ratio >= 0.96:
+        return rgba, False
+
+    mean_active_alpha = float(raw_alpha[active].mean())
+    solid_ratio = float((raw_alpha >= 160).mean())
+    if mean_active_alpha < 85.0 and solid_ratio < 0.06:
+        return rgba, False
+
+    support = raw_alpha >= 48
+    filled = ndimage.binary_fill_holes(ndimage.binary_closing(support, iterations=3))
+    labeled, num_features = ndimage.label(filled)
+    if num_features > 0:
+        counts = np.bincount(labeled.ravel())[1:]
+        cy0, cy1 = int(h * 0.2), int(h * 0.8)
+        cx0, cx1 = int(w * 0.2), int(w * 0.8)
+        center_labels = set(np.unique(labeled[cy0:cy1, cx0:cx1]).tolist()) - {0}
+        max_area = int(counts.max()) if len(counts) else 0
+        keep_labels = {
+            lbl
+            for lbl in range(1, num_features + 1)
+            if (lbl in center_labels and counts[lbl - 1] >= max_area * 0.1)
+            or counts[lbl - 1] >= max_area * 0.5
+        }
+        if keep_labels:
+            filled = np.isin(labeled, list(keep_labels))
+
+    interior = ndimage.binary_erosion(filled, iterations=2)
+    hardened = np.zeros_like(raw_alpha)
+    hardened[interior] = 255
+    edge_band = filled & ~interior
+    hardened[edge_band] = np.clip(
+        np.round(raw_alpha[edge_band].astype(np.float32) * 1.15),
+        0,
+        255,
+    ).astype(np.uint8)
+
+    fg_ratio = float((hardened > 32).mean())
+    hard_solid_ratio = float((hardened >= 200).mean())
+    if fg_ratio <= 0.03 or fg_ratio >= 0.96 or hard_solid_ratio < 0.03:
+        return rgba, False
+
+    out = rgba.copy()
+    out.putalpha(Image.fromarray(hardened))
+    return out, True
 
 
 def _frame_studio_cutout(rgba: Image.Image) -> tuple[Image.Image, float]:
@@ -678,12 +739,14 @@ def segment_and_extract_oklch(
                     rembg_out = remove(png_buf.getvalue(), session=session)
                     with Image.open(io.BytesIO(rembg_out)) as seg_im:
                         rgba_onnx = seg_im.convert("RGBA")
-                    framed_onnx, ratio_onnx = _frame_studio_cutout(rgba_onnx)
-                    if 0.03 < ratio_onnx < 0.96:
-                        cutout_img = framed_onnx
-                        fg_ratio = ratio_onnx
-                        segmented = True
-                        used_method = "onnx"
+                    rgba_onnx, hardened_ok = _harden_onnx_alpha(rgba_onnx)
+                    if hardened_ok:
+                        framed_onnx, ratio_onnx = _frame_studio_cutout(rgba_onnx)
+                        if 0.03 < ratio_onnx < 0.96:
+                            cutout_img = framed_onnx
+                            fg_ratio = ratio_onnx
+                            segmented = True
+                            used_method = "onnx"
                 except Exception:
                     pass
 

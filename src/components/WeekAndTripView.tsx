@@ -1,0 +1,709 @@
+"use client";
+
+import { useState } from "react";
+import { useImageLightbox } from "@/components/ImageLightbox";
+import { OutfitRenderActions } from "@/components/OutfitRenderActions";
+import type {
+  DailyForecastSummary,
+  DayMode,
+  Garment,
+  ScoredOutfit,
+  TripCapsulePlan,
+  TripDayRequest,
+} from "@/lib/types";
+
+interface WeekAndTripViewProps {
+  weekPlan: {
+    day: DailyForecastSummary;
+    mode: DayMode;
+    outfit: ScoredOutfit | null;
+  }[];
+  studioCutoutDefault: boolean;
+  liveGenEnabled?: boolean;
+  canDirectRender?: boolean;
+  bakeQueueHashes?: string[];
+  activeBakingHashes?: string[];
+  onArchiveOutfit?: (outfit: ScoredOutfit) => Promise<void>;
+  onGenerateLiveLookbook?: (outfit: ScoredOutfit) => Promise<void>;
+  onDirectRender?: (outfit: ScoredOutfit) => Promise<void>;
+  onQueueForBake?: (outfit: ScoredOutfit) => Promise<void>;
+}
+
+const MODE_LABELS: Record<DayMode, string> = {
+  office_smart: "SMART OFFICE",
+  zero_iron_rush: "ZERO-IRON RUSH",
+  sharp_tailoring: "SHARP TAILORING",
+  casual_weekend: "CASUAL WEEKEND",
+  evening_drinks: "EVENING DRINKS",
+};
+
+const DEFAULT_TRIP_DAYS: TripDayRequest[] = [
+  { dayLabel: "DAY 01 // ARRIVAL & CLIENT", mode: "office_smart", tempC: 11, rainRisk: false },
+  { dayLabel: "DAY 02 // BOARDROOM", mode: "sharp_tailoring", tempC: 9, rainRisk: true },
+  { dayLabel: "DAY 03 // EVENING & TRAVEL", mode: "evening_drinks", tempC: 10, rainRisk: false },
+];
+
+export function WeekAndTripView({
+  weekPlan,
+  studioCutoutDefault,
+  liveGenEnabled = false,
+  canDirectRender = false,
+  bakeQueueHashes = [],
+  activeBakingHashes = [],
+  onArchiveOutfit,
+  onGenerateLiveLookbook,
+  onDirectRender,
+  onQueueForBake,
+}: WeekAndTripViewProps) {
+  const { openLightbox } = useImageLightbox();
+  const [subTab, setSubTab] = useState<"week" | "trip">("week");
+  const [tripDays, setTripDays] = useState<TripDayRequest[]>(DEFAULT_TRIP_DAYS);
+  const [tripPlan, setTripPlan] = useState<TripCapsulePlan | null>(null);
+  const [loadingTrip, setLoadingTrip] = useState(false);
+  const [tripError, setTripError] = useState<string | null>(null);
+  const [archivingHash, setArchivingHash] = useState<string | null>(null);
+
+  async function solveTrip() {
+    setLoadingTrip(true);
+    setTripError(null);
+    try {
+      const res = await fetch("/api/actions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "pack_trip", days: tripDays }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.plan) {
+        setTripError(data?.error || "FAILED TO SOLVE TRIP CAPSULE");
+      } else {
+        setTripPlan(data.plan);
+      }
+    } catch {
+      setTripError("NETWORK ERROR SOLVING TRIP CAPSULE");
+    } finally {
+      setLoadingTrip(false);
+    }
+  }
+
+  function addTripDay() {
+    const nextIdx = tripDays.length + 1;
+    setTripDays((prev) => [
+      ...prev,
+      {
+        dayLabel: `DAY ${String(nextIdx).padStart(2, "0")} // WORKDAY`,
+        mode: "office_smart",
+        tempC: 10,
+        rainRisk: false,
+      },
+    ]);
+  }
+
+  function removeTripDay(idx: number) {
+    if (tripDays.length <= 2) return;
+    setTripDays((prev) => prev.filter((_, i) => i !== idx));
+  }
+
+  function updateTripDay(idx: number, patch: Partial<TripDayRequest>) {
+    setTripDays((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)));
+  }
+
+  async function handleArchive(outfit: ScoredOutfit) {
+    if (!onArchiveOutfit || archivingHash) return;
+    setArchivingHash(outfit.signatureHash);
+    try {
+      await onArchiveOutfit(outfit);
+    } finally {
+      setArchivingHash(null);
+    }
+  }
+
+  function getOutfitHeadline(outfit: ScoredOutfit): string {
+    const hero = outfit.slots.outerwear || outfit.slots.blazer || outfit.slots.midLayer;
+    return hero
+      ? `${hero.name} & ${outfit.slots.baseTop.name}`
+      : `${outfit.slots.baseTop.name} & ${outfit.slots.trousers.name}`;
+  }
+
+  function resolveEffectiveOutfitLookbook(outfit: ScoredOutfit): ScoredOutfit {
+    if (outfit.lookbookImage) return outfit;
+    // Match against weekPlan or leave null so Trip cards always reflect freshest lookbook if baked in session
+    return outfit;
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Section Header + Sub-Tab Matrix */}
+      <section className="swiss-grid">
+        <div className="swiss-cell swiss-cell--panel p-0">
+          <div className="cap-strip">
+            <span>SYS.PLAN // 5-DAY ANTI-REPEAT &amp; TRIP CAPSULE SOLVER</span>
+            <span>[{subTab === "week" ? "5-DAY HORIZON" : `${tripDays.length}-DAY CAPSULE`}]</span>
+          </div>
+
+          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
+                MULTI-DAY ROTATION &amp; MINIMAL PACKING OPTIMIZER
+              </div>
+              <h2 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
+                {subTab === "week" ? "5-Day Weather Matrix" : "Minimal Trip Capsule"}
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] shrink-0">
+              <button
+                type="button"
+                onClick={() => setSubTab("week")}
+                className={`px-3.5 py-2 text-xs font-semibold uppercase tracking-[0.08em] ${
+                  subTab === "week"
+                    ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                    : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
+                }`}
+              >
+                [01] 5-DAY PLAN
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab("trip")}
+                className={`px-3.5 py-2 text-xs font-semibold uppercase tracking-[0.08em] ${
+                  subTab === "trip"
+                    ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                    : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
+                }`}
+              >
+                [02] TRIP CAPSULE
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5-DAY WEATHER PLAN */}
+      {subTab === "week" && (
+        <section className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.08em] text-[var(--ink-muted)] px-0.5">
+            <span>NO BACK-TO-BACK SUITS/BLAZERS OR KNITS · TAP ANY PHOTO TO INSPECT</span>
+            <span className="md:hidden">SWIPE HORIZONTALLY -&gt;</span>
+          </div>
+
+          <div className="flex overflow-x-auto snap-x snap-mandatory gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] no-scrollbar md:grid md:grid-cols-3 xl:grid-cols-5">
+            {weekPlan.map(({ day, mode, outfit }, idx) => {
+              const slots = outfit
+                ? ([
+                    outfit.slots.outerwear ? { k: "OUT", g: outfit.slots.outerwear } : null,
+                    outfit.slots.blazer ? { k: "BLZ", g: outfit.slots.blazer } : null,
+                    outfit.slots.midLayer ? { k: "MID", g: outfit.slots.midLayer } : null,
+                    { k: "TOP", g: outfit.slots.baseTop },
+                    { k: "TRS", g: outfit.slots.trousers },
+                    { k: "SHOE", g: outfit.slots.footwear },
+                  ].filter(Boolean) as { k: string; g: Garment }[])
+                : [];
+
+              return (
+                <article
+                  key={day.date}
+                  className="snap-start shrink-0 w-[82vw] max-w-[310px] md:w-auto md:max-w-none bg-[var(--bg-panel)] flex flex-col justify-between min-w-0"
+                >
+                  <div>
+                    <div className={`cap-strip ${idx === 0 ? "" : "cap-strip--panel"}`}>
+                      <span>
+                        D{String(idx + 1).padStart(2, "0")} // {day.dayName.slice(0, 3).toUpperCase()}
+                      </span>
+                      <span className="tabular-nums">
+                        {outfit ? `PTS ${outfit.totalScore}` : "NO FIT"}
+                      </span>
+                    </div>
+
+                    {/* Weather & Mode Metadata */}
+                    <div className="p-3 border-b border-[var(--border-grid)] bg-[var(--bg-void)] space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
+                          {day.date}
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold tabular-nums ${
+                            day.commuteRainRisk
+                              ? "text-[var(--signal-cyan)]"
+                              : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          {Math.round(day.effectiveTempC)}°C{" "}
+                          {day.commuteRainRisk ? "RAIN" : "DRY"}
+                        </span>
+                      </div>
+                      <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--signal-primary-ink)]">
+                        {MODE_LABELS[mode] ?? mode}
+                      </div>
+                    </div>
+
+                    {/* Visual Stage */}
+                    {outfit ? (
+                      <>
+                        {outfit.lookbookImage ? (
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() =>
+                              openLightbox({
+                                src: outfit.lookbookImage!,
+                                alt: `${day.dayName} outfit`,
+                                title: getOutfitHeadline(outfit),
+                                subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
+                                badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
+                                surface: "dark",
+                              })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openLightbox({
+                                  src: outfit.lookbookImage!,
+                                  alt: `${day.dayName} outfit`,
+                                  title: getOutfitHeadline(outfit),
+                                  subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
+                                  badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
+                                  surface: "dark",
+                                });
+                              }
+                            }}
+                            className="aspect-[3/4] bg-[var(--bg-void)] border-b border-[var(--border-grid)] overflow-hidden relative cursor-zoom-in group"
+                          >
+                            <img
+                              src={outfit.lookbookImage}
+                              alt={`${day.dayName} outfit`}
+                              className="w-full h-full object-cover object-top"
+                            />
+                            <span className="absolute top-1.5 left-1.5 bg-[#090A0D]/90 border border-[var(--border-strong)] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.08em] text-[#F2F4F0]">
+                              {outfit.lookbookMatchType === "semantic_twin" ? "TWIN FIT" : "1:1 FIT"}
+                            </span>
+                            <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[var(--border-strong)] text-[#F2F4F0] group-hover:bg-[var(--signal-primary)] group-hover:text-[var(--ink-on-accent)] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.06em]">
+                              [+] ZOOM
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="aspect-[3/4] specimen-well border-b border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
+                            {slots.slice(0, 4).map(({ k, g }) => {
+                              const pieceSrc = studioCutoutDefault
+                                ? g.cutoutImage || g.cardImage
+                                : g.cardImage || g.cutoutImage;
+                              return (
+                                <button
+                                  key={`${k}-${g.id}`}
+                                  type="button"
+                                  onClick={() =>
+                                    openLightbox({
+                                      src: pieceSrc,
+                                      alt: g.name,
+                                      title: g.name,
+                                      subtitle: `${day.dayName.toUpperCase()} // [${k}] ${g.primaryColor}`,
+                                      badge: `D${String(idx + 1).padStart(2, "0")} // SPECIMEN`,
+                                      surface: studioCutoutDefault ? "light" : "dark",
+                                    })
+                                  }
+                                  className="border border-[var(--border-light)] bg-[#ECEEE9] flex items-center justify-center overflow-hidden p-1 cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                                >
+                                  <img
+                                    src={pieceSrc}
+                                    alt={g.name}
+                                    className="w-full h-full object-contain"
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Garment Slot List */}
+                        <div className="divide-y divide-[var(--border-grid)]">
+                          {slots.map(({ k, g }) => (
+                            <div
+                              key={`${k}-${g.id}`}
+                              className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] min-w-0"
+                            >
+                              <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-muted)] shrink-0 w-9">
+                                [{k}]
+                              </span>
+                              <span className="text-[var(--ink-primary)] truncate flex-1">
+                                {g.name}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="p-5 text-xs uppercase tracking-[0.08em] text-[var(--signal-orange)]">
+                        NO CLEAN COMBINATION SATISFIES CONSTRAINTS FOR {day.dayName.toUpperCase()}.
+                      </div>
+                    )}
+                  </div>
+
+                  {outfit && (!outfit.lookbookImage || onArchiveOutfit) && (
+                    <div className="p-2.5 border-t border-[var(--border-grid)] bg-[var(--bg-void)] space-y-1.5">
+                      <OutfitRenderActions
+                        outfit={outfit}
+                        liveGenEnabled={liveGenEnabled}
+                        canDirectRender={canDirectRender}
+                        isQueuedForBake={bakeQueueHashes.includes(outfit.signatureHash)}
+                        isBakingInAntigravity={activeBakingHashes.includes(outfit.signatureHash)}
+                        onGenerateLiveLookbook={onGenerateLiveLookbook}
+                        onDirectRender={onDirectRender}
+                        onQueueForBake={onQueueForBake}
+                        surface="dark"
+                        compact
+                      />
+                      {onArchiveOutfit && (
+                        <button
+                          type="button"
+                          disabled={archivingHash === outfit.signatureHash}
+                          onClick={() => handleArchive(outfit)}
+                          className="action-cell action-cell--crimson w-full justify-between py-1.5 px-2.5 text-[10px]"
+                        >
+                          <span>
+                            {archivingHash === outfit.signatureHash
+                              ? "[ARCHIVING...]"
+                              : "ARCHIVE COMBO"}
+                          </span>
+                          <span>[X]</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* TRIP CAPSULE PACKER */}
+      {subTab === "trip" && (
+        <div className="space-y-4">
+          <section className="swiss-grid">
+            <div className="swiss-cell swiss-cell--panel p-0">
+              <div className="cap-strip cap-strip--panel">
+                <span>TRIP ITINERARY INPUTS</span>
+                <span>[{tripDays.length} DAYS CONFIGURED]</span>
+              </div>
+
+              <div className="divide-y divide-[var(--border-grid)]">
+                {tripDays.map((td, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center bg-[var(--bg-void)]"
+                  >
+                    <div className="sm:col-span-4">
+                      <label className="block text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
+                        DAY LABEL
+                      </label>
+                      <input
+                        type="text"
+                        value={td.dayLabel}
+                        onChange={(e) => updateTripDay(idx, { dayLabel: e.target.value })}
+                        className="telemetry-input w-full px-2.5 py-1.5 text-xs uppercase"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
+                        DRESS MODE
+                      </label>
+                      <select
+                        value={td.mode}
+                        onChange={(e) =>
+                          updateTripDay(idx, { mode: e.target.value as DayMode })
+                        }
+                        className="telemetry-input w-full px-2.5 py-1.5 text-xs uppercase"
+                      >
+                        {(Object.keys(MODE_LABELS) as DayMode[]).map((m) => (
+                          <option key={m} value={m}>
+                            {MODE_LABELS[m]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
+                        TEMP (°C)
+                      </label>
+                      <input
+                        type="number"
+                        value={td.tempC}
+                        onChange={(e) =>
+                          updateTripDay(idx, { tempC: Number(e.target.value) || 0 })
+                        }
+                        className="telemetry-input w-full px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3 flex items-end justify-between gap-2 pt-3 sm:pt-4">
+                      <button
+                        type="button"
+                        onClick={() => updateTripDay(idx, { rainRisk: !td.rainRisk })}
+                        className={`flex-1 border px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] ${
+                          td.rainRisk
+                            ? "border-[var(--signal-cyan)] bg-[var(--signal-cyan-tint)] text-[var(--signal-cyan)]"
+                            : "border-[var(--border-grid)] bg-[var(--bg-panel)] text-[var(--ink-secondary)]"
+                        }`}
+                      >
+                        {td.rainRisk ? "[RAIN: YES]" : "[RAIN: NO]"}
+                      </button>
+
+                      {tripDays.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => removeTripDay(idx)}
+                          className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
+                        >
+                          [-]
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-3 bg-[var(--bg-panel)] border-t border-[var(--border-grid)] flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={addTripDay}
+                  className="action-cell py-2 px-3 text-xs"
+                >
+                  ADD TRIP DAY [+]
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingTrip}
+                  onClick={solveTrip}
+                  className="action-cell action-cell--volt py-2 px-4 text-xs"
+                >
+                  {loadingTrip ? "[SOLVING CAPSULE...]" : "SOLVE MINIMAL CAPSULE ->"}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {tripError && (
+            <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] p-3 text-xs uppercase text-[var(--signal-crimson)]">
+              ERR // {tripError}
+            </div>
+          )}
+
+          {tripPlan && (
+            <div className="space-y-4">
+              {/* High-Contrast Light Polymer Capsule Manifest */}
+              <section className="swiss-grid">
+                <div className="swiss-cell swiss-cell--light p-0">
+                  <div className="cap-strip cap-strip--light">
+                    <span>MINIMAL PACKING MANIFEST // CAPSULE OUTPUT</span>
+                    <span className="tabular-nums">
+                      [{tripPlan.totalItemsCount} PCS · {tripPlan.reuseEfficiency.toFixed(2)}X REUSE]
+                    </span>
+                  </div>
+
+                  <div className="p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-light)] pb-3">
+                      <div>
+                        <div className="text-[10px] uppercase tracking-[0.12em] text-[#4E5564]">
+                          CARRY-ON TELEMETRY SUMMARY
+                        </div>
+                        <h3 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-on-light)] leading-none mt-1">
+                          Pack {tripPlan.totalItemsCount} Pieces for {tripPlan.dailyOutfits.length} Days
+                        </h3>
+                      </div>
+                      <div className="font-display text-3xl font-bold text-[var(--ink-on-light)] tabular-nums">
+                        {tripPlan.reuseEfficiency.toFixed(1)}X REUSE RATIO
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                      {tripPlan.capsuleItems.map((g) => {
+                        const pieceSrc = studioCutoutDefault
+                          ? g.cutoutImage || g.cardImage
+                          : g.cardImage || g.cutoutImage;
+                        return (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={() =>
+                              openLightbox({
+                                src: pieceSrc,
+                                alt: g.name,
+                                title: g.name,
+                                subtitle: `TRIP CAPSULE // ${g.category.replace("_", " ").toUpperCase()} · ${g.primaryColor}`,
+                                badge: "SYS.CAPSULE // GARMENT SPECIMEN",
+                                surface: studioCutoutDefault ? "light" : "dark",
+                              })
+                            }
+                            className="border border-[var(--border-light)] bg-[#ECEEE9] p-2 flex flex-col justify-between text-left cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                          >
+                            <div className="aspect-square w-full specimen-well border border-[var(--border-light)] overflow-hidden flex items-center justify-center p-1 mb-1.5">
+                              <img
+                                src={pieceSrc}
+                                alt={g.name}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="w-full">
+                              <div className="text-[9px] uppercase tracking-[0.08em] text-[#4E5564]">
+                                {g.category.replace("_", " ")} [+]
+                              </div>
+                              <div className="text-[11px] font-semibold text-[var(--ink-on-light)] leading-tight truncate">
+                                {g.name}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Daily Outfit Breakdown */}
+              <section className="swiss-grid">
+                <div className="swiss-cell swiss-cell--panel p-0">
+                  <div className="cap-strip cap-strip--panel">
+                    <span>DAY-BY-DAY CAPSULE SCHEDULE</span>
+                    <span>[{tripPlan.dailyOutfits.length} LOOKS]</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-[1px] bg-[var(--border-grid)]">
+                    {tripPlan.dailyOutfits.map(({ day, outfit: rawOutfit }, idx) => {
+                      const outfit = resolveEffectiveOutfitLookbook(rawOutfit);
+                      const stack = [
+                        outfit.slots.outerwear,
+                        outfit.slots.blazer,
+                        outfit.slots.midLayer,
+                        outfit.slots.baseTop,
+                        outfit.slots.trousers,
+                        outfit.slots.footwear,
+                      ].filter(Boolean) as Garment[];
+
+                      return (
+                        <div
+                          key={idx}
+                          className="bg-[var(--bg-void)] p-3 flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-grid)] pb-2">
+                              <div>
+                                <div className="text-xs font-semibold text-[var(--ink-primary)] uppercase">
+                                  {day.dayLabel}
+                                </div>
+                                <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--signal-primary-ink)]">
+                                  {MODE_LABELS[day.mode]} · {day.tempC}°C{" "}
+                                  {day.rainRisk ? "· RAIN" : ""}
+                                </div>
+                              </div>
+                              <span className="font-display text-xl font-bold text-[var(--ink-primary)] tabular-nums">
+                                {outfit.totalScore}
+                              </span>
+                            </div>
+
+                            {outfit.lookbookImage ? (
+                              <div
+                                role="button"
+                                tabIndex={0}
+                                onClick={() =>
+                                  openLightbox({
+                                    src: outfit.lookbookImage!,
+                                    alt: day.dayLabel,
+                                    title: getOutfitHeadline(outfit),
+                                    subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
+                                    badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
+                                    surface: "dark",
+                                  })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    openLightbox({
+                                      src: outfit.lookbookImage!,
+                                      alt: day.dayLabel,
+                                      title: getOutfitHeadline(outfit),
+                                      subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
+                                      badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
+                                      surface: "dark",
+                                    });
+                                  }
+                                }}
+                                className="aspect-[3/4] border border-[var(--border-grid)] overflow-hidden relative cursor-zoom-in group"
+                              >
+                                <img
+                                  src={outfit.lookbookImage}
+                                  alt={day.dayLabel}
+                                  className="w-full h-full object-cover object-top"
+                                />
+                                <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[var(--border-strong)] text-[#F2F4F0] group-hover:bg-[var(--signal-primary)] group-hover:text-[var(--ink-on-accent)] px-1.5 py-0.5 text-[9px] font-bold uppercase">
+                                  [+] ZOOM
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="aspect-[3/4] specimen-well border border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
+                                {stack.slice(0, 4).map((g) => {
+                                  const pieceSrc = studioCutoutDefault
+                                    ? g.cutoutImage || g.cardImage
+                                    : g.cardImage || g.cutoutImage;
+                                  return (
+                                    <button
+                                      key={g.id}
+                                      type="button"
+                                      onClick={() =>
+                                        openLightbox({
+                                          src: pieceSrc,
+                                          alt: g.name,
+                                          title: g.name,
+                                          subtitle: `${day.dayLabel} · ${g.primaryColor}`,
+                                          badge: "SYS.CAPSULE // SPECIMEN",
+                                          surface: studioCutoutDefault ? "light" : "dark",
+                                        })
+                                      }
+                                      className="border border-[var(--border-light)] bg-[#ECEEE9] flex items-center justify-center overflow-hidden p-1 cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                                    >
+                                      <img
+                                        src={pieceSrc}
+                                        alt={g.name}
+                                        className="w-full h-full object-contain"
+                                      />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            <div className="space-y-1 text-[11px] text-[var(--ink-secondary)]">
+                              {outfit.slots.outerwear && <div>[OUT] {outfit.slots.outerwear.name}</div>}
+                              {outfit.slots.blazer && <div>[BLZ] {outfit.slots.blazer.name}</div>}
+                              {outfit.slots.midLayer && <div>[MID] {outfit.slots.midLayer.name}</div>}
+                              <div className="text-[var(--ink-primary)]">[TOP] {outfit.slots.baseTop.name}</div>
+                              <div className="text-[var(--ink-primary)]">[TRS] {outfit.slots.trousers.name}</div>
+                              <div>[SHOE] {outfit.slots.footwear.name}</div>
+                            </div>
+                          </div>
+
+                          <OutfitRenderActions
+                            outfit={outfit}
+                            liveGenEnabled={liveGenEnabled}
+                            canDirectRender={canDirectRender}
+                            isQueuedForBake={bakeQueueHashes.includes(outfit.signatureHash)}
+                            isBakingInAntigravity={activeBakingHashes.includes(outfit.signatureHash)}
+                            onGenerateLiveLookbook={onGenerateLiveLookbook}
+                            onDirectRender={onDirectRender}
+                            onQueueForBake={onQueueForBake}
+                            surface="dark"
+                            compact
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

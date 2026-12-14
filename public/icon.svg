@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Heimdall Telemetry Emblem">
+  <!-- Matte Obsidian Void Field (Zero rounding, flat vector ink) -->
+  <rect x="0" y="0" width="512" height="512" fill="#090A0D" />
+
+  <!-- Exposed 1px/10px Structural Perimeter Frame -->
+  <rect x="16" y="16" width="480" height="480" fill="#101217" stroke="#232730" stroke-width="10" />
+
+  <!-- Top Acid Volt Cap Strip -->
+  <rect x="16" y="16" width="480" height="56" fill="#C8FF00" />
+  <rect x="34" y="34" width="22" height="20" fill="#090A0D" />
+  <rect x="68" y="34" width="80" height="20" fill="#090A0D" />
+  <rect x="444" y="34" width="34" height="20" fill="#090A0D" />
+
+  <!-- Top-Right Optical Registration Crosshair (+) inside dark field -->
+  <rect x="446" y="96" width="24" height="4" fill="#4E5564" />
+  <rect x="456" y="86" width="4" height="24" fill="#4E5564" />
+
+  <!-- Subtle Horizontal Spec Grid Rules -->
+  <rect x="21" y="284" width="470" height="3" fill="#232730" />
+
+  <!-- Crisp Bone-White Industrial Stencil "H" -->
+  <rect x="122" y="138" width="66" height="288" fill="#F2F4F0" />
+  <rect x="324" y="138" width="66" height="288" fill="#F2F4F0" />
+  <rect x="188" y="256" width="136" height="52" fill="#F2F4F0" />
+
+  <!-- Centered Acid Volt Heimdall Diamond Aperture -->
+  <polygon points="256,220 302,282 256,344 210,282" fill="#C8FF00" />
+  <polygon points="256,246 282,282 256,318 230,282" fill="#090A0D" />
+  <rect x="242" y="268" width="28" height="28" fill="#C8FF00" />
+
+  <!-- Bottom Signal Index Bar -->
+  <rect x="122" y="448" width="268" height="10" fill="#232730" />
+  <rect x="122" y="448" width="96" height="10" fill="#C8FF00" />
+</svg>

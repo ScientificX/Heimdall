@@ -1,0 +1,15 @@
+services:
+  heimdall:
+    build: .
+    container_name: heimdall
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - NODE_ENV=production
+      - TZ=Europe/Dublin
+      - DOCKER_CONTAINER=1

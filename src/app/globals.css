@@ -1,0 +1,130 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@theme {
+  --color-void: var(--bg-void);
+  --color-panel: var(--bg-panel);
+  --color-elevated: var(--bg-elevated);
+  --color-polymer: var(--bg-polymer-light);
+  --color-grid: var(--border-grid);
+  --color-volt: var(--signal-primary);
+  --color-safety: var(--signal-orange);
+  --color-telemetry: var(--signal-cyan);
+
+  --font-editorial: var(--font-editorial);
+  --font-display: var(--font-display);
+  --font-mono: var(--font-mono);
+
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-full: 0px;
+}
+
+@layer components {
+  /* Default single-column minmax(0, 1fr) prevents CSS Grid implicit auto expansion beyond 320px */
+  .swiss-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: clip;
+}
+
+body {
+  background-color: var(--bg-void);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+button,
+a,
+select,
+input,
+textarea {
+  touch-action: manipulation;
+  border-radius: 0px !important;
+}
+
+select option {
+  background-color: var(--bg-panel);
+  color: var(--ink-primary);
+}
+
+svg {
+  stroke-linecap: square !important;
+  stroke-linejoin: miter !important;
+}
+
+/* Sharp 0px Industrial Range Input */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: var(--border-strong);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 18px;
+  background: var(--signal-primary);
+  border: 1px solid #090A0D;
+  cursor: pointer;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 18px;
+  background: var(--signal-primary);
+  border: 1px solid #090A0D;
+  border-radius: 0px;
+  cursor: pointer;
+}
+
+/* Safe-area padding for mobile PWA bottom navigation */
+.pb-safe-nav {
+  padding-bottom: calc(0.35rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Offscreen layout skipping for large garment grids */
+.closet-card-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 330px;
+}
+
+/* Hide horizontal scrollbars on touch swipe rails while preserving scroll */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Custom square hardware scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-void);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 0px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--signal-primary);
+}

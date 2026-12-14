@@ -1,0 +1,1067 @@
+import fs from "node:fs";
+import path from "node:path";
+import { NextRequest, NextResponse } from "next/server";
+import {
+  dispatchBakeToAntigravity,
+  loadAntigravityJobs,
+  markHashCompletedInJobs,
+  syncAntigravityJobs,
+} from "@/lib/antigravity-bridge";
+import {
+  buildBakeQueueItem,
+  clearBakeQueue,
+  getBakeQueue,
+  queueOutfitForBake,
+  removeBakeQueueItem,
+} from "@/lib/bake-queue";
+import { getDataDir, loadConfig, saveCliProxyApiKey, saveConfig, saveGeminiApiKey } from "@/lib/config";
+import {
+  adjustPairwiseAffinity,
+  appendLookbookToSeedCatalog,
+  archiveCombination,
+  clearAllCalibrationData,
+  clearArchivedCombinations,
+  clearCalibrationDataForLane,
+  getAllArchivedCombinations,
+  getAllGarments,
+  getAllLookbooks,
+  getArchivedCombinationFilter,
+  getDbRevision,
+  getPairwiseAffinityMap,
+  getRecentCalibratedPairKeys,
+  logOutfitWorn,
+  recordCalibrationAffinityDelta,
+  recordTasteCalibrationSession,
+  recordThermalFeedback,
+  restoreArchivedCombination,
+  saveLookbookEntry,
+  transitionLaundryBatch,
+  updateArchivedCombinationReason,
+  updateGarmentFields,
+} from "@/lib/db";
+import {
+  analyzeClosetUtilizationAndOrphans,
+  buildSemanticKey,
+  computeOutfitHash,
+  computeTwinKeyFromIds,
+  packTripCapsule,
+  simulatePurchaseUnlock,
+} from "@/lib/engine";
+import {
+  buildCalibrationDuels,
+  buildCalibrationOverview,
+  buildFormalityCombinationAudit,
+  computeArchiveTasteSignals,
+  computeLanePoolCounts,
+  extractOutfitStyleFeatures,
+  solveTasteWeightsFromSession,
+} from "@/lib/taste-calibrator";
+import {
+  bucketToCalibrationLane,
+  CALIBRATION_LANE_ORDER,
+  DEFAULT_LANE_WEIGHTS,
+  STYLE_LANE_IDS,
+} from "@/lib/taste-lanes";
+import type {
+  CalibrationLaneId,
+  ClosetAnalyticsReport,
+  DayMode,
+  FormalityBucketId,
+  OutfitSlots,
+  OutfitStyleFeatures,
+  StyleLaneId,
+  TasteDuelChoice,
+} from "@/lib/types";
+import { canUseLiveGateway, generateLiveLookbookIfEnabled, probeImageGateway } from "@/lib/lookbook-gen";
+import { createTraceId, logDebug, logError, logInfo, logWarn } from "@/lib/logger";
+import { getFiveDayCommuteForecast } from "@/lib/weather";
+
+let cachedAnalyticsKey = "";
+let cachedAnalyticsReport: ClosetAnalyticsReport | null = null;
+
+function jsonTraced(data: unknown, traceId: string, status = 200) {
+  return NextResponse.json(data, {
+    status,
+    headers: { "X-Heimdall-Trace-Id": traceId },
+  });
+}
+
+export async function POST(req: NextRequest) {
+  const started = Date.now();
+  const traceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
+  const clientSource = req.headers.get("x-forwarded-for") || req.headers.get("host") || "local";
+  let action = "unknown";
+
+  try {
+    const body = await req.json();
+    action = String(body?.action || "");
+
+    if (action === "wear_outfit") {
+      const garmentIds = Array.isArray(body.garmentIds) ? body.garmentIds : [];
+      const dayMode = body.dayMode || "office_smart";
+      const signatureHash = String(body.signatureHash || "manual");
+      const briefWearOnly = Boolean(body.briefWearOnly);
+      logOutfitWorn(garmentIds, dayMode, signatureHash, briefWearOnly);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "outfit.worn",
+        ok: true,
+        durationMs: Date.now() - started,
+        signatureHash,
+        meta: { dayMode, briefWearOnly, pieceCount: garmentIds.length, clientSource },
+      });
+      return jsonTraced({ ok: true, traceId }, traceId);
+    }
+
+    if (action === "skip_outfit") {
+      const garmentIds = Array.isArray(body.garmentIds) ? body.garmentIds : [];
+      adjustPairwiseAffinity(garmentIds, -0.25);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "taste.skip",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { pieceCount: garmentIds.length },
+      });
+      return jsonTraced({ ok: true, traceId }, traceId);
+    }
+
+    if (action === "boost_outfit") {
+      const garmentIds = Array.isArray(body.garmentIds) ? body.garmentIds : [];
+      adjustPairwiseAffinity(garmentIds, +0.35);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "taste.boost",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { pieceCount: garmentIds.length },
+      });
+      return jsonTraced({ ok: true, traceId }, traceId);
+    }
+
+    if (action === "thermal_feedback") {
+      const nextOffset = recordThermalFeedback(body.feedback);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "thermal.feedback",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { feedback: body.feedback, nextOffset },
+      });
+      return jsonTraced({ ok: true, thermalOffsetC: nextOffset, traceId }, traceId);
+    }
+
+    if (action === "laundry_batch") {
+      const garmentIds = Array.isArray(body.garmentIds) ? body.garmentIds : [];
+      transitionLaundryBatch(garmentIds, body.laundryAction);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "laundry.batch",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { laundryAction: body.laundryAction, count: garmentIds.length },
+      });
+      return jsonTraced({ ok: true, traceId }, traceId);
+    }
+
+    if (action === "update_garment") {
+      updateGarmentFields(body.id, body.patch || {});
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "garment.updated",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { id: body.id, fields: Object.keys(body.patch || {}) },
+      });
+      return jsonTraced({ ok: true, traceId }, traceId);
+    }
+
+    if (action === "mark_ct_delivered") {
+      const all = getAllGarments().filter((g) => g.status === "incoming");
+      for (const g of all) {
+        updateGarmentFields(g.id, { status: "owned" });
+      }
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "garment.ct_delivered",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { count: all.length },
+      });
+      return jsonTraced({ ok: true, count: all.length, traceId }, traceId);
+    }
+
+    if (action === "update_config") {
+      const patch = body.configPatch || {};
+      const updated = saveConfig(patch);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "config.updated",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { sections: Object.keys(patch) },
+      });
+      return jsonTraced({ ok: true, config: updated, traceId }, traceId);
+    }
+
+    if (action === "save_api_key") {
+      const keyType = body.keyType === "cli_proxy" ? "cli_proxy" : "gemini";
+      const hasValue = Boolean(String(body.apiKey || "").trim());
+      if (keyType === "cli_proxy") {
+        saveCliProxyApiKey(String(body.apiKey || ""));
+      } else {
+        saveGeminiApiKey(String(body.apiKey || ""));
+      }
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "secrets.api_key_updated",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { keyType, operation: hasValue ? "set" : "cleared" },
+      });
+      return jsonTraced({ ok: true, traceId }, traceId);
+    }
+
+    if (action === "probe_image_gateway") {
+      const probe = await probeImageGateway(body.override, traceId);
+      return jsonTraced({ ...probe, traceId }, traceId);
+    }
+
+    if (action === "queue_bake_lookbook") {
+      const all = getAllGarments();
+      const byId = new Map(all.map((g) => [g.id, g]));
+      const ids = body.slotIds || {};
+      const baseTop = byId.get(ids.baseTop);
+      const trousers = byId.get(ids.trousers);
+      const footwear = byId.get(ids.footwear);
+      if (!baseTop || !trousers || !footwear) {
+        logWarn({
+          traceId,
+          category: "http.api",
+          event: "bake_queue.invalid_slots",
+          ok: false,
+          error: "Missing required garment slots.",
+        });
+        return jsonTraced({ ok: false, reason: "Missing required garment slots.", traceId }, traceId, 400);
+      }
+      const queued = queueOutfitForBake(
+        {
+          baseTop,
+          midLayer: ids.midLayer ? byId.get(ids.midLayer) : null,
+          blazer: ids.blazer ? byId.get(ids.blazer) : null,
+          outerwear: ids.outerwear ? byId.get(ids.outerwear) : null,
+          trousers,
+          footwear,
+        },
+        body.dayMode || "office_smart"
+      );
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "bake_queue.added",
+        ok: true,
+        durationMs: Date.now() - started,
+        signatureHash: queued.item.signatureHash,
+        meta: { alreadyQueued: queued.alreadyQueued, dayMode: body.dayMode || "office_smart" },
+      });
+      return jsonTraced({ ...queued, bakeQueue: getBakeQueue(), traceId }, traceId);
+    }
+
+    if (action === "remove_bake_queue_item") {
+      if (body.clearAll) {
+        clearBakeQueue();
+      } else if (body.signatureHash) {
+        removeBakeQueueItem(String(body.signatureHash));
+      }
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: body.clearAll ? "bake_queue.cleared" : "bake_queue.removed",
+        ok: true,
+        durationMs: Date.now() - started,
+        signatureHash: body.signatureHash ? String(body.signatureHash) : undefined,
+      });
+      return jsonTraced({ ok: true, bakeQueue: getBakeQueue(), traceId }, traceId);
+    }
+
+    if (action === "archive_combination") {
+      const all = getAllGarments();
+      const byId = new Map(all.map((g) => [g.id, g]));
+      const ids = body.slotIds || {};
+
+      let signatureHash = "";
+      let semanticKey = "";
+      let title = "";
+      let garmentIds: string[] = [];
+      let twinSignature = "";
+
+      const baseTop = ids.baseTop ? byId.get(ids.baseTop) : undefined;
+      const trousers = ids.trousers ? byId.get(ids.trousers) : undefined;
+      const footwear = ids.footwear ? byId.get(ids.footwear) : undefined;
+
+      if (baseTop && trousers && footwear) {
+        const slots: OutfitSlots = {
+          baseTop,
+          midLayer: ids.midLayer ? byId.get(ids.midLayer) || null : null,
+          blazer: ids.blazer ? byId.get(ids.blazer) || null : null,
+          outerwear: ids.outerwear ? byId.get(ids.outerwear) || null : null,
+          trousers,
+          footwear,
+        };
+        signatureHash = computeOutfitHash(slots);
+        semanticKey = buildSemanticKey(slots);
+        garmentIds = [
+          slots.outerwear,
+          slots.blazer,
+          slots.midLayer,
+          slots.baseTop,
+          slots.trousers,
+          slots.footwear,
+        ]
+          .filter(Boolean)
+          .map((g) => g!.id);
+        twinSignature = computeTwinKeyFromIds(garmentIds);
+        title = [
+          slots.outerwear?.name || slots.blazer?.name || slots.midLayer?.name,
+          slots.baseTop.name,
+          slots.trousers.name,
+        ]
+          .filter(Boolean)
+          .join(" + ");
+      } else {
+        signatureHash = String(body.signatureHash || "").trim();
+        garmentIds = Array.isArray(body.garmentIds)
+          ? body.garmentIds.map((x: unknown) => String(x)).filter(Boolean)
+          : [];
+        if (!signatureHash || garmentIds.length === 0) {
+          return NextResponse.json(
+            { ok: false, reason: "Missing outfit slots or signature/garmentIds to archive." },
+            { status: 400 }
+          );
+        }
+        semanticKey = String(body.semanticKey || "");
+        twinSignature = computeTwinKeyFromIds(garmentIds);
+        title =
+          String(body.title || "").trim() ||
+          garmentIds
+            .slice(0, 3)
+            .map((gid) => byId.get(gid)?.name || gid)
+            .join(" + ");
+      }
+
+      const archived = archiveCombination({
+        signatureHash,
+        twinSignature,
+        semanticKey,
+        title,
+        dayMode: body.dayMode || "office_smart",
+        garmentIds,
+        lookbookImage: body.lookbookImage ? String(body.lookbookImage) : null,
+        reason: String(body.reason || "").trim().slice(0, 140),
+      });
+      removeBakeQueueItem(signatureHash);
+
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "combination.archived",
+        ok: true,
+        durationMs: Date.now() - started,
+        signatureHash,
+        meta: { title, reason: archived.reason || undefined },
+      });
+
+      return jsonTraced(
+        {
+          ok: true,
+          archived,
+          archivedCombinations: getAllArchivedCombinations(),
+          bakeQueue: getBakeQueue(),
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "restore_archived_combination") {
+      if (body.clearAll) {
+        clearArchivedCombinations();
+      } else if (body.signatureHash) {
+        restoreArchivedCombination(String(body.signatureHash));
+      } else {
+        return jsonTraced({ ok: false, reason: "Missing signatureHash", traceId }, traceId, 400);
+      }
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: body.clearAll ? "combination.archived_cleared" : "combination.restored",
+        ok: true,
+        durationMs: Date.now() - started,
+        signatureHash: body.signatureHash ? String(body.signatureHash) : undefined,
+      });
+      return jsonTraced(
+        {
+          ok: true,
+          archivedCombinations: getAllArchivedCombinations(),
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "update_archived_reason") {
+      const signatureHash = String(body.signatureHash || "").trim();
+      if (!signatureHash) {
+        return jsonTraced({ ok: false, reason: "Missing signatureHash", traceId }, traceId, 400);
+      }
+      const reason = String(body.reason || "").trim().slice(0, 140);
+      updateArchivedCombinationReason(signatureHash, reason);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "combination.reason_updated",
+        ok: true,
+        durationMs: Date.now() - started,
+        signatureHash,
+        meta: { reason },
+      });
+      return jsonTraced(
+        {
+          ok: true,
+          archivedCombinations: getAllArchivedCombinations(),
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "pack_trip") {
+      const garments = getAllGarments();
+      const affinity = getPairwiseAffinityMap();
+      const lookbooks = getAllLookbooks();
+      const archivedFilter = getArchivedCombinationFilter();
+      const plan = packTripCapsule(garments, body.days || [], affinity, lookbooks, archivedFilter);
+      return NextResponse.json({ ok: true, plan });
+    }
+
+    if (action === "closet_analytics") {
+      const cfg = loadConfig();
+      const rev = getDbRevision();
+      const key = `${rev}|${cfg.features.includeIncomingOrders ? 1 : 0}`;
+      if (!cachedAnalyticsReport || cachedAnalyticsKey !== key) {
+        const garments = getAllGarments();
+        const forecasts = await getFiveDayCommuteForecast();
+        const affinity = getPairwiseAffinityMap();
+        const lookbooks = getAllLookbooks();
+        const archivedFilter = getArchivedCombinationFilter();
+        cachedAnalyticsReport = analyzeClosetUtilizationAndOrphans(
+          garments,
+          forecasts[0],
+          affinity,
+          lookbooks,
+          archivedFilter
+        );
+        cachedAnalyticsKey = key;
+      }
+      return NextResponse.json({ ok: true, analytics: cachedAnalyticsReport });
+    }
+
+    if (action === "simulate_purchase") {
+      const garments = getAllGarments();
+      const forecasts = await getFiveDayCommuteForecast();
+      const affinity = getPairwiseAffinityMap();
+      const lookbooks = getAllLookbooks();
+      const sim = simulatePurchaseUnlock(garments, body.candidate, forecasts[0], affinity, lookbooks);
+      return NextResponse.json({ ok: true, simulation: sim });
+    }
+
+    if (action === "generate_live_lookbook") {
+      const all = getAllGarments();
+      const byId = new Map(all.map((g) => [g.id, g]));
+      const ids = body.slotIds || {};
+      const baseTop = byId.get(ids.baseTop);
+      const trousers = byId.get(ids.trousers);
+      const footwear = byId.get(ids.footwear);
+      if (!baseTop || !trousers || !footwear) {
+        return jsonTraced({ ok: false, reason: "Missing required garment slots.", traceId }, traceId, 400);
+      }
+      const res = await generateLiveLookbookIfEnabled(
+        {
+          baseTop,
+          midLayer: ids.midLayer ? byId.get(ids.midLayer) : null,
+          blazer: ids.blazer ? byId.get(ids.blazer) : null,
+          outerwear: ids.outerwear ? byId.get(ids.outerwear) : null,
+          trousers,
+          footwear,
+        },
+        traceId
+      );
+      return jsonTraced({ ...res, traceId }, traceId);
+    }
+
+    if (action === "flush_bake_queue_to_antigravity") {
+      const queue = getBakeQueue();
+      const targetHashes = Array.isArray(body.signatureHashes)
+        ? body.signatureHashes.map((h: unknown) => String(h).trim()).filter(Boolean)
+        : [];
+      const targetItems =
+        targetHashes.length > 0
+          ? queue.filter((q) => targetHashes.includes(q.signatureHash))
+          : queue;
+      if (targetItems.length === 0) {
+        logWarn({
+          traceId,
+          category: "antigravity.bridge",
+          event: "flush.empty",
+          ok: false,
+          error: "Bake queue is empty.",
+        });
+        return jsonTraced({ ok: false, reason: "Bake queue is empty.", traceId }, traceId, 400);
+      }
+      const dispatch = await dispatchBakeToAntigravity(targetItems, "flush_queue", traceId);
+      return jsonTraced(
+        {
+          ...dispatch,
+          bakeQueue: getBakeQueue(),
+          antigravityJobs: loadAntigravityJobs(),
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "direct_render_outfit") {
+      const all = getAllGarments();
+      const byId = new Map(all.map((g) => [g.id, g]));
+      const ids = body.slotIds || {};
+      const baseTop = byId.get(ids.baseTop);
+      const trousers = byId.get(ids.trousers);
+      const footwear = byId.get(ids.footwear);
+      if (!baseTop || !trousers || !footwear) {
+        return jsonTraced({ ok: false, reason: "Missing required garment slots.", traceId }, traceId, 400);
+      }
+      const slots: OutfitSlots = {
+        baseTop,
+        midLayer: ids.midLayer ? byId.get(ids.midLayer) || null : null,
+        blazer: ids.blazer ? byId.get(ids.blazer) || null : null,
+        outerwear: ids.outerwear ? byId.get(ids.outerwear) || null : null,
+        trousers,
+        footwear,
+      };
+      const cfg = loadConfig();
+      const requested = String(
+        body.engineOverride || cfg.integrations.directImgenMode || "auto"
+      );
+      const gatewayCheck = canUseLiveGateway();
+      const targetEngine =
+        requested === "live_gateway" || requested === "antigravity_direct"
+          ? requested
+          : gatewayCheck.ready
+            ? "live_gateway"
+            : "antigravity_direct";
+
+      logInfo({
+        traceId,
+        category: "imgen.gateway",
+        event: "direct_render.routed",
+        signatureHash: computeOutfitHash(slots),
+        meta: {
+          requestedMode: requested,
+          resolvedEngine: targetEngine,
+          gatewayReady: gatewayCheck.ready,
+          gatewayNote: gatewayCheck.reason,
+          clientSource,
+        },
+      });
+
+      if (targetEngine === "live_gateway") {
+        const res = await generateLiveLookbookIfEnabled(slots, traceId);
+        return jsonTraced(
+          {
+            ...res,
+            engine: "live_gateway",
+            bakeQueue: getBakeQueue(),
+            traceId,
+          },
+          traceId
+        );
+      }
+
+      const dayMode = (body.dayMode || "office_smart") as DayMode;
+      const transientItem = buildBakeQueueItem(slots, dayMode);
+      const dispatch = await dispatchBakeToAntigravity([transientItem], "direct_single", traceId);
+      return jsonTraced(
+        {
+          ...dispatch,
+          engine: "antigravity_direct",
+          antigravityJobs: loadAntigravityJobs(),
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "ingest_baked_lookbook") {
+      const signatureHash = String(body.signatureHash || "").trim();
+      const semanticKey = String(body.semanticKey || "").trim();
+      const title = String(body.title || "").trim() || `Look #${signatureHash}`;
+      const fileName = String(body.fileName || "").trim();
+      const garmentIds = Array.isArray(body.garmentIds)
+        ? body.garmentIds.map((g: unknown) => String(g).trim()).filter(Boolean)
+        : [];
+
+      if (!signatureHash || !/^[a-zA-Z0-9_-]+$/.test(signatureHash)) {
+        logWarn({
+          traceId,
+          category: "antigravity.bridge",
+          event: "ingest.rejected",
+          ok: false,
+          error: "Invalid or missing signatureHash.",
+        });
+        return jsonTraced(
+          { ok: false, reason: "Invalid or missing signatureHash.", traceId },
+          traceId,
+          400
+        );
+      }
+      if (!/^[a-zA-Z0-9_-]+\.(webp|png|jpg|jpeg)$/i.test(fileName)) {
+        logWarn({
+          traceId,
+          category: "antigravity.bridge",
+          event: "ingest.rejected",
+          ok: false,
+          signatureHash,
+          error: "Invalid lookbook fileName.",
+          meta: { fileName },
+        });
+        return jsonTraced(
+          { ok: false, reason: "Invalid lookbook fileName.", traceId },
+          traceId,
+          400
+        );
+      }
+      const absFile = path.join(getDataDir(), "lookbooks", fileName);
+      if (!fs.existsSync(absFile)) {
+        logWarn({
+          traceId,
+          category: "antigravity.bridge",
+          event: "ingest.rejected",
+          ok: false,
+          signatureHash,
+          error: "Lookbook image file not found on disk.",
+          meta: { fileName },
+        });
+        return jsonTraced(
+          { ok: false, reason: "Lookbook image file not found on disk.", traceId },
+          traceId,
+          400
+        );
+      }
+      const fileBytes = fs.statSync(absFile).size;
+
+      const entry = {
+        id: `bake_${signatureHash}`,
+        signatureHash,
+        semanticKey,
+        filePath: `/api/media/lookbooks/${fileName}`,
+        title,
+        garmentIds,
+      };
+
+      saveLookbookEntry(entry);
+      appendLookbookToSeedCatalog(entry);
+      removeBakeQueueItem(signatureHash);
+      markHashCompletedInJobs(signatureHash, traceId);
+
+      logInfo({
+        traceId,
+        category: "antigravity.bridge",
+        event: "ingest.complete",
+        ok: true,
+        durationMs: Date.now() - started,
+        signatureHash,
+        meta: {
+          filePath: entry.filePath,
+          fileName,
+          fileBytes,
+          semanticKey,
+          garmentCount: garmentIds.length,
+          ingestSource: "http_api",
+        },
+      });
+
+      return jsonTraced(
+        {
+          ok: true,
+          filePath: entry.filePath,
+          lookbooksCount: getAllLookbooks().length,
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "poll_antigravity_jobs") {
+      const { jobs, activeHashes } = await syncAntigravityJobs(traceId);
+      logDebug({
+        traceId,
+        category: "antigravity.bridge",
+        event: "jobs.polled",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: {
+          activeCount: activeHashes.length,
+          jobsCount: jobs.length,
+          runningJobs: jobs
+            .filter((j) => j.status === "running")
+            .map((j) => ({ jobId: j.jobId, runState: j.runState })),
+        },
+      });
+      return jsonTraced(
+        {
+          ok: true,
+          jobs,
+          activeHashes,
+          bakeQueue: getBakeQueue(),
+          lookbooksCount: getAllLookbooks().length,
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "start_taste_calibration") {
+      const garments = getAllGarments();
+      const lookbooks = getAllLookbooks();
+      const archived = getAllArchivedCombinations();
+      const rawLane = typeof body.lane === "string" ? body.lane : "";
+      const bucketFilter = body.bucketFilter ? (String(body.bucketFilter) as FormalityBucketId) : undefined;
+      const lane: CalibrationLaneId = CALIBRATION_LANE_ORDER.includes(rawLane as CalibrationLaneId)
+        ? (rawLane as CalibrationLaneId)
+        : bucketFilter
+          ? bucketToCalibrationLane(bucketFilter)
+          : "office_smart";
+      const recentPairs = getRecentCalibratedPairKeys(80, lane);
+      const rounds = typeof body.rounds === "number" ? body.rounds : 10;
+
+      const duels = buildCalibrationDuels(garments, lookbooks, archived, recentPairs, {
+        lane,
+        rounds,
+      });
+      const laneCounts = computeLanePoolCounts(garments, lookbooks, archived);
+      const audit = buildFormalityCombinationAudit(garments, lookbooks, archived);
+      const sessionId = `cal_${Date.now().toString(36)}_${traceId.slice(-4)}`;
+
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "taste.calibration_started",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { sessionId, rounds: duels.length, lane, bucketFilter: bucketFilter || "none" },
+      });
+
+      return jsonTraced(
+        {
+          ok: true,
+          sessionId,
+          lane,
+          laneCounts,
+          duels,
+          audit,
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "submit_taste_calibration") {
+      const sessionId = String(body.sessionId || `cal_${Date.now().toString(36)}`);
+      const rawLane = typeof body.lane === "string" ? body.lane : "";
+      const lane: CalibrationLaneId = CALIBRATION_LANE_ORDER.includes(rawLane as CalibrationLaneId)
+        ? (rawLane as CalibrationLaneId)
+        : "office_smart";
+      const decisions = Array.isArray(body.decisions)
+        ? (body.decisions as Array<{
+            roundIndex: number;
+            axisFocus: string;
+            leftHash: string;
+            rightHash: string;
+            choice: TasteDuelChoice;
+          }>)
+        : [];
+      const candidateMeta = (body.candidates || {}) as Record<
+        string,
+        {
+          garmentIds?: string[];
+          title?: string;
+          semanticKey?: string;
+          filePath?: string;
+          features?: OutfitStyleFeatures;
+        }
+      >;
+
+      const garments = getAllGarments();
+      const byId = new Map(garments.map((g) => [g.id, g]));
+      const lookbooks = getAllLookbooks();
+      const cfg = loadConfig();
+
+      // Build feature map and process any archive_left / archive_right decisions first
+      const featuresByHash = new Map<string, OutfitStyleFeatures>();
+      let newlyArchivedCount = 0;
+
+      const resolveCandidatePieces = (hash: string): { garmentIds: string[]; pieces: typeof garments } => {
+        const metaIds = candidateMeta[hash]?.garmentIds;
+        const lbMatch = lookbooks.find((l) => l.signatureHash === hash);
+        const ids = Array.isArray(metaIds) && metaIds.length ? metaIds : lbMatch?.garmentIds || [];
+        const pieces = ids.map((id) => byId.get(id)).filter(Boolean) as typeof garments;
+        return { garmentIds: ids, pieces };
+      };
+
+      for (const d of decisions) {
+        for (const h of [d.leftHash, d.rightHash]) {
+          if (!h || featuresByHash.has(h)) continue;
+          if (candidateMeta[h]?.features) {
+            featuresByHash.set(h, candidateMeta[h].features!);
+          } else {
+            const { pieces } = resolveCandidatePieces(h);
+            if (pieces.length > 0) {
+              featuresByHash.set(h, extractOutfitStyleFeatures(pieces));
+            }
+          }
+        }
+
+        const rejectedHash =
+          d.choice === "archive_left"
+            ? d.leftHash
+            : d.choice === "archive_right"
+              ? d.rightHash
+              : "";
+        if (rejectedHash) {
+          const { garmentIds } = resolveCandidatePieces(rejectedHash);
+          if (garmentIds.length > 0) {
+            const meta = candidateMeta[rejectedHash];
+            archiveCombination({
+              signatureHash: rejectedHash,
+              twinSignature: computeTwinKeyFromIds(garmentIds),
+              semanticKey: meta?.semanticKey || "",
+              title: meta?.title || `Calibrator Look #${rejectedHash}`,
+              dayMode: "office_smart",
+              garmentIds,
+              lookbookImage: meta?.filePath || null,
+              reason: "Archived in Taste Calibrator",
+            });
+            removeBakeQueueItem(rejectedHash);
+            newlyArchivedCount += 1;
+          }
+        }
+
+        if (cfg.features.tasteLearning) {
+          if (d.choice === "left" || d.choice === "right") {
+            const winHash = d.choice === "left" ? d.leftHash : d.rightHash;
+            const loseHash = d.choice === "left" ? d.rightHash : d.leftHash;
+            const winIds = resolveCandidatePieces(winHash).garmentIds;
+            const loseIds = resolveCandidatePieces(loseHash).garmentIds;
+            if (winIds.length >= 2) {
+              recordCalibrationAffinityDelta(sessionId, lane, winIds, +0.16);
+            }
+            if (lane !== "high_low_audit" && loseIds.length >= 2) {
+              recordCalibrationAffinityDelta(sessionId, lane, loseIds, -0.06);
+            }
+          } else if (d.choice === "archive_left" || d.choice === "archive_right") {
+            const rejIds = resolveCandidatePieces(rejectedHash).garmentIds;
+            if (rejIds.length >= 2) {
+              recordCalibrationAffinityDelta(sessionId, lane, rejIds, -0.35);
+            }
+          }
+        }
+      }
+
+      const allArchived = getAllArchivedCombinations();
+      const archiveSignals = computeArchiveTasteSignals(garments, allArchived);
+      const { profile, archetype, summary } = solveTasteWeightsFromSession(
+        decisions,
+        featuresByHash,
+        cfg.tasteProfile,
+        archiveSignals,
+        lane
+      );
+
+      const updatedConfig = saveConfig({ tasteProfile: profile });
+      if (decisions.length > 0) {
+        recordTasteCalibrationSession(sessionId, decisions, lane);
+      }
+      const audit = buildFormalityCombinationAudit(garments, lookbooks, allArchived);
+      const calibrationOverview = buildCalibrationOverview(garments, lookbooks, allArchived);
+
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "taste.calibration_completed",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: {
+          sessionId,
+          lane,
+          rounds: decisions.length,
+          newlyArchivedCount,
+          totalArchived: allArchived.length,
+          archetype,
+          formalityBias: profile.formalityBias,
+          formalityCohesion: profile.formalityCohesion,
+          colorBoldness: profile.colorBoldness,
+          contrastPreference: profile.contrastPreference,
+          patternAppetite: profile.patternAppetite,
+          laneWeights: lane !== "high_low_audit" ? profile.lanes?.[lane] : undefined,
+        },
+      });
+
+      return jsonTraced(
+        {
+          ok: true,
+          lane,
+          tasteProfile: updatedConfig.tasteProfile,
+          archetype,
+          summary,
+          newlyArchivedCount,
+          archivedCombinations: allArchived,
+          audit,
+          calibrationOverview,
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "reset_taste_calibration") {
+      const current = loadConfig();
+      const rawLane = typeof body.lane === "string" ? body.lane : "";
+      const laneToReset = CALIBRATION_LANE_ORDER.includes(rawLane as CalibrationLaneId)
+        ? (rawLane as CalibrationLaneId)
+        : undefined;
+
+      const garments = getAllGarments();
+      const lookbooks = getAllLookbooks();
+      const archived = getAllArchivedCombinations();
+
+      let dbCleared: Record<string, number> = {};
+      let resetProfile;
+
+      if (laneToReset === "high_low_audit") {
+        dbCleared = clearCalibrationDataForLane("high_low_audit");
+        const nextLanes = { ...(current.tasteProfile.lanes || {}) };
+        const anyLaneCalibrated = STYLE_LANE_IDS.some((id) => Boolean(nextLanes[id]?.calibrated));
+        const remainingRounds = STYLE_LANE_IDS.reduce(
+          (sum, id) => sum + (nextLanes[id]?.roundsCompleted || 0),
+          0
+        );
+        resetProfile = {
+          ...current.tasteProfile,
+          formalityCohesion: 0,
+          cohesionCalibrated: false,
+          calibrated: anyLaneCalibrated,
+          roundsCompleted: remainingRounds,
+        };
+      } else if (laneToReset) {
+        const styleLane = laneToReset as StyleLaneId;
+        dbCleared = clearCalibrationDataForLane(styleLane);
+        const nextLanes = {
+          ...(current.tasteProfile.lanes || {}),
+          [styleLane]: { ...DEFAULT_LANE_WEIGHTS },
+        };
+        const anyOtherCalibrated =
+          STYLE_LANE_IDS.some((id) => id !== styleLane && Boolean(nextLanes[id]?.calibrated)) ||
+          Boolean(current.tasteProfile.cohesionCalibrated) ||
+          current.tasteProfile.formalityCohesion !== 0;
+        const postOverview = buildCalibrationOverview(garments, lookbooks, archived);
+        const remainingRounds =
+          STYLE_LANE_IDS.reduce((sum, id) => sum + (nextLanes[id]?.roundsCompleted || 0), 0) +
+          postOverview.lanes.high_low_audit.meaningfulSwipes;
+        resetProfile = {
+          ...current.tasteProfile,
+          lanes: nextLanes,
+          calibrated: anyOtherCalibrated,
+          roundsCompleted: remainingRounds,
+        };
+      } else {
+        dbCleared = clearAllCalibrationData();
+        resetProfile = {
+          calibrated: false,
+          cohesionCalibrated: false,
+          calibratedAt: null,
+          roundsCompleted: 0,
+          dismissedPrompt: false,
+          includeArchiveSignals: current.tasteProfile.includeArchiveSignals,
+          formalityBias: 0,
+          formalityCohesion: 0,
+          colorBoldness: 0,
+          contrastPreference: 0,
+          patternAppetite: 0,
+          lanes: {},
+        };
+      }
+
+      const updatedConfig = saveConfig({ tasteProfile: resetProfile });
+      const audit = buildFormalityCombinationAudit(garments, lookbooks, archived);
+      const calibrationOverview = buildCalibrationOverview(garments, lookbooks, archived);
+      logInfo({
+        traceId,
+        category: "wardrobe.mutations",
+        event: "taste.calibration_reset",
+        ok: true,
+        durationMs: Date.now() - started,
+        meta: { lane: laneToReset || "all", ...dbCleared },
+      });
+      return jsonTraced(
+        {
+          ok: true,
+          lane: laneToReset || "all",
+          tasteProfile: updatedConfig.tasteProfile,
+          audit,
+          calibrationOverview,
+          cleared: dbCleared,
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "dismiss_taste_calibrator_prompt") {
+      const current = loadConfig();
+      const updatedConfig = saveConfig({
+        tasteProfile: { ...current.tasteProfile, dismissedPrompt: true },
+      });
+      return jsonTraced({ ok: true, tasteProfile: updatedConfig.tasteProfile, traceId }, traceId);
+    }
+
+    logWarn({
+      traceId,
+      category: "http.api",
+      event: "action.unknown",
+      ok: false,
+      meta: { action },
+    });
+    return jsonTraced({ ok: false, error: "Unknown action", traceId }, traceId, 400);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Server error";
+    logError({
+      traceId,
+      category: "http.api",
+      event: "action.exception",
+      ok: false,
+      durationMs: Date.now() - started,
+      error: errMsg,
+      meta: { action },
+    });
+    return jsonTraced({ ok: false, error: errMsg, traceId }, traceId, 500);
+  }
+}

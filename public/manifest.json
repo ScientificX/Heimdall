@@ -1,0 +1,28 @@
+{
+  "name": "Heimdall — Personal Wardrobe & Lookbook OS",
+  "short_name": "Heimdall",
+  "description": "Graphic Realism Menswear Telemetry, Full-Body Lookbooks & Laundry OS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090A0D",
+  "theme_color": "#090A0D",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

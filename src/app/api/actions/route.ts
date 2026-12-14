@@ -350,10 +350,11 @@ export async function POST(req: NextRequest) {
       const all = getAllGarments();
       const byId = new Map(all.map((g) => [g.id, g]));
       const ids = body.slotIds || {};
-      const baseTop = byId.get(ids.baseTop);
-      const trousers = byId.get(ids.trousers);
-      const footwear = byId.get(ids.footwear);
-      if (!baseTop || !trousers || !footwear) {
+      const baseTop = ids.baseTop ? byId.get(ids.baseTop) : undefined;
+      const trousers = ids.trousers ? byId.get(ids.trousers) || null : null;
+      const footwear = ids.footwear ? byId.get(ids.footwear) : undefined;
+      const isOnePiece = baseTop?.category === "dress_jumpsuit";
+      if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
         logWarn({
           traceId,
           category: "http.api",
@@ -369,7 +370,7 @@ export async function POST(req: NextRequest) {
           midLayer: ids.midLayer ? byId.get(ids.midLayer) : null,
           blazer: ids.blazer ? byId.get(ids.blazer) : null,
           outerwear: ids.outerwear ? byId.get(ids.outerwear) : null,
-          trousers,
+          trousers: isOnePiece ? null : trousers,
           footwear,
         },
         body.dayMode || "office_smart"
@@ -416,16 +417,17 @@ export async function POST(req: NextRequest) {
       let twinSignature = "";
 
       const baseTop = ids.baseTop ? byId.get(ids.baseTop) : undefined;
-      const trousers = ids.trousers ? byId.get(ids.trousers) : undefined;
+      const trousers = ids.trousers ? byId.get(ids.trousers) || null : null;
       const footwear = ids.footwear ? byId.get(ids.footwear) : undefined;
+      const isOnePiece = baseTop?.category === "dress_jumpsuit";
 
-      if (baseTop && trousers && footwear) {
+      if (baseTop && (trousers || isOnePiece) && footwear) {
         const slots: OutfitSlots = {
           baseTop,
           midLayer: ids.midLayer ? byId.get(ids.midLayer) || null : null,
           blazer: ids.blazer ? byId.get(ids.blazer) || null : null,
           outerwear: ids.outerwear ? byId.get(ids.outerwear) || null : null,
-          trousers,
+          trousers: isOnePiece ? null : trousers,
           footwear,
         };
         signatureHash = computeOutfitHash(slots);
@@ -444,7 +446,7 @@ export async function POST(req: NextRequest) {
         title = [
           slots.outerwear?.name || slots.blazer?.name || slots.midLayer?.name,
           slots.baseTop.name,
-          slots.trousers.name,
+          slots.trousers?.name || slots.footwear.name,
         ]
           .filter(Boolean)
           .join(" + ");
@@ -567,7 +569,7 @@ export async function POST(req: NextRequest) {
     if (action === "closet_analytics") {
       const cfg = loadConfig();
       const rev = getDbRevision();
-      const key = `${auth.user.id}|${rev}|${cfg.features.includeIncomingOrders ? 1 : 0}`;
+      const key = `${auth.user.id}|${rev}|${cfg.userProfile.stylePack}|${cfg.features.includeIncomingOrders ? 1 : 0}`;
       let report = analyticsCache.get(key);
       if (!report) {
         const garments = getAllGarments();
@@ -604,10 +606,11 @@ export async function POST(req: NextRequest) {
       const all = getAllGarments();
       const byId = new Map(all.map((g) => [g.id, g]));
       const ids = body.slotIds || {};
-      const baseTop = byId.get(ids.baseTop);
-      const trousers = byId.get(ids.trousers);
-      const footwear = byId.get(ids.footwear);
-      if (!baseTop || !trousers || !footwear) {
+      const baseTop = ids.baseTop ? byId.get(ids.baseTop) : undefined;
+      const trousers = ids.trousers ? byId.get(ids.trousers) || null : null;
+      const footwear = ids.footwear ? byId.get(ids.footwear) : undefined;
+      const isOnePiece = baseTop?.category === "dress_jumpsuit";
+      if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
         return jsonTraced({ ok: false, reason: "Missing required garment slots.", traceId }, traceId, 400);
       }
       const res = await generateLiveLookbookIfEnabled(
@@ -616,7 +619,7 @@ export async function POST(req: NextRequest) {
           midLayer: ids.midLayer ? byId.get(ids.midLayer) : null,
           blazer: ids.blazer ? byId.get(ids.blazer) : null,
           outerwear: ids.outerwear ? byId.get(ids.outerwear) : null,
-          trousers,
+          trousers: isOnePiece ? null : trousers,
           footwear,
         },
         traceId
@@ -666,10 +669,11 @@ export async function POST(req: NextRequest) {
       const all = getAllGarments();
       const byId = new Map(all.map((g) => [g.id, g]));
       const ids = body.slotIds || {};
-      const baseTop = byId.get(ids.baseTop);
-      const trousers = byId.get(ids.trousers);
-      const footwear = byId.get(ids.footwear);
-      if (!baseTop || !trousers || !footwear) {
+      const baseTop = ids.baseTop ? byId.get(ids.baseTop) : undefined;
+      const trousers = ids.trousers ? byId.get(ids.trousers) || null : null;
+      const footwear = ids.footwear ? byId.get(ids.footwear) : undefined;
+      const isOnePiece = baseTop?.category === "dress_jumpsuit";
+      if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
         return jsonTraced({ ok: false, reason: "Missing required garment slots.", traceId }, traceId, 400);
       }
       const slots: OutfitSlots = {
@@ -677,7 +681,7 @@ export async function POST(req: NextRequest) {
         midLayer: ids.midLayer ? byId.get(ids.midLayer) || null : null,
         blazer: ids.blazer ? byId.get(ids.blazer) || null : null,
         outerwear: ids.outerwear ? byId.get(ids.outerwear) || null : null,
-        trousers,
+        trousers: isOnePiece ? null : trousers,
         footwear,
       };
       const cfg = loadConfig();

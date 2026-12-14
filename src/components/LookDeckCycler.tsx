@@ -67,7 +67,16 @@ function getSubVibesForMode(mode: DayMode): SubVibeDef[] {
       {
         id: "dark_denim",
         label: "Dark Denim & Boots",
-        match: (o) => o.slots.trousers.subcategory === "jeans",
+        match: (o) =>
+          o.slots.trousers?.subcategory === "jeans" ||
+          o.slots.trousers?.subcategory === "denim_skirt",
+      },
+      {
+        id: "dresses_skirts",
+        label: "Dresses & Skirts",
+        match: (o) =>
+          o.slots.baseTop.category === "dress_jumpsuit" ||
+          o.slots.trousers?.category === "skirt",
       },
     ];
   }
@@ -99,7 +108,9 @@ function getSubVibesForMode(mode: DayMode): SubVibeDef[] {
         id: "tees_shorts",
         label: "Tees & Warm Weather",
         match: (o) =>
-          o.slots.trousers.subcategory === "joggers_shorts" ||
+          o.slots.trousers?.subcategory === "joggers_shorts" ||
+          o.slots.baseTop.category === "dress_jumpsuit" ||
+          o.slots.trousers?.category === "skirt" ||
           o.slots.baseTop.subcategory === "t_shirt" ||
           o.slots.baseTop.subcategory === "graphic_tee",
       },
@@ -125,8 +136,15 @@ function getSubVibesForMode(mode: DayMode): SubVibeDef[] {
     },
     {
       id: "solo",
-      label: "Shirts & Polos Solo",
+      label: "Shirts & Dresses Solo",
       match: (o) => !o.slots.blazer && !o.slots.midLayer && !o.slots.outerwear,
+    },
+    {
+      id: "one_piece_skirts",
+      label: "Dresses & Skirts",
+      match: (o) =>
+        o.slots.baseTop.category === "dress_jumpsuit" ||
+        o.slots.trousers?.category === "skirt",
     },
   ];
 }
@@ -135,7 +153,7 @@ function getSlotId(o: ScoredOutfit, slotKey: SwappableSlotRole): string {
   if (slotKey === "outer") return o.slots.blazer?.id || o.slots.outerwear?.id || "none";
   if (slotKey === "midLayer") return o.slots.midLayer?.id || "none";
   if (slotKey === "baseTop") return o.slots.baseTop.id;
-  if (slotKey === "trousers") return o.slots.trousers.id;
+  if (slotKey === "trousers") return o.slots.trousers?.id || "none";
   return o.slots.footwear.id;
 }
 
@@ -288,7 +306,7 @@ export function LookDeckCycler({
               : slotKey === "baseTop"
                 ? nextLook.slots.baseTop.name
                 : slotKey === "trousers"
-                  ? nextLook.slots.trousers.name
+                  ? nextLook.slots.trousers?.name || "One-piece silhouette"
                   : nextLook.slots.footwear.name;
         onDeckRouteChange({ look: bestIdx + 1 });
         setSwapNote(`SWAPPED ${slotKey === "baseTop" ? "TOP" : slotKey.toUpperCase()} -> ${nextName}`);
@@ -590,7 +608,7 @@ export function LookDeckCycler({
                             openLightbox({
                               src: so.lookbookImage!,
                               alt: "Shortlisted look",
-                              title: `${(so.slots.outerwear || so.slots.blazer || so.slots.midLayer || so.slots.baseTop).name} & ${so.slots.trousers.name}`,
+                              title: `${(so.slots.outerwear || so.slots.blazer || so.slots.midLayer || so.slots.baseTop).name} & ${(so.slots.trousers || so.slots.footwear).name}`,
                               subtitle: `SHORTLIST // SCORE ${so.totalScore}/99`,
                               badge: "SYS.COMPARE // 1:1 LOOKBOOK",
                               surface: "dark",

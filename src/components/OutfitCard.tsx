@@ -34,7 +34,10 @@ function buildEditorialTitle(outfit: ScoredOutfit): string {
   if (hero) {
     return `${hero.name} & ${outfit.slots.baseTop.name}`;
   }
-  return `${outfit.slots.baseTop.name} & ${outfit.slots.trousers.name}`;
+  if (outfit.slots.trousers) {
+    return `${outfit.slots.baseTop.name} & ${outfit.slots.trousers.name}`;
+  }
+  return `${outfit.slots.baseTop.name} & ${outfit.slots.footwear.name}`;
 }
 
 export function OutfitCard({
@@ -87,8 +90,18 @@ export function OutfitCard({
           item: outfit.slots.midLayer,
         }
       : null,
-    { role: "Base Top", slotKey: "baseTop" as const, item: outfit.slots.baseTop },
-    { role: "Trousers", slotKey: "trousers" as const, item: outfit.slots.trousers },
+    {
+      role: outfit.slots.baseTop.category === "dress_jumpsuit" ? "One-Piece" : "Base Top",
+      slotKey: "baseTop" as const,
+      item: outfit.slots.baseTop,
+    },
+    outfit.slots.trousers
+      ? {
+          role: outfit.slots.trousers.category === "skirt" ? "Skirt" : "Trousers",
+          slotKey: "trousers" as const,
+          item: outfit.slots.trousers,
+        }
+      : null,
     { role: "Footwear", slotKey: "footwear" as const, item: outfit.slots.footwear },
   ].filter(Boolean) as { role: string; slotKey: SwappableSlotRole; item: Garment }[];
 

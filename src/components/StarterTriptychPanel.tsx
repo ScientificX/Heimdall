@@ -1,0 +1,563 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { useImageLightbox } from "@/components/ImageLightbox";
+import type {
+  CalibrationLaneId,
+  EnrichmentWorkerHealth,
+  StyleLaneId,
+  TriptychJobRecord,
+  TriptychPreviewSummary,
+} from "@/lib/types";
+
+interface TriptychQuotaPayload {
+  usedShared: number;
+  usedByok: number;
+  effectiveCap: number;
+  remainingShared: number;
+  keySource: "byok" | "shared" | "none";
+  canRender: boolean;
+  blockedReason?: string;
+}
+
+interface StarterTriptychPanelProps {
+  mode?: "onboarding" | "queue_hub";
+  bakeQueueCount?: number;
+  onLookbooksGenerated?: () => Promise<void>;
+  onOpenCalibrator?: (lane?: CalibrationLaneId) => void;
+  onViewWardrobe?: () => void;
+}
+
+const LANE_SHORT_LABELS: Record<StyleLaneId, string> = {
+  sharp_tailoring: "SHARP TAILORING",
+  office_smart: "SMART OFFICE",
+  evening_drinks: "EVENING DRINKS",
+  casual_weekend: "CASUAL WEEKEND",
+};
+
+export function StarterTriptychPanel({
+  mode = "onboarding",
+  bakeQueueCount = 0,
+  onLookbooksGenerated,
+  onOpenCalibrator,
+  onViewWardrobe,
+}: StarterTriptychPanelProps) {
+  const { openLightbox } = useImageLightbox();
+
+  const [tripletCount, setTripletCount] = useState<number>(3);
+  const [useProfileRef, setUseProfileRef] = useState<boolean>(true);
+  const [hasProfileRef, setHasProfileRef] = useState<boolean>(false);
+  const [workerHealth, setWorkerHealth] = useState<EnrichmentWorkerHealth | null>(null);
+  const [quota, setQuota] = useState<TriptychQuotaPayload | null>(null);
+  const [preview, setPreview] = useState<TriptychPreviewSummary | null>(null);
+  const [jobs, setJobs] = useState<TriptychJobRecord[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [uploadingRef, setUploadingRef] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const activeJob = jobs[0] || null;
+  const isRunning =
+    activeJob?.status === "queued" || activeJob?.status === "running";
+
+  const fetchTriptychState = useCallback(
+    async (count = tripletCount) => {
+      try {
+        const res = await fetch(`/api/triptych?triplets=${count}`, {
+          cache: "no-store",
+        });
+        if (res.status === 401) return;
+        const data = await res.json();
+        if (data?.ok) {
+          setWorkerHealth(data.workerHealth || null);
+          setHasProfileRef(Boolean(data.hasProfileRef));
+          setQuota(data.quota || null);
+          setPreview(data.preview || null);
+          const nextJobs: TriptychJobRecord[] = Array.isArray(data.jobs) ? data.jobs : [];
+          setJobs(nextJobs);
+        }
+      } catch {
+        // ignore transient poll error
+      } finally {
+        setLoading(false);
+      }
+    },
+    [tripletCount]
+  );
+
+  useEffect(() => {
+    void fetchTriptychState(tripletCount);
+  }, [fetchTriptychState, tripletCount]);
+
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = setInterval(() => {
+      void fetchTriptychState(tripletCount);
+    }, 1600);
+    return () => clearInterval(timer);
+  }, [isRunning, fetchTriptychState, tripletCount]);
+
+  // Trigger parent refresh when active job transitions to completed
+  const prevStatusRef = React.useRef<string | undefined>(activeJob?.status);
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    const cur = activeJob?.status;
+    prevStatusRef.current = cur;
+    if (
+      (prev === "queued" || prev === "running") &&
+      (cur === "completed" || cur === "quota_paused")
+    ) {
+      void onLookbooksGenerated?.();
+    }
+  }, [activeJob?.status, onLookbooksGenerated]);
+
+  async function handleProfilePhotoUpload(file: File | null) {
+    if (!file) return;
+    setUploadingRef(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/profile/photo", {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || "Could not upload likeness reference photo.");
+        return;
+      }
+      setHasProfileRef(true);
+      setUseProfileRef(true);
+      setNotice("Likeness reference photo saved to encrypted tenant MediaStore.");
+    } catch {
+      setError("Network error uploading likeness photo.");
+    } finally {
+      setUploadingRef(false);
+    }
+  }
+
+  async function handleStartStarterBake() {
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/triptych", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "start",
+          tripletCount,
+          useProfileRef,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || `Could not start triptych baker (HTTP ${res.status})`);
+        return;
+      }
+      if (data.job) {
+        setJobs((prev) => [data.job, ...prev.filter((j) => j.jobId !== data.job.jobId)]);
+      }
+      setNotice(
+        `Dispatched ${tripletCount} triptych${tripletCount === 1 ? "" : "s"} (${tripletCount * 3} full-body 9:16 lookbooks for ${tripletCount} credit${tripletCount === 1 ? "" : "s"}).`
+      );
+    } catch {
+      setError("Network error starting triptych baker.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleBakeTopQueueTriplet() {
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/triptych", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "bake_queue_triplet",
+          useProfileRef: hasProfileRef ? useProfileRef : false,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || `Could not batch-bake queue triplet (HTTP ${res.status})`);
+        return;
+      }
+      if (data.job) {
+        setJobs((prev) => [data.job, ...prev.filter((j) => j.jobId !== data.job.jobId)]);
+      }
+      setNotice("Baking top 3 queued outfits as a single 16:9 triptych (1 credit -> 3 lookbooks)...");
+    } catch {
+      setError("Network error starting queue triptych.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleResumeJob(jobId: string) {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/triptych", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resume", jobId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || "Could not resume triptych job.");
+        return;
+      }
+      await fetchTriptychState(tripletCount);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const displayTriplets =
+    activeJob &&
+    (activeJob.status === "running" ||
+      activeJob.status === "queued" ||
+      activeJob.status === "completed" ||
+      activeJob.status === "quota_paused")
+      ? activeJob.triplets
+      : preview?.triplets || [];
+
+  return (
+    <section className="swiss-grid">
+      <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
+        <div className="cap-strip cap-strip--cyan">
+          <span>
+            {mode === "onboarding"
+              ? "STEP 02 // 3-UP VISUAL-RECIPE TRIPTYCH BAKER & CALIBRATION SEEDER"
+              : "SYS.TRIPTYCH // 3-UP BATCH LOOKBOOK BAKER (1 CREDIT = 3 PORTRAITS)"}
+          </span>
+          <span className="tabular-nums">
+            {quota?.keySource === "byok"
+              ? "[BYOK UNLIMITED]"
+              : quota
+                ? `[${quota.remainingShared}/${quota.effectiveCap} CREDITS LEFT]`
+                : "[LOADING]"}
+          </span>
+        </div>
+
+        <div className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
+                2-IMAGE MULTIMODAL RECIPE SHEET -&gt; 16:9 RENDER -&gt; 3-TIER CV SEAM SLICER -&gt; R2
+              </div>
+              <h3 className="font-editorial text-xl sm:text-2xl text-[var(--ink-primary)] mt-0.5">
+                {mode === "onboarding"
+                  ? "Bake Starter Full-Body Lookbooks & Unlock Taste Duels"
+                  : "3-Up Triptych Lookbook Accelerator"}
+              </h3>
+              <p className="text-xs text-[var(--ink-secondary)] mt-1">
+                Composes 3 outfits into an annotated 1920×1080 Visual Recipe Sheet, generates one
+                16:9 triptych (charging <strong>1 credit for 3 lookbooks</strong>), and slices
+                head-to-shoe 720×1280 portraits directly into your private R2 MediaStore.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span
+                className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] border ${
+                  workerHealth?.ok
+                    ? "border-[var(--signal-primary-ink)] text-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)]"
+                    : "border-[var(--signal-orange)] text-[var(--signal-orange)] bg-[var(--signal-orange-tint)]"
+                }`}
+              >
+                {workerHealth?.ok ? "CV SLICER ONLINE" : "CV SLICER OFFLINE"}
+              </span>
+              {onViewWardrobe && (
+                <button
+                  type="button"
+                  onClick={onViewWardrobe}
+                  className="action-cell px-3 py-1.5 text-[11px]"
+                >
+                  VIEW WARDROBE -&gt;
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Likeness Reference Gate & Controls */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+            <div className="lg:col-span-5 bg-[var(--bg-void)] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  SUBJECT LIKENESS REFERENCE
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 text-[9px] font-bold uppercase border ${
+                    hasProfileRef
+                      ? "border-[var(--signal-primary-ink)] text-[var(--signal-primary-ink)]"
+                      : "border-[var(--signal-orange)] text-[var(--signal-orange)]"
+                  }`}
+                >
+                  {hasProfileRef ? "PROFILE_REF READY" : "NO SELFIE YET"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="action-cell px-2.5 py-1.5 text-[10px] cursor-pointer">
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    disabled={uploadingRef}
+                    onChange={(e) => void handleProfilePhotoUpload(e.target.files?.[0] || null)}
+                  />
+                  <span>
+                    {uploadingRef
+                      ? "[UPLOADING...]"
+                      : hasProfileRef
+                        ? "REPLACE LIKENESS PHOTO"
+                        : "UPLOAD LIKENESS PHOTO [+]"}
+                  </span>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-[10px] uppercase text-[var(--ink-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!useProfileRef}
+                    onChange={(e) => setUseProfileRef(!e.target.checked)}
+                    className="accent-[var(--signal-primary)]"
+                  />
+                  ANONYMOUS EDITORIAL MANNEQUIN
+                </label>
+              </div>
+            </div>
+
+            {/* Batch Size & Calibration Seeding Readout */}
+            <div className="lg:col-span-7 bg-[var(--bg-void)] p-3.5 flex flex-col justify-between gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[2, 3, 4].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setTripletCount(n)}
+                      className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] border ${
+                        tripletCount === n
+                          ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
+                          : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:border-[var(--signal-primary)]"
+                      }`}
+                    >
+                      {n} TRIPLETS ({n * 3} LOOKS · {n} CR)
+                    </button>
+                  ))}
+                </div>
+
+                {preview && (
+                  <span className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-secondary)] tabular-nums">
+                    COVERS <strong>{preview.uniqueGarmentsCovered}</strong>/
+                    {preview.totalActiveGarments} PIECES ({preview.coveragePct}%)
+                  </span>
+                )}
+              </div>
+
+              {preview && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span className="text-[var(--ink-muted)] uppercase">CALIBRATION LANES:</span>
+                  {(Object.keys(LANE_SHORT_LABELS) as StyleLaneId[]).map((lane) => {
+                    const unlocked = preview.lanesReadyAfter.includes(lane);
+                    const newlyUnlocked =
+                      unlocked && !preview.lanesReadyBefore.includes(lane);
+                    return (
+                      <span
+                        key={lane}
+                        className={`px-1.5 py-0.5 border uppercase font-semibold ${
+                          newlyUnlocked
+                            ? "border-[var(--signal-primary)] text-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)]"
+                            : unlocked
+                              ? "border-[var(--signal-cyan)] text-[var(--signal-cyan)]"
+                              : "border-[var(--border-grid)] text-[var(--ink-muted)]"
+                        }`}
+                      >
+                        {LANE_SHORT_LABELS[lane]} {newlyUnlocked ? "[+UNLOCKED]" : unlocked ? "[READY]" : ""}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {error && (
+            <div className="border border-[var(--signal-crimson)] bg-[var(--bg-void)] px-3 py-2 text-xs text-[var(--signal-crimson)]">
+              ERR // {error}
+            </div>
+          )}
+          {notice && (
+            <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-3 py-2 text-xs text-[var(--signal-primary-ink)]">
+              OK // {notice}
+            </div>
+          )}
+
+          {/* Action Buttons */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={
+                  loading ||
+                  submitting ||
+                  isRunning ||
+                  !workerHealth?.ok ||
+                  (quota ? !quota.canRender : false) ||
+                  !preview ||
+                  preview.tripletCount === 0
+                }
+                onClick={() => void handleStartStarterBake()}
+                className="action-cell action-cell--volt px-4 py-2 text-xs font-bold disabled:opacity-50"
+              >
+                <span>
+                  {isRunning
+                    ? `[BAKING TRIPTYCHS ${activeJob?.completedTriplets || 0}/${activeJob?.totalTriplets || tripletCount}...]`
+                    : `BAKE ${preview?.tripletCount || tripletCount} STARTER TRIPTYCHS (${(preview?.tripletCount || tripletCount) * 3} LOOKBOOKS) ->`}
+                </span>
+              </button>
+
+              {bakeQueueCount >= 3 && (
+                <button
+                  type="button"
+                  disabled={
+                    submitting ||
+                    isRunning ||
+                    !workerHealth?.ok ||
+                    (quota ? !quota.canRender : false)
+                  }
+                  onClick={() => void handleBakeTopQueueTriplet()}
+                  className="action-cell action-cell--cyan px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+                >
+                  <span>BAKE TOP 3 QUEUED AS TRIPTYCH (1 CREDIT) -&gt;</span>
+                </button>
+              )}
+
+              {activeJob &&
+                (activeJob.status === "quota_paused" || activeJob.status === "failed") && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleResumeJob(activeJob.jobId)}
+                    className="action-cell px-3 py-2 text-xs"
+                  >
+                    <span>RESUME JOB ({activeJob.completedTriplets}/{activeJob.totalTriplets}) -&gt;</span>
+                  </button>
+                )}
+            </div>
+
+            {onOpenCalibrator &&
+              ((activeJob && activeJob.unlockedCalibrationLanes.length > 0) ||
+                (preview && preview.lanesReadyBefore.length > 0)) && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCalibrator(activeJob?.unlockedCalibrationLanes[0])}
+                  className="action-cell px-3.5 py-2 text-xs font-semibold"
+                >
+                  <span>LAUNCH 30S TASTE CALIBRATION -&gt;</span>
+                </button>
+              )}
+          </div>
+
+          {quota && !quota.canRender && quota.blockedReason && (
+            <div className="text-[11px] text-[var(--signal-orange)] uppercase tracking-[0.04em]">
+              GATEWAY NOTE: {quota.blockedReason}
+            </div>
+          )}
+
+          {/* Planned / Active Triplet Matrix */}
+          {displayTriplets.length > 0 && (
+            <div className="space-y-3">
+              {displayTriplets.map((triplet) => (
+                <div
+                  key={triplet.tripletIndex}
+                  className="border border-[var(--border-grid)] bg-[var(--bg-void)]"
+                >
+                  <div className="px-3 py-1.5 border-b border-[var(--border-grid)] flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.08em]">
+                    <span className="font-bold text-[var(--ink-primary)]">
+                      TRIPLET 0{triplet.tripletIndex + 1} //{" "}
+                      {triplet.lightingTheme === "evening_city"
+                        ? "EVENING CITY LIGHTING"
+                        : "DAYLIGHT STREET TAILORING"}
+                    </span>
+                    <span className="text-[var(--ink-secondary)] tabular-nums">
+                      STATUS: <strong>{triplet.status.toUpperCase()}</strong>
+                      {triplet.seamConfidence !== undefined
+                        ? ` · SEAM CONF ${(triplet.seamConfidence * 100).toFixed(0)}%`
+                        : ""}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-[1px] bg-[var(--border-grid)]">
+                    {triplet.panels.map((panel) => (
+                      <div
+                        key={`${triplet.tripletIndex}-${panel.position}-${panel.signatureHash}`}
+                        className="bg-[var(--bg-panel)] p-2.5 flex flex-col justify-between gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[10px] uppercase">
+                          <span className="font-semibold text-[var(--signal-primary-ink)]">
+                            [{panel.position.toUpperCase()}] {panel.dayMode.replace(/_/g, " ")}
+                          </span>
+                          <span className="font-mono text-[var(--ink-secondary)]">
+                            {panel.totalScore} PTS
+                          </span>
+                        </div>
+
+                        {panel.lookbookUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openLightbox({
+                                src: panel.lookbookUrl!,
+                                alt: panel.title,
+                                title: panel.title,
+                                subtitle: `${panel.dayMode.replace(/_/g, " ").toUpperCase()} · ${panel.totalScore} PTS`,
+                                badge: `TRIPTYCH // ${panel.position.toUpperCase()} PANEL`,
+                                surface: "dark",
+                              })
+                            }
+                            className="aspect-[9/16] max-h-64 w-full bg-[var(--bg-void)] border border-[var(--border-grid)] overflow-hidden cursor-zoom-in"
+                          >
+                            <img
+                              src={panel.lookbookUrl}
+                              alt={panel.title}
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </button>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-1 p-2 specimen-well border border-[var(--border-light)] min-h-[120px] items-center">
+                            {panel.cutoutImages.slice(0, 4).map((imgUrl, idx) => (
+                              <img
+                                key={idx}
+                                src={imgUrl}
+                                alt=""
+                                className="h-14 w-auto mx-auto object-contain"
+                              />
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="text-[11px] font-medium text-[var(--ink-primary)] truncate">
+                          {panel.title}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

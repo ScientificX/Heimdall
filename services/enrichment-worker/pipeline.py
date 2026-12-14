@@ -781,29 +781,334 @@ def segment_and_extract_oklch(
         }
 
 
-def _find_divider_band(
-    col_lum: np.ndarray,
+def _crop_visible_alpha_bbox(rgba: Image.Image, pad: int = 8) -> Image.Image:
+    alpha = np.asarray(rgba.split()[3], dtype=np.uint8)
+    ys, xs = np.where(alpha > 16)
+    if len(xs) < 16 or len(ys) < 16:
+        return rgba
+    x0 = max(0, int(xs.min()) - pad)
+    y0 = max(0, int(ys.min()) - pad)
+    x1 = min(rgba.width, int(xs.max()) + 1 + pad)
+    y1 = min(rgba.height, int(ys.max()) + 1 + pad)
+    return rgba.crop((x0, y0, x1, y1))
+
+
+def compose_triptych_recipe(
+    panels: list[dict[str, Any]],
+    canvas_width: int = 1920,
+    canvas_height: int = 1080,
+) -> dict[str, Any]:
+    """
+    Compose an annotated 3-column 16:9 Visual Recipe Sheet (default 1920x1080) stacking each
+    outfit's studio cutouts head-to-toe inside PANEL 1 | PANEL 2 | PANEL 3 compartments separated
+    by crisp 12px #FFFFFF vertical divider bars at W/3 and 2W/3.
+    """
+    if len(panels) != 3:
+        raise ValueError("compose_triptych_recipe requires exactly 3 panels")
+    if canvas_width < 360 or canvas_width > 3840 or canvas_height < 240 or canvas_height > 2160:
+        raise ValueError("Invalid recipe canvas dimensions")
+
+    bg_rgb = (244, 243, 239)
+    header_rgb = (24, 26, 32)
+    divider_half = max(3, int(round(canvas_width * 0.003125)))  # 6px half -> 12px bar at 1920w
+    d1_center = canvas_width // 3
+    d2_center = (2 * canvas_width) // 3
+    d1_lo, d1_hi = d1_center - divider_half, d1_center + divider_half
+    d2_lo, d2_hi = d2_center - divider_half, d2_center + divider_half
+
+    col_spans = [
+        (0, d1_lo),
+        (d1_hi, d2_lo),
+        (d2_hi, canvas_width),
+    ]
+
+    canvas = Image.new("RGB", (canvas_width, canvas_height), bg_rgb)
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.load_default()
+
+    header_h = max(32, int(round(canvas_height * 0.042)))
+    pad_x = max(14, int(round(canvas_width * 0.014)))
+    pad_y = max(10, int(round(canvas_height * 0.012)))
+
+    for idx, panel in enumerate(panels):
+        col_x0, col_x1 = col_spans[idx]
+        col_w = max(40, col_x1 - col_x0)
+
+        # Column header banner
+        draw.rectangle([col_x0, 0, col_x1 - 1, header_h], fill=header_rgb)
+        raw_label = str(panel.get("label") or f"PANEL {idx + 1}").strip()[:36]
+        subtitle = str(panel.get("subtitle") or "").strip()[:42]
+        banner_text = f"{raw_label}  |  {subtitle}" if subtitle else raw_label
+        draw.text((col_x0 + 14, max(6, (header_h - 12) // 2)), banner_text, fill=(250, 250, 248), font=font)
+
+        raw_items = panel.get("items") or []
+        if not isinstance(raw_items, list) or len(raw_items) == 0:
+            raise ValueError(f"Panel {idx + 1} must include at least 1 garment image")
+        if len(raw_items) > 6:
+            raw_items = raw_items[:6]
+
+        decoded_tiles: list[tuple[Image.Image, str]] = []
+        for item in raw_items:
+            b64 = str((item or {}).get("imageBase64") or "").strip()
+            if not b64:
+                continue
+            raw_bytes = base64.b64decode(b64)
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                transposed = ImageOps.exif_transpose(im)
+                if transposed.mode in ("RGBA", "LA") or (
+                    transposed.mode == "P" and "transparency" in transposed.info
+                ):
+                    rgba = _crop_visible_alpha_bbox(transposed.convert("RGBA"), pad=8)
+                    tile = Image.new("RGB", rgba.size, bg_rgb)
+                    tile.paste(rgba, mask=rgba.split()[3])
+                else:
+                    tile = transposed.convert("RGB")
+            role_label = str((item or {}).get("role") or "").strip().upper()[:16]
+            item_name = str((item or {}).get("name") or "").strip()[:28]
+            caption = f"{role_label}: {item_name}" if (role_label and item_name) else (item_name or role_label)
+            decoded_tiles.append((tile, caption))
+
+        if not decoded_tiles:
+            raise ValueError(f"Panel {idx + 1} contained no decodable garment images")
+
+        n_tiles = len(decoded_tiles)
+        avail_top = header_h + pad_y
+        avail_h = max(80, canvas_height - avail_top - pad_y)
+        gap_y = max(6, int(round(avail_h * 0.015)))
+        slot_h = max(36, (avail_h - gap_y * (n_tiles - 1)) // n_tiles)
+        inner_w = max(36, col_w - 2 * pad_x)
+
+        for t_idx, (tile_img, caption) in enumerate(decoded_tiles):
+            slot_top = avail_top + t_idx * (slot_h + gap_y)
+            caption_h = 14 if caption else 0
+            img_box_h = max(24, slot_h - caption_h)
+
+            fitted = tile_img.copy()
+            fitted.thumbnail((inner_w, img_box_h), Image.Resampling.LANCZOS)
+            paste_x = col_x0 + (col_w - fitted.width) // 2
+            paste_y = slot_top + (img_box_h - fitted.height) // 2
+            canvas.paste(fitted, (paste_x, paste_y))
+
+            if caption:
+                draw.text(
+                    (col_x0 + pad_x, slot_top + img_box_h + 1),
+                    caption,
+                    fill=(76, 78, 86),
+                    font=font,
+                )
+
+    # Subtle 1px inner border lines + solid #FFFFFF vertical divider bars
+    if d1_lo - 1 > 0:
+        draw.line([(d1_lo - 1, 0), (d1_lo - 1, canvas_height)], fill=(216, 214, 208), width=1)
+    if d1_hi < canvas_width:
+        draw.line([(d1_hi, 0), (d1_hi, canvas_height)], fill=(216, 214, 208), width=1)
+    if d2_lo - 1 > 0:
+        draw.line([(d2_lo - 1, 0), (d2_lo - 1, canvas_height)], fill=(216, 214, 208), width=1)
+    if d2_hi < canvas_width:
+        draw.line([(d2_hi, 0), (d2_hi, canvas_height)], fill=(216, 214, 208), width=1)
+
+    draw.rectangle([d1_lo, 0, d1_hi - 1, canvas_height], fill=(255, 255, 255))
+    draw.rectangle([d2_lo, 0, d2_hi - 1, canvas_height], fill=(255, 255, 255))
+
+    webp_bytes = _encode_webp(canvas, quality=88)
+    return {
+        "width": canvas.width,
+        "height": canvas.height,
+        "panelCount": 3,
+        "dividerBands": [[d1_lo, d1_hi], [d2_lo, d2_hi]],
+        "webpBase64": base64.b64encode(webp_bytes).decode("ascii"),
+    }
+
+
+def _find_divider_band_3tier(
+    lum_rows: np.ndarray,
     center_x: int,
     radius: int,
-    lum_threshold: float = 228.0,
-) -> tuple[int, int, bool]:
-    w = len(col_lum)
-    lo = max(1, center_x - radius)
-    hi = min(w - 1, center_x + radius)
-    window = col_lum[lo:hi]
-    bright = np.where(window > lum_threshold)[0]
-    if len(bright) > 0:
-        # Take longest contiguous bright divider run
-        splits = np.where(np.diff(bright) > 2)[0]
-        groups = np.split(bright, splits + 1)
-        best_group = max(groups, key=lambda g: (len(g), float(window[g].mean())))
-        start = lo + int(best_group[0])
-        end = lo + int(best_group[-1]) + 1
-        return start, end, True
+    lum_threshold: float = 225.0,
+) -> tuple[int, int, bool, str, float]:
+    """
+    3-tier vertical divider localization near W/3 or 2W/3:
+      Tier 1 ('bright_band'): high luminance (mean > 225) AND low vertical std-dev (< 28),
+                              preventing white garments over dark bottoms from spoofing a seam.
+      Tier 2 ('uniform_edge_band'): uniform dark/neutral divider bar (std < 12.5, low vertical gradient)
+                                    flanked by sharp horizontal Sobel step edges.
+      Tier 3 ('min_energy_seam'): minimum vertical gradient + variance seam for borderless collages.
+    """
+    _, w = lum_rows.shape
+    lo = max(3, center_x - radius)
+    hi = min(w - 3, center_x + radius)
+    max_band_w = max(8, min(48, int(round(w * 0.032))))
 
-    # Fallback: pick peak brightest vertical column near W/3 or 2W/3
-    peak = lo + int(np.argmax(window))
-    return max(1, peak - 1), min(w - 1, peak + 2), False
+    col_lum = lum_rows.mean(axis=0)
+    col_std = lum_rows.std(axis=0)
+    gx_core = np.abs(np.diff(lum_rows, axis=1)).mean(axis=0)
+    gx = np.pad(gx_core, (0, 1), mode="edge")
+    gy = np.abs(np.diff(lum_rows, axis=0)).mean(axis=0)
+
+    # --- Tier 1: High-luminance, vertically uniform divider band ---
+    win_bright_mask = (col_lum[lo:hi] > lum_threshold) & (col_std[lo:hi] < 28.0)
+    bright_idx = np.where(win_bright_mask)[0]
+    if len(bright_idx) > 0:
+        splits = np.where(np.diff(bright_idx) > 2)[0]
+        groups = [g for g in np.split(bright_idx, splits + 1) if len(g) > 0]
+        narrow_groups = [g for g in groups if len(g) <= max_band_w]
+        if narrow_groups:
+            best_g = max(
+                narrow_groups,
+                key=lambda g: (
+                    float(col_lum[lo + g].mean())
+                    - 0.6 * float(col_std[lo + g].mean())
+                    - 14.0 * abs((lo + float(g.mean())) - center_x) / max(1, radius)
+                ),
+            )
+            start = lo + int(best_g[0])
+            end = lo + int(best_g[-1]) + 1
+            return start, end, True, "bright_band", 0.96
+
+        # Wide bright studio backdrop meeting a pure-white divider: check for an ultra-bright core first
+        core_mask = (col_lum[lo:hi] > 247.0) & (col_std[lo:hi] < 10.0)
+        core_idx = np.where(core_mask)[0]
+        if len(core_idx) > 0:
+            c_splits = np.where(np.diff(core_idx) > 2)[0]
+            c_groups = [g for g in np.split(core_idx, c_splits + 1) if 0 < len(g) <= max_band_w]
+            if c_groups:
+                best_cg = min(c_groups, key=lambda g: abs((lo + float(g.mean())) - center_x))
+                return lo + int(best_cg[0]), lo + int(best_cg[-1]) + 1, True, "bright_band", 0.92
+
+        # Pure white borderless gutter across panels: cut cleanly near center_x inside the bright run
+        abs_bright = lo + bright_idx
+        best_x = int(min(abs_bright, key=lambda x: col_std[x] + gy[x] + 12.0 * abs(x - center_x) / max(1, radius)))
+        return max(1, best_x - 1), min(w - 1, best_x + 2), True, "bright_band", 0.88
+
+    # --- Tier 2: Uniform dark / neutral divider bar flanked by horizontal gradient edges ---
+    uniform_mask = (col_std[lo:hi] < 12.5) & (gy[lo:hi] < 6.5)
+    uni_idx = np.where(uniform_mask)[0]
+    if len(uni_idx) > 0:
+        # Split wherever columns aren't adjacent OR a horizontal step edge separates wall from divider bar!
+        step_breaks = []
+        for k in range(len(uni_idx) - 1):
+            c_left = lo + int(uni_idx[k])
+            c_right = lo + int(uni_idx[k + 1])
+            if (c_right - c_left > 2) or float(gx[c_left:c_right].max()) >= 14.0:
+                step_breaks.append(k)
+        u_groups = (
+            [g for g in np.split(uni_idx, np.asarray(step_breaks, dtype=int) + 1) if 1 <= len(g) <= max_band_w]
+            if step_breaks
+            else ([uni_idx] if 1 <= len(uni_idx) <= max_band_w else [])
+        )
+        edged_groups: list[tuple[float, np.ndarray]] = []
+        for g in u_groups:
+            s_x = lo + int(g[0])
+            e_x = lo + int(g[-1]) + 1
+            left_edge = float(gx[max(0, s_x - 2) : min(w, s_x + 1)].max())
+            right_edge = float(gx[max(0, e_x - 2) : min(w, e_x + 2)].max())
+            # A real divider bar has step edges on BOTH sides
+            if left_edge >= 16.0 and right_edge >= 16.0:
+                edge_strength = min(left_edge, right_edge) * 0.65 + max(left_edge, right_edge) * 0.35
+                dist_pen = 10.0 * abs((0.5 * (s_x + e_x)) - center_x) / max(1, radius)
+                edged_groups.append((edge_strength - dist_pen, g))
+        if edged_groups:
+            _, best_ug = max(edged_groups, key=lambda item: item[0])
+            return lo + int(best_ug[0]), lo + int(best_ug[-1]) + 1, False, "uniform_edge_band", 0.86
+
+    # --- Tier 3: Minimum vertical edge-energy seam ---
+    xs = np.arange(lo, hi)
+    dist_norm = np.abs(xs - center_x) / float(max(1, radius))
+    energy = gy[lo:hi] + 0.55 * col_std[lo:hi] + 18.0 * dist_norm
+    rel_min = int(np.argmin(energy))
+    seam_x = lo + rel_min
+    min_e = float(energy[rel_min])
+    conf = round(max(0.35, min(0.78, 0.78 - min_e / 120.0)), 3)
+    return max(1, seam_x - 1), min(w - 1, seam_x + 2), False, "min_energy_seam", conf
+
+
+def _frame_portrait_panel(
+    crop: Image.Image,
+    target_width: int,
+    target_height: int,
+) -> tuple[Image.Image, str]:
+    """
+    Frame a sliced panel into target_width x target_height (9:16) while ALWAYS preserving 100% of
+    the vertical head-to-shoe span [0, H]:
+      - If wider than 9:16: center horizontal trim on the foreground Sobel/contrast centroid.
+      - If narrower than 9:16: pad lateral edges with row-wise border median continuation.
+    """
+    cw, ch = crop.size
+    if cw < 4 or ch < 4:
+        return crop.resize((target_width, target_height), Image.Resampling.LANCZOS), "exact_fit"
+
+    target_aspect = target_width / float(target_height)
+    crop_aspect = cw / float(ch)
+
+    if crop_aspect >= target_aspect:
+        keep_w = max(1, min(cw, int(round(ch * target_aspect))))
+        if cw - keep_w <= 2:
+            return crop.resize((target_width, target_height), Image.Resampling.LANCZOS), "exact_fit"
+
+        arr = np.asarray(crop, dtype=np.float32)
+        y0 = int(ch * 0.06)
+        y1 = max(y0 + 2, int(ch * 0.94))
+        band = arr[y0:y1, :, :]
+        lum = 0.299 * band[:, :, 0] + 0.587 * band[:, :, 1] + 0.114 * band[:, :, 2]
+        edge_bg = float(np.median(np.concatenate([lum[:, : max(2, cw // 16)], lum[:, -max(2, cw // 16) :]], axis=1)))
+        gx = np.pad(np.abs(np.diff(lum, axis=1)).mean(axis=0), (0, 1), mode="edge")
+        gy = np.abs(np.diff(lum, axis=0)).mean(axis=0)
+        contrast = np.abs(lum.mean(axis=0) - edge_bg)
+        saliency = gx + gy + 0.35 * contrast
+        sal_sum = float(saliency.sum())
+        if sal_sum > 1e-3:
+            cx = float((saliency * np.arange(cw, dtype=np.float32)).sum() / sal_sum)
+        else:
+            cx = cw * 0.5
+
+        x_left = int(round(cx - keep_w * 0.5))
+        x_left = max(0, min(cw - keep_w, x_left))
+        trimmed = crop.crop((x_left, 0, x_left + keep_w, ch))
+        return (
+            trimmed.resize((target_width, target_height), Image.Resampling.LANCZOS),
+            "saliency_horizontal_trim",
+        )
+
+    # Narrower than 9:16 -> preserve 100% of vertical head-to-shoe span via row-wise lateral continuation
+    pad_w = max(cw, int(round(ch * target_aspect)))
+    pad_l = (pad_w - cw) // 2
+    pad_r = pad_w - cw - pad_l
+    arr_u8 = np.asarray(crop, dtype=np.uint8)
+    strip_w = max(1, min(6, cw // 12))
+    left_col = np.median(arr_u8[:, :strip_w, :], axis=1).astype(np.uint8)[:, None, :]
+    right_col = np.median(arr_u8[:, cw - strip_w :, :], axis=1).astype(np.uint8)[:, None, :]
+    parts = []
+    if pad_l > 0:
+        parts.append(np.repeat(left_col, pad_l, axis=1))
+    parts.append(arr_u8)
+    if pad_r > 0:
+        parts.append(np.repeat(right_col, pad_r, axis=1))
+    padded_arr = np.concatenate(parts, axis=1)
+    padded_img = Image.fromarray(padded_arr)
+    return (
+        padded_img.resize((target_width, target_height), Image.Resampling.LANCZOS),
+        "vertical_preserve_edge_pad",
+    )
+
+
+def _compute_panel_qa(crop: Image.Image, full_width: int) -> dict[str, Any]:
+    cw, ch = crop.size
+    width_ratio = cw / float(max(1, full_width))
+    gray = np.asarray(crop.convert("L"), dtype=np.float32)
+    luma_std = float(gray.std())
+    hist, _ = np.histogram(gray, bins=64, range=(0.0, 256.0))
+    probs = hist[hist > 0].astype(np.float64) / float(gray.size)
+    entropy = float(-(probs * np.log2(probs)).sum()) if len(probs) > 0 else 0.0
+    geometry_valid = bool(0.18 <= width_ratio <= 0.52 and ch >= 120 and cw >= 40)
+    has_visual_detail = bool(entropy >= 0.45 and luma_std >= 5.0)
+    return {
+        "panelWidthRatio": round(width_ratio, 4),
+        "entropyBits": round(entropy, 3),
+        "lumaStd": round(luma_std, 2),
+        "geometryValid": geometry_valid,
+        "hasVisualDetail": has_visual_detail,
+        "qaPassed": bool(geometry_valid and has_visual_detail),
+    }
 
 
 def slice_triptych_bytes(
@@ -812,8 +1117,8 @@ def slice_triptych_bytes(
     target_height: int = 1280,
 ) -> dict[str, Any]:
     """
-    Slice a 3-panel 16:9 lookbook triptych by scanning vertical divider columns (avg_lum > 228
-    across 40 evenly spaced vertical samples near W/3 and 2W/3) and output three 9:16 WebPs.
+    Slice a 3-panel 16:9 lookbook triptych using the 3-tier vertical seam detector near W/3 and 2W/3,
+    frame each panel into 9:16 while preserving 100% vertical head-to-shoe pixels, and emit QA metrics.
     """
     with Image.open(io.BytesIO(image_bytes)) as opened:
         rgb = ImageOps.exif_transpose(opened).convert("RGB")
@@ -822,14 +1127,13 @@ def slice_triptych_bytes(
             raise ValueError("Triptych image dimensions are too small")
 
         arr = np.asarray(rgb, dtype=np.float32)
-        sample_ys = np.linspace(int(h * 0.05), max(1, int(h * 0.95) - 1), 40, dtype=int)
+        sample_ys = np.linspace(int(h * 0.06), max(1, int(h * 0.94) - 1), 64, dtype=int)
         rows = arr[sample_ys, :, :]
         lum_rows = 0.299 * rows[:, :, 0] + 0.587 * rows[:, :, 1] + 0.114 * rows[:, :, 2]
-        col_lum = lum_rows.mean(axis=0)
 
-        radius = max(12, int(w * 0.08))
-        d1_start, d1_end, hit1 = _find_divider_band(col_lum, w // 3, radius)
-        d2_start, d2_end, hit2 = _find_divider_band(col_lum, (2 * w) // 3, radius)
+        radius = max(12, int(w * 0.09))
+        d1_start, d1_end, hit1, tier1, conf1 = _find_divider_band_3tier(lum_rows, w // 3, radius)
+        d2_start, d2_end, hit2, tier2, conf2 = _find_divider_band_3tier(lum_rows, (2 * w) // 3, radius)
 
         boxes = [
             ("left", 0, 0, max(10, d1_start), h),
@@ -840,11 +1144,8 @@ def slice_triptych_bytes(
         panels: list[dict[str, Any]] = []
         for pos, x0, y0, x1, y1 in boxes:
             crop = rgb.crop((x0, y0, x1, y1))
-            portrait = ImageOps.fit(
-                crop,
-                (target_width, target_height),
-                method=Image.Resampling.LANCZOS,
-            )
+            qa = _compute_panel_qa(crop, w)
+            portrait, framing_mode = _frame_portrait_panel(crop, target_width, target_height)
             webp_bytes = _encode_webp(portrait, quality=88)
             panels.append(
                 {
@@ -852,15 +1153,32 @@ def slice_triptych_bytes(
                     "width": portrait.width,
                     "height": portrait.height,
                     "sourceBox": [x0, y0, x1, y1],
+                    "framingMode": framing_mode,
+                    **qa,
                     "webpBase64": base64.b64encode(webp_bytes).decode("ascii"),
                 }
             )
 
         return {
             "dividers": [
-                {"start": d1_start, "end": d1_end, "lumThresholdHit": hit1},
-                {"start": d2_start, "end": d2_end, "lumThresholdHit": hit2},
+                {
+                    "start": d1_start,
+                    "end": d1_end,
+                    "lumThresholdHit": hit1,
+                    "tier": tier1,
+                    "confidence": conf1,
+                },
+                {
+                    "start": d2_start,
+                    "end": d2_end,
+                    "lumThresholdHit": hit2,
+                    "tier": tier2,
+                    "confidence": conf2,
+                },
             ],
             "detectedByLumThreshold": bool(hit1 and hit2),
+            "seamConfidence": round(0.5 * (conf1 + conf2), 3),
+            "allPanelsGeometryValid": all(bool(p["geometryValid"]) for p in panels),
+            "allPanelsQaPassed": all(bool(p["qaPassed"]) for p in panels),
             "panels": panels,
         }

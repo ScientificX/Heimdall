@@ -68,12 +68,15 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
     if (abs) referencePaths.push(abs);
   }
 
+  const isOnePiece = slots.baseTop.category === "dress_jumpsuit";
   const pieceSummary = [
     slots.outerwear ? `Outerwear: ${slots.outerwear.name} (${slots.outerwear.primaryColor})` : null,
     slots.blazer ? `Blazer: ${slots.blazer.name} (${slots.blazer.primaryColor})` : null,
     slots.midLayer ? `Mid-layer: ${slots.midLayer.name} (${slots.midLayer.primaryColor})` : null,
-    `Base top: ${slots.baseTop.name} (${slots.baseTop.primaryColor})`,
-    `Trousers: ${slots.trousers.name} (${slots.trousers.primaryColor})`,
+    `${isOnePiece ? "One-piece" : "Base top"}: ${slots.baseTop.name} (${slots.baseTop.primaryColor})`,
+    slots.trousers
+      ? `${slots.trousers.category === "skirt" ? "Skirt" : "Trousers"}: ${slots.trousers.name} (${slots.trousers.primaryColor})`
+      : null,
     `Footwear: ${slots.footwear.name} (${slots.footwear.primaryColor})`,
   ]
     .filter(Boolean)
@@ -82,7 +85,7 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
   const heroTitle = [
     slots.outerwear?.name || slots.blazer?.name || slots.midLayer?.name,
     slots.baseTop.name,
-    slots.trousers.name,
+    slots.trousers?.name || (!slots.outerwear && !slots.blazer && !slots.midLayer ? slots.footwear.name : null),
   ]
     .filter(Boolean)
     .join(" + ");

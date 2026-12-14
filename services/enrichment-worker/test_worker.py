@@ -143,6 +143,16 @@ def test_slice_triptych(monkeypatch: pytest.MonkeyPatch) -> None:
     body = res.json()
     assert body["detectedByLumThreshold"] is True
     assert len(body["panels"]) == 3
+
+    # Verify solid/blank panel is flagged qaPassed=False
+    blank_res = client.post(
+        "/slice-triptych",
+        files={"file": ("solid_panels.png", _make_triptych_png(), "image/png")},
+    )
+    assert blank_res.status_code == 200
+    blank_body = blank_res.json()
+    assert blank_body["allPanelsGeometryValid"] is True
+    assert blank_body["allPanelsQaPassed"] is False
     for p in body["panels"]:
         assert p["width"] == 720
         assert p["height"] == 1280
@@ -188,3 +198,166 @@ def test_oklab_full_bleed_guard_preserves_closeup() -> None:
     out = oklab_border_matte(im)
     alpha = np.asarray(out.split()[3], dtype=np.uint8)
     assert int((alpha == 255).all()) == 1
+
+
+def test_compose_triptych_recipe_3col_sheet(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISABLE_ONNX", "1")
+    client = TestClient(app)
+
+    # Create RGBA transparent cutout + RGB card items across 3 panels (including 1-piece dress panel)
+    rgba_cutout = Image.new("RGBA", (800, 960), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba_cutout).rectangle([200, 120, 600, 860], fill=(32, 48, 82, 255))
+    cbuf = io.BytesIO()
+    rgba_cutout.save(cbuf, format="WEBP")
+    cutout_b64 = base64.b64encode(cbuf.getvalue()).decode("ascii")
+
+    shoe_b64 = base64.b64encode(_make_garment_jpeg(color=(24, 24, 28), size=(400, 320))).decode("ascii")
+    skirt_b64 = base64.b64encode(_make_garment_jpeg(color=(120, 42, 58), size=(500, 620))).decode("ascii")
+
+    res = client.post(
+        "/compose-triptych-recipe",
+        json={
+            "canvasWidth": 1920,
+            "canvasHeight": 1080,
+            "panels": [
+                {
+                    "label": "PANEL 1",
+                    "subtitle": "SHARP TAILORING",
+                    "items": [
+                        {"role": "one_piece", "name": "Navy Wool Midi Dress", "imageBase64": cutout_b64},
+                        {"role": "footwear", "name": "Black Leather Boots", "imageBase64": shoe_b64},
+                    ],
+                },
+                {
+                    "label": "PANEL 2",
+                    "subtitle": "SMART OFFICE",
+                    "items": [
+                        {"role": "top", "name": "Navy Blazer", "imageBase64": cutout_b64},
+                        {"role": "bottom", "name": "Burgundy Midi Skirt", "imageBase64": skirt_b64},
+                        {"role": "footwear", "name": "Black Pumps", "imageBase64": shoe_b64},
+                    ],
+                },
+                {
+                    "label": "PANEL 3",
+                    "subtitle": "EVENING DRINKS",
+                    "items": [
+                        {"role": "one_piece", "name": "Satin Slip Dress", "imageBase64": skirt_b64},
+                        {"role": "footwear", "name": "Slingback Heels", "imageBase64": shoe_b64},
+                    ],
+                },
+            ],
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["width"] == 1920
+    assert body["height"] == 1080
+    assert body["panelCount"] == 3
+
+    raw = base64.b64decode(body["webpBase64"])
+    with Image.open(io.BytesIO(raw)) as sheet:
+        assert sheet.size == (1920, 1080)
+        # Solid #FFFFFF dividers must appear at x=640 and x=1280
+        r1, g1, b1 = sheet.getpixel((640, 540))
+        r2, g2, b2 = sheet.getpixel((1280, 540))
+        assert r1 > 245 and g1 > 245 and b1 > 245
+        assert r2 > 245 and g2 > 245 and b2 > 245
+
+
+def test_slice_triptych_3tier_seams_and_head_to_shoe_preservation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISABLE_ONNX", "1")
+    client = TestClient(app)
+
+    # 1. White-shirt spoof near W/3 - 40 over dark trousers + real #FFFFFF divider shifted to x=668
+    img = Image.new("RGB", (1920, 1080), (54, 58, 66))
+    draw = ImageDraw.Draw(img)
+    # Textured subject strokes so visual-detail QA passes
+    for y in range(100, 980, 28):
+        draw.rectangle([120, y, 420, y + 12], fill=(95, 110, 132))
+        draw.rectangle([780, y, 1120, y + 12], fill=(125, 92, 78))
+        draw.rectangle([1420, y, 1780, y + 12], fill=(78, 118, 96))
+
+    # Bright white shirt top (y=120..520) over dark navy trousers (y=521..980) right at x=595..625
+    draw.rectangle([590, 120, 628, 520], fill=(250, 250, 250))
+    draw.rectangle([590, 521, 628, 980], fill=(18, 22, 34))
+    # Actual full-height white divider shifted to x=666..676 and dark Tier-2 divider at x=1290..1300
+    draw.rectangle([666, 0, 676, 1080], fill=(254, 254, 254))
+    draw.rectangle([1290, 0, 1300, 1080], fill=(12, 12, 14))
+
+    # Narrow panel 2 (676..1290 = 614px -> aspect 0.568, let's also test narrow right panel 1300..1760 if 1760w)
+    # Place crown marker at very top (y=0..16) and shoe marker at very bottom (y=1064..1080) of narrow right panel
+    narrow_img = img.crop((0, 0, 1780, 1080))  # right panel width = 1780 - 1301 = 479px (aspect 0.443 < 0.5625!)
+    ndraw = ImageDraw.Draw(narrow_img)
+    ndraw.rectangle([1480, 0, 1600, 18], fill=(250, 40, 180))      # top-of-head crown marker
+    ndraw.rectangle([1480, 1062, 1600, 1079], fill=(30, 235, 240)) # bottom-of-shoe sole marker
+
+    buf = io.BytesIO()
+    narrow_img.save(buf, format="PNG")
+
+    res = client.post(
+        "/slice-triptych",
+        files={"file": ("spoof_and_narrow.png", buf.getvalue(), "image/png")},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    d1, d2 = body["dividers"]
+    # Divider 1 must lock onto real divider ~666..677 (NOT the white shirt at 590..628!)
+    assert 660 <= d1["start"] <= 672
+    assert d1["tier"] == "bright_band"
+    # Divider 2 must detect the dark uniform bar ~1290..1301 via Tier 2
+    assert 1285 <= d2["start"] <= 1296
+    assert d2["tier"] == "uniform_edge_band"
+    assert body["allPanelsGeometryValid"] is True
+    assert body["allPanelsQaPassed"] is True
+
+    right_panel = body["panels"][2]
+    assert right_panel["framingMode"] == "vertical_preserve_edge_pad"
+    r_bytes = base64.b64decode(right_panel["webpBase64"])
+    with Image.open(io.BytesIO(r_bytes)) as rim:
+        assert rim.size == (720, 1280)
+        rarr = np.asarray(rim, dtype=np.uint8)
+        # Crown marker at top rows and shoe marker at bottom rows must BOTH survive uncropped!
+        top_band = rarr[:20, :, :]
+        bot_band = rarr[-20:, :, :]
+        assert int(((top_band[:, :, 0] > 190) & (top_band[:, :, 2] > 120)).sum()) > 50
+        assert int(((bot_band[:, :, 1] > 180) & (bot_band[:, :, 2] > 180)).sum()) > 50
+
+
+def test_slice_triptych_tier3_borderless_gutter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISABLE_ONNX", "1")
+    client = TestClient(app)
+
+    # Borderless 3-panel image (no white > 225 divider and no narrow uniform bar), with noisy subjects and calm gutters at x=645 & x=1275
+    rng = np.random.default_rng(7)
+    arr = rng.integers(55, 165, size=(720, 1920, 3), dtype=np.uint8)
+    # Smooth gradient gutters (not flat enough for Tier-2 uniform bar, not bright > 225 for Tier-1)
+    grad_y = np.linspace(80, 140, 720, dtype=np.uint8)[:, None, None]
+    arr[:, 638:652, :] = grad_y
+    arr[:, 1268:1282, :] = grad_y
+    im = Image.fromarray(arr)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+
+    res = client.post(
+        "/slice-triptych",
+        files={"file": ("borderless.png", buf.getvalue(), "image/png")},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    d1, d2 = body["dividers"]
+    assert d1["tier"] == "min_energy_seam"
+    assert d2["tier"] == "min_energy_seam"
+    assert 635 <= d1["start"] <= 654
+    assert 1265 <= d2["start"] <= 1284
+    assert len(body["panels"]) == 3
+
+    # Verify solid/blank panel is flagged qaPassed=False
+    blank_res = client.post(
+        "/slice-triptych",
+        files={"file": ("solid_panels.png", _make_triptych_png(), "image/png")},
+    )
+    assert blank_res.status_code == 200
+    blank_body = blank_res.json()
+    assert blank_body["allPanelsGeometryValid"] is True
+    assert blank_body["allPanelsQaPassed"] is False

@@ -325,6 +325,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   careBudgets: {
     shirt: { maxWears: 1, restHours: 0, hangDryHours: 10, careTrack: "machine_whites_or_colours" },
     polo_tee: { maxWears: 1, restHours: 0, hangDryHours: 10, careTrack: "machine_colours" },
+    dress_jumpsuit: { maxWears: 2, restHours: 24, hangDryHours: 14, careTrack: "wool_delicates" },
+    skirt: { maxWears: 4, restHours: 24, hangDryHours: 12, careTrack: "wool_delicates" },
     knitwear: { maxWears: 5, restHours: 24, hangDryHours: 16, careTrack: "wool_delicates" },
     chinos: { maxWears: 3, restHours: 12, hangDryHours: 12, careTrack: "machine_colours" },
     denim: { maxWears: 9, restHours: 12, hangDryHours: 16, careTrack: "machine_colours" },

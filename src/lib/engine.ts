@@ -18,6 +18,11 @@ import {
   pickTripAnchorOvercoat,
 } from "./garment-rules";
 import {
+  getStylePackStrategy,
+  isBlazerGarment,
+  isBottomGarment,
+} from "./style-packs";
+import {
   type ArchiveTasteSignals,
   computeArchiveTasteSignals,
   extractOutfitStyleFeatures,
@@ -46,7 +51,7 @@ export function computeOutfitHash(slots: OutfitSlots): string {
     slots.midLayer?.id || "-",
     slots.blazer?.id || "-",
     slots.outerwear?.id || "-",
-    slots.trousers.id,
+    slots.trousers?.id || "-",
     slots.footwear.id,
   ].join("|");
   return crypto.createHash("sha1").update(key).digest("hex").slice(0, 14);
@@ -73,8 +78,12 @@ export function buildSemanticKey(slots: OutfitSlots): string {
   } else if (!slots.midLayer && !slots.blazer && !slots.outerwear) {
     parts.push("solo");
   }
-  const trPat = slots.trousers.pattern === "pinstripe_chalk" ? "pinstripe_chalk" : "solid";
-  parts.push(`tr:${slots.trousers.colorFamily}:${trPat}`);
+  if (slots.trousers) {
+    const trPat = slots.trousers.pattern === "pinstripe_chalk" ? "pinstripe_chalk" : "solid";
+    parts.push(`tr:${slots.trousers.colorFamily}:${trPat}`);
+  } else {
+    parts.push(`onepiece:${slots.baseTop.subcategory}`);
+  }
   return parts.join("|");
 }
 
@@ -250,26 +259,32 @@ export function scoreOutfitCandidate(
     if (!allPieces.some((p) => p.id === reqId)) return null;
   }
 
-  // --- HARD MENSWEAR VETOES ---
-  const shortsPinned = lockedIds.has(trousers.id);
-  if (trousers.subcategory === "joggers_shorts") {
+  // --- STYLE-PACK & HARD VETOES ---
+  const pack = getStylePackStrategy(cfg.userProfile?.stylePack);
+  const shortsPinned = trousers ? lockedIds.has(trousers.id) : false;
+  if (trousers?.subcategory === "joggers_shorts") {
     if (blazer || outerwear) return null;
     if (!shortsPinned && (mode !== "casual_weekend" || weather.effectiveTempC < 17)) return null;
   }
-
-  const isEveningSmartDenim =
-    mode === "evening_drinks" &&
-    trousers.subcategory === "jeans" &&
-    trousers.pattern === "solid" &&
-    ["black", "charcoal", "navy", "grey", "mid_blue"].includes(trousers.colorFamily);
-
-  if (
-    mode !== "casual_weekend" &&
-    !trousers.officeFriendly &&
-    !isEveningSmartDenim &&
-    !lockedIds.has(trousers.id)
-  ) {
+  if (!pack.passesWarmWeatherOnePieceGate(slots, weather.effectiveTempC, lockedIds)) {
     return null;
+  }
+
+  if (trousers) {
+    const isEveningSmartDenim =
+      mode === "evening_drinks" &&
+      (trousers.subcategory === "jeans" || trousers.subcategory === "denim_skirt") &&
+      trousers.pattern === "solid" &&
+      ["black", "charcoal", "navy", "grey", "mid_blue"].includes(trousers.colorFamily);
+
+    if (
+      mode !== "casual_weekend" &&
+      !trousers.officeFriendly &&
+      !isEveningSmartDenim &&
+      !lockedIds.has(trousers.id)
+    ) {
+      return null;
+    }
   }
 
   if (mode === "evening_drinks" && lockedIds.size === 0) {
@@ -291,24 +306,27 @@ export function scoreOutfitCandidate(
   ) {
     return null;
   }
-  if (
-    mode === "sharp_tailoring" &&
-    lockedIds.size === 0 &&
-    (!blazer ||
-      trousers.subcategory === "jeans" ||
-      baseTop.subcategory === "t_shirt" ||
-      baseTop.subcategory === "graphic_tee")
-  ) {
+  if (mode === "sharp_tailoring" && !pack.passesSharpTailoringGate(slots, styleFeatures, lockedIds)) {
     return null;
   }
-  // Never wear short-sleeve button-up shirts under blazers or knitwear
-  if (baseTop.category === "shirt" && baseTop.sleeveType === "short" && (blazer || midLayer)) {
+  if (!pack.passesSleeveLayeringGate(slots)) {
     return null;
   }
   if (midLayer) {
     if (midLayer.id === baseTop.id) return null;
     if (midLayer.subcategory === "hoodie_sweatshirt" && blazer) return null;
-    if (baseTop.subcategory === "pique_polo" || baseTop.subcategory === "overshirt" || baseTop.subcategory === "knit_polo") {
+    if (
+      baseTop.category === "dress_jumpsuit" &&
+      midLayer.subcategory === "hoodie_sweatshirt" &&
+      mode !== "casual_weekend"
+    ) {
+      return null;
+    }
+    if (
+      baseTop.subcategory === "pique_polo" ||
+      baseTop.subcategory === "overshirt" ||
+      baseTop.subcategory === "knit_polo"
+    ) {
       return null;
     }
     if (midLayer.subcategory === "knit_polo" && baseTop.category === "shirt") return null;
@@ -343,15 +361,8 @@ export function scoreOutfitCandidate(
     return null;
   }
 
-  const visibleTop = midLayer || baseTop;
-  if (
-    visibleTop.subcategory !== "waistcoat" &&
-    visibleTop.colorFamily === trousers.colorFamily &&
-    ["charcoal", "navy", "brown", "olive", "green", "tan_camel", "burgundy_plum"].includes(visibleTop.colorFamily)
-  ) {
-    const dE = oklchDeltaE(visibleTop, trousers);
-    if (dE < 0.12 && !blazer && !outerwear) return null;
-  }
+  const tonalEval = pack.evaluateTonalColumnRule(slots);
+  if (tonalEval.veto) return null;
   if (isMismatchedSuitTrousersVeto(blazer, trousers)) {
     return null;
   }
@@ -379,13 +390,17 @@ export function scoreOutfitCandidate(
   if (activeRainRisk && cfg.careBudgets.footwear?.blockSuedeInRain !== false && footwear.suede) {
     return null;
   }
+  if (!pack.passesDelicateHemRainGate(slots, activeRainRisk, lockedIds)) {
+    return null;
+  }
 
   const whyItWorks: string[] = [];
   const cautions: string[] = [];
 
   // A. OKLCH Perceptual Color Harmony & Contrast (0..30)
   let colorScore = 21;
-  const focalLayer = blazer || outerwear || midLayer || trousers;
+  const focalLayer = blazer || outerwear || midLayer || trousers || footwear;
+  const lowerAnchor = trousers || baseTop;
   const shownTop = midLayer || baseTop;
   const deltaL = Math.round(Math.abs(shownTop.oklch.L - focalLayer.oklch.L) * 100) / 100;
 
@@ -398,11 +413,16 @@ export function scoreOutfitCandidate(
     colorScore += 3;
   }
 
+  if (tonalEval.bonus > 0) {
+    colorScore += tonalEval.bonus;
+    if (tonalEval.why) whyItWorks.push(tonalEval.why);
+  }
+
   if (
     blazer?.colorFamily === "burgundy_plum" &&
     blazer.pattern === "micro_houndstooth" &&
     baseTop.colorFamily === "white" &&
-    trousers.colorFamily === "navy"
+    lowerAnchor.colorFamily === "navy"
   ) {
     colorScore += 4;
     whyItWorks.push("Crisp white creates clean separation between your muted plum micro-houndstooth and deep navy trousers.");
@@ -422,16 +442,16 @@ export function scoreOutfitCandidate(
     whyItWorks.push(`${shownTop.primaryColor[0].toUpperCase() + shownTop.primaryColor.slice(1)} balances the crisp black-and-white houndstooth cleanly.`);
   } else if (
     footwear.colorFamily === "black" &&
-    ["charcoal", "black", "navy", "grey"].includes(trousers.colorFamily)
+    ["charcoal", "black", "navy", "grey"].includes(lowerAnchor.colorFamily)
   ) {
     colorScore += 2;
   } else if (
     footwear.colorFamily === "brown" &&
-    ["grey", "navy", "cream_stone", "olive", "brown", "tan_camel"].includes(trousers.colorFamily)
+    ["grey", "navy", "cream_stone", "olive", "brown", "tan_camel"].includes(lowerAnchor.colorFamily)
   ) {
     colorScore += 3;
   }
-  if (footwear.colorFamily === "brown" && trousers.colorFamily === "black") {
+  if (footwear.colorFamily === "brown" && lowerAnchor.colorFamily === "black") {
     colorScore -= 5;
   }
   if (mode === "evening_drinks") {
@@ -491,10 +511,7 @@ export function scoreOutfitCandidate(
       ? (weather.eveningReturn?.feelsLikeC ?? weather.effectiveTempC)
       : weather.effectiveTempC;
   const targetTemp = sliceTemp - cfg.location.thermalOffsetC;
-  let outfitWarmthPoints = baseTop.warmth * 1.0 + trousers.warmth * 0.7;
-  if (midLayer) outfitWarmthPoints += midLayer.warmth * 1.15;
-  if (blazer) outfitWarmthPoints += blazer.warmth * 1.1;
-  if (outerwear) outfitWarmthPoints += outerwear.warmth * 1.35;
+  const outfitWarmthPoints = pack.computeOutfitWarmthPoints(slots, targetTemp);
 
   const idealWarmth =
     targetTemp <= 4 ? 10.5 : targetTemp <= 8 ? 8.2 : targetTemp <= 12 ? 6.6 : targetTemp <= 16 ? 5.2 : 3.8;
@@ -527,33 +544,15 @@ export function scoreOutfitCandidate(
   if (baseTop.laundryState === "needs_ironing" || baseTop.careLevel === "needs_iron") {
     cautions.push(`${baseTop.name} requires a quick press/steam.`);
   }
-  if (trousers.subcategory === "joggers_shorts" && weather.effectiveTempC < 16) {
+  if (trousers?.subcategory === "joggers_shorts" && weather.effectiveTempC < 16) {
     cautions.push("Warm-weather shorts styling — ideal for summer, travel, or warm sunny afternoons.");
   }
 
-  // E. Chelsea Boot Hem Silhouette & Collar Layering Mechanics (0..10)
-  let mechScore = 7;
-  if (footwear.subcategory === "chelsea_boots") {
-    if (trousers.fitSilhouette === "boot_friendly_straight_wide") {
-      mechScore += 3;
-      whyItWorks.push("Straight/wide leg opening glides cleanly over Chelsea boot shafts without snagging.");
-    } else if (trousers.fitSilhouette === "regular_tailored") {
-      mechScore += 1.5;
-    } else if (trousers.fitSilhouette === "slim_tapered") {
-      mechScore -= 3.5;
-      cautions.push("Slim-tapered ankle hem may catch slightly on Chelsea boot pull-tabs.");
-    }
-  }
-  if (midLayer && baseTop.category === "shirt") {
-    if (baseTop.collarType === "point" || baseTop.collarType === "button_down") {
-      mechScore = Math.min(10, mechScore + 1.5);
-      whyItWorks.push(`${baseTop.collarType === "point" ? "Point" : "Button-down"} collar stays neatly tucked inside your ${midLayer.subcategory.replace("_", " ")}.`);
-    }
-  }
-  if (mode === "evening_drinks" && footwear.subcategory === "chelsea_boots") {
-    mechScore = Math.min(10, mechScore + 1.2);
-  }
-  mechScore = Math.max(1, Math.min(10, Math.round(mechScore * 10) / 10));
+  // E. Silhouette, Hemline-to-Footwear & Layering Mechanics (0..10)
+  const silEval = pack.scoreSilhouetteAndProportions(slots, mode);
+  const mechScore = silEval.score;
+  whyItWorks.push(...silEval.whys);
+  cautions.push(...silEval.cautions);
 
   // F. Mode Alignment, Rotation Freshness & Learned Pairwise Taste (0..10)
   let tasteScore = 6.8;
@@ -685,15 +684,29 @@ function reconstructSlotsFromLookbook(
     resolved.push(g);
   }
 
-  const trousers = resolved.find((g) => g.category === "trousers");
+  const trousers = resolved.find((g) => isBottomGarment(g)) || null;
+  const onePiece = resolved.find((g) => g.category === "dress_jumpsuit") || null;
   const footwear = resolved.find((g) => g.category === "footwear");
-  if (!trousers || !footwear) return null;
+  if ((!trousers && !onePiece) || !footwear) return null;
 
-  const blazer = resolved.find((g) => g.category === "blazer_suit" && g.subcategory === "blazer") || null;
+  const blazer = resolved.find((g) => isBlazerGarment(g)) || null;
   const outerwear =
     resolved.find(
       (g) => g.category === "outerwear" || g.subcategory === "overshirt"
     ) || null;
+
+  if (onePiece && !trousers) {
+    const extraMid =
+      resolved.find(
+        (g) =>
+          g.id !== onePiece.id &&
+          g.id !== footwear.id &&
+          g.id !== blazer?.id &&
+          g.id !== outerwear?.id
+      ) || null;
+    return { baseTop: onePiece, midLayer: extraMid, blazer, outerwear, trousers: null, footwear };
+  }
+  if (!trousers) return null;
 
   // Determine baseTop and optional midLayer (including waistcoat layers) among remaining upper-body garments
   const uppers = resolved.filter(
@@ -780,15 +793,16 @@ export function generateRankedOutfits(
     }
   }
 
-  // 2. Combinatorial search across balanced shirts, polos/tees, knitwear, blazers, coats & trousers
+  // 2. Combinatorial search across balanced shirts, polos/tees, dresses, knitwear, blazers, coats & bottoms
   const shirts = pool.filter((g) => g.category === "shirt" && g.subcategory !== "overshirt");
   const polosAndTees = pool.filter((g) => g.category === "polo_tee" || g.subcategory === "knit_polo");
   const midLayers = pool.filter(
     (g) => (g.category === "knitwear" && g.subcategory !== "knit_polo") || g.subcategory === "waistcoat"
   );
-  const blazers = pool.filter((g) => g.category === "blazer_suit" && g.subcategory === "blazer");
+  const blazers = pool.filter((g) => isBlazerGarment(g));
   const outerwears = pool.filter((g) => g.category === "outerwear" || g.subcategory === "overshirt");
-  const trousersList = pool.filter((g) => g.category === "trousers");
+  const trousersList = pool.filter((g) => isBottomGarment(g));
+  const dressesList = pool.filter((g) => g.category === "dress_jumpsuit");
   const footwearList = pool.filter((g) => g.category === "footwear");
 
   const prioritizeLocked = (arr: Garment[], cap: number) => {
@@ -871,6 +885,75 @@ export function generateRankedOutfits(
     }
   }
 
+  // 3. One-piece combinatorial search (dresses & jumpsuits + footwear + optional cardigan/blazer/coat)
+  if (dressesList.length && shoeCandidates.length) {
+    const dressCandidates = prioritizeLocked(dressesList, 18);
+    const onePieceLayers: { mid?: Garment | null; blz?: Garment | null; out?: Garment | null }[] = [
+      { mid: null, blz: null, out: null },
+    ];
+    for (const b of blazers) {
+      onePieceLayers.push({ mid: null, blz: b, out: null });
+      if (weather.effectiveTempC <= 11) {
+        for (const o of outerwears.filter(isColdLayeringOuterwear)) {
+          onePieceLayers.push({ mid: null, blz: b, out: o });
+        }
+      }
+    }
+    for (const o of outerwears) {
+      onePieceLayers.push({ mid: null, blz: null, out: o });
+    }
+    for (const m of prioritizeLocked(
+      midLayers.filter((x) => x.subcategory !== "waistcoat" && x.warmth <= 4),
+      10
+    )) {
+      onePieceLayers.push({ mid: m, blz: null, out: null });
+      if (weather.effectiveTempC <= 11) {
+        for (const o of outerwears.filter(isColdLayeringOuterwear)) {
+          onePieceLayers.push({ mid: m, blz: null, out: o });
+        }
+      }
+    }
+
+    for (const dress of dressCandidates) {
+      for (const lc of onePieceLayers) {
+        if (lockedSet.size > 0) {
+          const branchIds = [dress.id, lc.mid?.id, lc.blz?.id, lc.out?.id];
+          const ok = [...lockedSet].every(
+            (lid) => branchIds.includes(lid) || shoeCandidates.some((s) => s.id === lid)
+          );
+          if (!ok) continue;
+        }
+        for (const shoe of shoeCandidates) {
+          const candidate = scoreOutfitCandidate(
+            {
+              baseTop: dress,
+              midLayer: lc.mid,
+              blazer: lc.blz,
+              outerwear: lc.out,
+              trousers: null,
+              footwear: shoe,
+            },
+            mode,
+            weather,
+            affinityMap,
+            lookbooks,
+            lockedSet,
+            archiveSignals,
+            twinMap
+          );
+          if (
+            candidate &&
+            !excludeHashes.has(candidate.signatureHash) &&
+            !scoredByHash.has(candidate.signatureHash) &&
+            !isOutfitArchived(candidate.signatureHash, candidate.garmentIds, archivedFilter, twinMap)
+          ) {
+            scoredByHash.set(candidate.signatureHash, candidate);
+          }
+        }
+      }
+    }
+  }
+
   const scored = [...scoredByHash.values()];
 
   // When live on-demand generation is OFF, prioritize outfits that have a verified 1:1 full-body lookbook
@@ -894,7 +977,8 @@ export function generateRankedOutfits(
     if (item.lookbookImage && usedLookbooks.has(item.lookbookImage)) continue;
 
     const focalKey = item.slots.blazer?.id || item.slots.midLayer?.id || item.slots.outerwear?.id || "solo";
-    const topTrKey = `${item.slots.baseTop.colorFamily}::${item.slots.trousers.id}::${focalKey}`;
+    const bottomKey = item.slots.trousers ? item.slots.trousers.id : `1p:${item.slots.baseTop.id}`;
+    const topTrKey = `${item.slots.baseTop.colorFamily}::${bottomKey}::${focalKey}`;
     if ((usedTopTr.get(topTrKey) || 0) >= 1 && lockedSet.size === 0) continue;
 
     diverse.push(item);
@@ -1046,7 +1130,12 @@ export function packTripCapsule(
     };
 
     const dayPool = cleanCopy.filter((g) => {
-      if ((g.category === "shirt" || g.category === "polo_tee") && usedTops.has(g.id)) return false;
+      if (
+        (g.category === "shirt" || g.category === "polo_tee" || g.category === "dress_jumpsuit") &&
+        usedTops.has(g.id)
+      ) {
+        return false;
+      }
       if (g.category === "footwear" && anchorShoe && g.id !== anchorShoe.id && g.id !== secondShoe?.id) return false;
       if (anchorCoat && g.category === "outerwear" && g.id !== anchorCoat.id) return false;
       return true;
@@ -1101,7 +1190,7 @@ export function simulatePurchaseUnlock(
     .map((g) => ({ ...g, status: "owned" as const, laundryState: "clean_ready" as const }));
 
   const fallbackImg =
-    hypothetical.category === "trousers"
+    hypothetical.category === "trousers" || hypothetical.category === "skirt"
       ? "/placeholders/mid_grey_flannel.webp"
       : "/placeholders/white_dress_shirt.webp";
 
@@ -1322,52 +1411,9 @@ export function analyzeClosetUtilizationAndOrphans(
     }
   }
 
-  // 2. Evaluate the 3 gap-filling bridge trousers (Mid-Grey Flannel, Stone Chino, Dark Brown Cavalry Twill)
-  const bridgeSpecs: {
-    presetKey: "mid_grey_flannel" | "stone_chino" | "brown_cavalry_twill";
-    fallbackName: string;
-    costEur: number;
-    colorFamily: Garment["colorFamily"];
-    primaryColor: string;
-    L: number;
-    subcategory: string;
-    pattern: Garment["pattern"];
-    warmth: number;
-  }[] = [
-    {
-      presetKey: "mid_grey_flannel",
-      fallbackName: "Mid-Grey S120s Straight Wool Flannels (€169)",
-      costEur: 169,
-      colorFamily: "grey",
-      primaryColor: "mid grey flannel",
-      L: 0.54,
-      subcategory: "wool_flannel",
-      pattern: "solid",
-      warmth: 4,
-    },
-    {
-      presetKey: "stone_chino",
-      fallbackName: "Light Stone Straight Tailored Chinos (€120)",
-      costEur: 120,
-      colorFamily: "cream_stone",
-      primaryColor: "warm stone taupe",
-      L: 0.72,
-      subcategory: "chinos",
-      pattern: "solid",
-      warmth: 2,
-    },
-    {
-      presetKey: "brown_cavalry_twill",
-      fallbackName: "Dark Brown Wool Cavalry Twill Trousers (€225)",
-      costEur: 225,
-      colorFamily: "brown",
-      primaryColor: "dark brown cavalry twill",
-      L: 0.28,
-      subcategory: "wool_flannel",
-      pattern: "textured_weave",
-      warmth: 4,
-    },
-  ];
+  // 2. Evaluate the 3 style-pack gap-filling Capsule Bridge archetypes
+  const pack = getStylePackStrategy(cfg.userProfile?.stylePack);
+  const bridgeSpecs = pack.getBridgeArchetypes();
 
   const rescueByGarment = new Map<string, OrphanRescueSuggestion>();
   const gapOpportunities: ClosetAnalyticsReport["gapOpportunities"] = [];
@@ -1376,18 +1422,18 @@ export function analyzeClosetUtilizationAndOrphans(
     const existingWish = allGarments.find(
       (x) =>
         x.status === "wishlist" &&
-        x.category === "trousers" &&
+        x.category === br.category &&
         x.colorFamily === br.colorFamily &&
         x.subcategory === br.subcategory
     );
-    const placeholderImg = `/placeholders/${br.presetKey}.webp`;
+    const placeholderImg = br.placeholderImg;
     const cand: Garment = existingWish
       ? { ...existingWish, id: "sim_bridge", status: "owned", laundryState: "clean_ready" }
       : {
           id: "sim_bridge",
           name: br.fallbackName,
           brand: null,
-          category: "trousers",
+          category: br.category,
           subcategory: br.subcategory,
           primaryColor: br.primaryColor,
           colorFamily: br.colorFamily,
@@ -1397,13 +1443,13 @@ export function analyzeClosetUtilizationAndOrphans(
           value: "mid",
           swatches: [],
           pattern: br.pattern,
-          fabric: "wool_flannel",
-          fitSilhouette: "boot_friendly_straight_wide",
-          sleeveType: "na",
+          fabric: br.fabric,
+          fitSilhouette: br.fitSilhouette,
+          sleeveType: br.category === "blazer_suit" || br.category === "outerwear" ? "long" : "na",
           collarType: "na",
           careLevel: "low_crease",
-          careTrack: "wool_trousers",
-          formality: 4,
+          careTrack: br.careTrack,
+          formality: br.formality,
           warmth: br.warmth,
           rainSafe: true,
           suede: false,
@@ -1519,70 +1565,16 @@ export function analyzeClosetUtilizationAndOrphans(
     const smart85 = st.smart85.size;
     const rescue = rescueByGarment.get(g.id) || null;
 
-    let reasonBadge = "";
-    let severity: OrphanDiagnosisItem["severity"] | null = null;
-    let explanation = "";
+    const diag = pack.diagnoseOrphanGarment({
+      garment: g,
+      u85,
+      u90,
+      smart85,
+      rescue,
+      city: cfg.location.city,
+    });
 
-    // Priority 1: Smart/Tailored piece bottlenecked by missing mid-grey / stone / brown straight trousers
-    if (
-      g.officeFriendly &&
-      g.category !== "trousers" &&
-      u90 <= 2 &&
-      rescue &&
-      rescue.extra90Outfits >= 2
-    ) {
-      reasonBadge = "Trouser Palette Gap";
-      severity = "gap_bottleneck";
-      explanation = `Currently reaches 90+ in only ${u90} owned outfit${u90 === 1 ? "" : "s"} because your owned smart trousers skew dark navy/black/charcoal — adding ${rescue.label} unlocks +${rescue.extra90Outfits} new 90+ combinations.`;
-    } else if (
-      g.category === "trousers" &&
-      g.fitSilhouette === "slim_tapered" &&
-      u90 <= 2
-    ) {
-      reasonBadge = "Slim Hem vs. Chelsea Boot";
-      severity = "fit_friction";
-      explanation = `Slim-tapered ankle opening incurs a -3.5 pt silhouette penalty over Chelsea boot shafts; scores best with low-profile leather sneakers.`;
-    } else if (
-      g.category === "shirt" &&
-      g.sleeveType === "short" &&
-      u90 <= 2
-    ) {
-      reasonBadge = "Short-Sleeve Layering Ceiling";
-      severity = "fit_friction";
-      explanation = `Blocked under blazers, quarter-zips, and crewnecks by tailoring sleeve rules — reserved for solo warm-weather (>16°C) wear${rescue ? ` (+${rescue.extra90Outfits} combos with ${rescue.label})` : ""}.`;
-    } else if (
-      g.careLevel === "needs_iron" &&
-      u90 <= 2 &&
-      g.officeFriendly
-    ) {
-      reasonBadge = "Ironing Friction Gate";
-      severity = "fit_friction";
-      explanation = `Requires pressing after wash so it is automatically skipped on Zero-Iron Rush mornings${rescue && rescue.extra90Outfits >= 2 ? `; pairs into +${rescue.extra90Outfits} new 90+ looks with ${rescue.label}` : ""}.`;
-    } else if (
-      g.subcategory === "joggers_shorts"
-    ) {
-      reasonBadge = "Warm-Weather >=17°C Gate";
-      severity = "seasonal_casual";
-      explanation = `Gated out of cool ${getShortCityName(cfg.location.city)} commute days (<17°C) unless explicitly pinned via Style Today for summer or travel.`;
-    } else if (
-      !g.officeFriendly &&
-      smart85 === 0 &&
-      u90 <= 1
-    ) {
-      reasonBadge = !["solid", "textured_weave"].includes(g.pattern)
-        ? "Weekend Graphic / Pattern"
-        : "Casual Weekend Only";
-      severity = "seasonal_casual";
-      explanation = !["solid", "textured_weave"].includes(g.pattern)
-        ? `Statement ${g.pattern.replace("_", " ")} piece excluded from weekday office/tailoring modes and requires solid neutral anchors.`
-        : `Relaxed casual formality (F=${g.formality}/5) keeps it out of weekday office & evening tailoring rotation.`;
-    } else if (u85 <= 2 && g.totalWears === 0) {
-      reasonBadge = "Low Rotation Versatility";
-      severity = "gap_bottleneck";
-      explanation = `Matches only ${u85} high-scoring (85+) combinations across your current trouser and outerwear palette.`;
-    }
-
-    if (severity) {
+    if (diag) {
       orphanDiagnostics.push({
         id: g.id,
         name: g.name,
@@ -1596,9 +1588,9 @@ export function analyzeClosetUtilizationAndOrphans(
         unlocked90Count: u90,
         smartModes85Count: smart85,
         peakScore: st.peakScore,
-        reasonBadge,
-        severity,
-        explanation,
+        reasonBadge: diag.reasonBadge,
+        severity: diag.severity,
+        explanation: diag.explanation,
         rescueSuggestion: rescue && rescue.extra90Outfits >= 2 ? rescue : null,
       });
     }

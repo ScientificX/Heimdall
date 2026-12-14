@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { useImageLightbox } from "@/components/ImageLightbox";
+import { StarterTriptychPanel } from "@/components/StarterTriptychPanel";
 import type {
+  CalibrationLaneId,
   ColorFamily,
   EnrichmentItemDraft,
   EnrichmentJobRecord,
@@ -18,11 +20,15 @@ import type {
 interface OnboardingEnrichmentViewProps {
   stylePack: StylePackId;
   onCommitted: () => Promise<void>;
+  onOpenCalibrator?: (lane?: CalibrationLaneId) => void;
+  onViewWardrobe?: () => void;
 }
 
 const CATEGORIES: Array<{ id: GarmentCategory; label: string }> = [
-  { id: "shirt", label: "Shirt" },
+  { id: "shirt", label: "Shirt / Blouse" },
   { id: "polo_tee", label: "Polo / Tee" },
+  { id: "dress_jumpsuit", label: "Dress / Jumpsuit" },
+  { id: "skirt", label: "Skirt" },
   { id: "knitwear", label: "Knitwear" },
   { id: "blazer_suit", label: "Blazer / Suit" },
   { id: "outerwear", label: "Outerwear" },
@@ -92,6 +98,8 @@ function isJobActive(job: EnrichmentJobRecord | null): boolean {
 export function OnboardingEnrichmentView({
   stylePack,
   onCommitted,
+  onOpenCalibrator,
+  onViewWardrobe,
 }: OnboardingEnrichmentViewProps) {
   const { openLightbox } = useImageLightbox();
 
@@ -891,6 +899,14 @@ export function OnboardingEnrichmentView({
           </div>
         </section>
       )}
+
+      {/* Step 2: Automated 3-Up Starter Triptych Baker & Taste Calibration Seeder */}
+      <StarterTriptychPanel
+        mode="onboarding"
+        onLookbooksGenerated={onCommitted}
+        onOpenCalibrator={onOpenCalibrator}
+        onViewWardrobe={onViewWardrobe}
+      />
     </div>
   );
 }

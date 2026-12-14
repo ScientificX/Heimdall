@@ -15,6 +15,7 @@ import type {
 } from "@/lib/types";
 import { ArchivedQueuePanel } from "./ArchivedQueuePanel";
 import { CalibrationQueuePanel } from "./CalibrationQueuePanel";
+import { StarterTriptychPanel } from "./StarterTriptychPanel";
 
 export type QueueHubSection = "all" | "archived" | "bake" | "calibration";
 
@@ -45,6 +46,7 @@ interface QueuesHubViewProps {
   onBrowseDeckCutouts?: () => void;
   onOpenLaundryHub?: () => void;
   onOpenGatewayConfig?: () => void;
+  onLookbooksGenerated?: () => Promise<void>;
 }
 
 const MODE_LABELS: Record<DayMode, string> = {
@@ -95,6 +97,7 @@ export function QueuesHubView({
   onBrowseDeckCutouts,
   onOpenLaundryHub,
   onOpenGatewayConfig,
+  onLookbooksGenerated,
 }: QueuesHubViewProps) {
   const { openLightbox } = useImageLightbox();
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -290,6 +293,14 @@ export function QueuesHubView({
 
       {(queueView === "bake" || queueView === "all") && (
         <div className="space-y-4">
+          {/* 3-Up Visual-Recipe Triptych Baker & Queue Batch Accelerator */}
+          <StarterTriptychPanel
+            mode="queue_hub"
+            bakeQueueCount={bakeQueue.length}
+            onLookbooksGenerated={onLookbooksGenerated}
+            onOpenCalibrator={onOpenCalibrator}
+          />
+
           {/* Bridge & Dispatch Control Panel */}
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0">

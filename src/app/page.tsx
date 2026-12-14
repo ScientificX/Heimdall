@@ -578,7 +578,7 @@ export default function HomePage() {
     const heroTitle = [
       o.slots.outerwear?.name || o.slots.blazer?.name || o.slots.midLayer?.name,
       o.slots.baseTop.name,
-      o.slots.trousers.name,
+      o.slots.trousers?.name || o.slots.footwear.name,
     ]
       .filter(Boolean)
       .join(" + ");
@@ -605,7 +605,7 @@ export default function HomePage() {
           midLayer: o.slots.midLayer?.id,
           blazer: o.slots.blazer?.id,
           outerwear: o.slots.outerwear?.id,
-          trousers: o.slots.trousers.id,
+          trousers: o.slots.trousers?.id,
           footwear: o.slots.footwear.id,
         },
       },
@@ -673,9 +673,9 @@ export default function HomePage() {
 
   const handleRenderBakeQueueItemLive = async (item: BakeQueueItem) => {
     const pieces = item.garmentIds.map((id) => byId.get(id)).filter(Boolean) as Garment[];
-    const trousers = pieces.find((g) => g.category === "trousers");
+    const trousers = pieces.find((g) => g.category === "trousers" || g.category === "skirt") || null;
     const footwear = pieces.find((g) => g.category === "footwear");
-    const blazer = pieces.find((g) => g.category === "blazer_suit" && g.subcategory === "blazer");
+    const blazer = pieces.find((g) => g.category === "blazer_suit" && g.subcategory !== "waistcoat");
     const outerwear = pieces.find(
       (g) => g.category === "outerwear" || g.subcategory === "overshirt"
     );
@@ -686,10 +686,17 @@ export default function HomePage() {
         g.id !== blazer?.id &&
         g.id !== outerwear?.id
     );
-    const baseTop = uppers.find((u) => u.category === "shirt" || u.category === "polo_tee") || uppers[0];
+    const baseTop =
+      uppers.find(
+        (u) =>
+          u.category === "dress_jumpsuit" ||
+          u.category === "shirt" ||
+          u.category === "polo_tee"
+      ) || uppers[0];
     const midLayer = uppers.find((u) => u.id !== baseTop?.id);
+    const isOnePiece = baseTop?.category === "dress_jumpsuit";
 
-    if (!baseTop || !trousers || !footwear) {
+    if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
       notify("Missing required garment slots for live render.");
       return;
     }
@@ -702,7 +709,7 @@ export default function HomePage() {
         midLayer: midLayer?.id,
         blazer: blazer?.id,
         outerwear: outerwear?.id,
-        trousers: trousers.id,
+        trousers: trousers?.id,
         footwear: footwear.id,
       },
     });
@@ -730,7 +737,7 @@ export default function HomePage() {
         midLayer: o.slots.midLayer?.id,
         blazer: o.slots.blazer?.id,
         outerwear: o.slots.outerwear?.id,
-        trousers: o.slots.trousers.id,
+        trousers: o.slots.trousers?.id,
         footwear: o.slots.footwear.id,
       },
     });
@@ -772,7 +779,7 @@ export default function HomePage() {
     const placeholder: BakeQueueItem = {
       signatureHash: o.signatureHash,
       semanticKey: o.semanticKey,
-      title: `${o.slots.baseTop.name} + ${o.slots.trousers.name}`,
+      title: `${o.slots.baseTop.name} + ${(o.slots.trousers || o.slots.footwear).name}`,
       dayMode: o.dayMode,
       garmentIds: o.garmentIds,
       referencePaths: [],
@@ -788,7 +795,7 @@ export default function HomePage() {
           midLayer: o.slots.midLayer?.id,
           blazer: o.slots.blazer?.id,
           outerwear: o.slots.outerwear?.id,
-          trousers: o.slots.trousers.id,
+          trousers: o.slots.trousers?.id,
           footwear: o.slots.footwear.id,
         },
       },
@@ -1810,9 +1817,10 @@ export default function HomePage() {
             onUploaded={async () => {
               mutationEpochRef.current += 1;
               clientCacheRef.current.clear();
-              notify("New garment added to closet!");
+              notify("Wardrobe updated!");
               await fetchFullState();
             }}
+            onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
           />
         )}
 
@@ -1833,6 +1841,12 @@ export default function HomePage() {
             antigravityJobs={antigravityJobs}
             activeBakingHashes={activeBakingHashes}
             onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
+            onLookbooksGenerated={async () => {
+              mutationEpochRef.current += 1;
+              clientCacheRef.current.clear();
+              notify("New 9:16 triptych lookbooks saved to MediaStore!");
+              await fetchFullState();
+            }}
             onResetTasteCalibration={handleResetTasteCalibration}
             onRestoreArchived={handleRestoreArchived}
             onRestoreAllArchived={handleRestoreAllArchived}

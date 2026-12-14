@@ -4,6 +4,8 @@ export type GarmentCategory =
   | "knitwear"
   | "shirt"
   | "polo_tee"
+  | "dress_jumpsuit"
+  | "skirt"
   | "trousers"
   | "footwear"
   | "accessory";
@@ -553,7 +555,7 @@ export interface OutfitSlots {
   midLayer?: Garment | null;
   blazer?: Garment | null;
   outerwear?: Garment | null;
-  trousers: Garment;
+  trousers: Garment | null;
   footwear: Garment;
 }
 
@@ -596,8 +598,19 @@ export interface TripCapsulePlan {
   reuseEfficiency: number;
 }
 
+export type BridgePresetKey =
+  | "mid_grey_flannel"
+  | "brown_cavalry_twill"
+  | "stone_chino"
+  | "ecru_wide_wool_trousers"
+  | "black_satin_midi_skirt"
+  | "camel_structured_blazer"
+  | "charcoal_pleated_trousers"
+  | "ecru_heavy_overshirt"
+  | "black_lug_chelsea_boots";
+
 export interface OrphanRescueSuggestion {
-  presetKey: "mid_grey_flannel" | "brown_cavalry_twill" | "stone_chino";
+  presetKey: BridgePresetKey;
   label: string;
   extra90Outfits: number;
 }
@@ -660,7 +673,7 @@ export interface ClosetAnalyticsReport {
   }[];
   cpwMetrics: CpwGarmentMetric[];
   gapOpportunities: {
-    presetKey: "mid_grey_flannel" | "brown_cavalry_twill" | "stone_chino";
+    presetKey: BridgePresetKey;
     name: string;
     costEur: number;
     totalNew90Outfits: number;
@@ -751,4 +764,80 @@ export interface EnrichmentJobRecord {
   error?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type TriptychJobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "quota_paused"
+  | "failed";
+
+export type TriptychTripletStatus =
+  | "planned"
+  | "compositing"
+  | "generating"
+  | "slicing"
+  | "done"
+  | "quota_paused"
+  | "failed";
+
+export interface TriptychPanelOutfitSummary {
+  position: "left" | "center" | "right";
+  signatureHash: string;
+  semanticKey: string;
+  dayMode: DayMode;
+  styleLane: StyleLaneId;
+  formalityBucket: FormalityBucketId;
+  title: string;
+  totalScore: number;
+  garmentIds: string[];
+  cutoutImages: string[];
+  lookbookUrl: string | null;
+  framingMode?: string;
+  qaPassed?: boolean;
+}
+
+export interface TriptychTripletRecord {
+  tripletIndex: number;
+  lightingTheme: "daylight_tailoring" | "evening_city";
+  status: TriptychTripletStatus;
+  creditSource?: "shared" | "byok";
+  seamConfidence?: number;
+  panels: [
+    TriptychPanelOutfitSummary,
+    TriptychPanelOutfitSummary,
+    TriptychPanelOutfitSummary,
+  ];
+  error?: string;
+  completedAt?: string;
+}
+
+export interface TriptychJobRecord {
+  jobId: string;
+  userSlug: string;
+  stylePack: StylePackId;
+  source: "starter_mmu" | "bake_queue";
+  useProfileRef: boolean;
+  status: TriptychJobStatus;
+  totalTriplets: number;
+  completedTriplets: number;
+  generatedLookbooksCount: number;
+  creditsCharged: number;
+  unlockedCalibrationLanes: StyleLaneId[];
+  triplets: TriptychTripletRecord[];
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TriptychPreviewSummary {
+  tripletCount: number;
+  outfitCount: number;
+  uniqueGarmentsCovered: number;
+  totalActiveGarments: number;
+  coveragePct: number;
+  lanesReadyBefore: StyleLaneId[];
+  lanesReadyAfter: StyleLaneId[];
+  triplets: TriptychTripletRecord[];
 }

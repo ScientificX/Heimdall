@@ -853,6 +853,108 @@ export function incrementRenderUsage(userId: string, source: "shared" | "byok"):
   }
 }
 
+/**
+ * Atomically reserves 1 render credit in SQLite using BEGIN IMMEDIATE + conditional compare-and-swap
+ * so concurrent tabs/requests can never overrun `effectiveCap`.
+ */
+export function tryReserveRenderCredit(
+  userId: string,
+  source: "shared" | "byok",
+  effectiveCap: number
+): {
+  reserved: boolean;
+  usedAfter: number;
+  usageDate: string;
+} {
+  const today = new Date().toISOString().slice(0, 10);
+  if (!isMultiUserInitialized()) {
+    return { reserved: true, usedAfter: 0, usageDate: today };
+  }
+  const db = getUsersDb();
+  if (source === "byok") {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare(
+        `INSERT INTO render_usage (user_id, usage_date, shared_count, byok_count)
+         VALUES (?, ?, 0, 1)
+         ON CONFLICT(user_id, usage_date) DO UPDATE SET byok_count = byok_count + 1`
+      ).run(userId, today);
+      const row = db
+        .prepare("SELECT byok_count FROM render_usage WHERE user_id = ? AND usage_date = ?")
+        .get(userId, today) as { byok_count: number } | undefined;
+      db.exec("COMMIT");
+      return { reserved: true, usedAfter: Number(row?.byok_count || 1), usageDate: today };
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  if (effectiveCap <= 0) {
+    const cur = getTodayRenderUsage(userId);
+    return { reserved: false, usedAfter: cur.sharedCount, usageDate: today };
+  }
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(
+      `INSERT OR IGNORE INTO render_usage (user_id, usage_date, shared_count, byok_count)
+       VALUES (?, ?, 0, 0)`
+    ).run(userId, today);
+    const upd = db
+      .prepare(
+        `UPDATE render_usage
+         SET shared_count = shared_count + 1
+         WHERE user_id = ? AND usage_date = ? AND shared_count < ?`
+      )
+      .run(userId, today, effectiveCap);
+    const row = db
+      .prepare("SELECT shared_count FROM render_usage WHERE user_id = ? AND usage_date = ?")
+      .get(userId, today) as { shared_count: number } | undefined;
+    db.exec("COMMIT");
+    return {
+      reserved: Number(upd.changes) === 1,
+      usedAfter: Number(row?.shared_count || 0),
+      usageDate: today,
+    };
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+/** Refunds a previously reserved credit when an upstream gateway fails or returns no valid image. */
+export function releaseReservedRenderCredit(
+  userId: string,
+  source: "shared" | "byok",
+  usageDate?: string
+): void {
+  if (!isMultiUserInitialized()) return;
+  const db = getUsersDb();
+  const dateKey = usageDate || new Date().toISOString().slice(0, 10);
+  if (source === "byok") {
+    db.prepare(
+      `UPDATE render_usage
+       SET byok_count = CASE WHEN byok_count > 0 THEN byok_count - 1 ELSE 0 END
+       WHERE user_id = ? AND usage_date = ?`
+    ).run(userId, dateKey);
+  } else {
+    db.prepare(
+      `UPDATE render_usage
+       SET shared_count = CASE WHEN shared_count > 0 THEN shared_count - 1 ELSE 0 END
+       WHERE user_id = ? AND usage_date = ?`
+    ).run(userId, dateKey);
+  }
+}
+
 export function getTenantStorageStats(userSlug: string): {
   dirBytes: number;
   wardrobeDbExists: boolean;

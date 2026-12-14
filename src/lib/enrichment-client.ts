@@ -55,14 +55,39 @@ export interface WorkerSegmentResult {
 export interface WorkerSliceTriptychResult {
   ok: boolean;
   detectedByLumThreshold: boolean;
-  dividers: Array<{ start: number; end: number; lumThresholdHit: boolean }>;
+  seamConfidence?: number;
+  allPanelsGeometryValid?: boolean;
+  allPanelsQaPassed?: boolean;
+  dividers: Array<{
+    start: number;
+    end: number;
+    lumThresholdHit: boolean;
+    tier?: string;
+    confidence?: number;
+  }>;
   panels: Array<{
     position: "left" | "center" | "right";
     width: number;
     height: number;
     sourceBox: [number, number, number, number];
+    framingMode?: string;
+    panelWidthRatio?: number;
+    entropyBits?: number;
+    lumaStd?: number;
+    geometryValid?: boolean;
+    hasVisualDetail?: boolean;
+    qaPassed?: boolean;
     webpBase64: string;
   }>;
+}
+
+export interface WorkerComposeRecipeResult {
+  ok: boolean;
+  width: number;
+  height: number;
+  panelCount: number;
+  dividerBands: Array<[number, number]>;
+  webpBase64: string;
 }
 
 export function getEnrichmentWorkerUrl(): string {
@@ -221,6 +246,41 @@ export async function sliceTriptychWithWorker(opts: {
     };
     if (!res.ok || !json.ok) {
       throw new Error(json.detail || `Worker /slice-triptych failed (HTTP ${res.status})`);
+    }
+    return json;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function composeTriptychRecipeWithWorker(opts: {
+  panels: Array<{
+    label: string;
+    subtitle?: string;
+    items: Array<{ role: string; name: string; imageBase64: string }>;
+  }>;
+  canvasWidth?: number;
+  canvasHeight?: number;
+}): Promise<WorkerComposeRecipeResult> {
+  const workerUrl = getEnrichmentWorkerUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const res = await fetch(`${workerUrl}/compose-triptych-recipe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        panels: opts.panels,
+        canvasWidth: opts.canvasWidth ?? 1920,
+        canvasHeight: opts.canvasHeight ?? 1080,
+      }),
+      signal: controller.signal,
+    });
+    const json = (await res.json().catch(() => ({}))) as WorkerComposeRecipeResult & {
+      detail?: string;
+    };
+    if (!res.ok || !json.ok) {
+      throw new Error(json.detail || `Worker /compose-triptych-recipe failed (HTTP ${res.status})`);
     }
     return json;
   } finally {

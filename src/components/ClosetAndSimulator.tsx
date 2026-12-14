@@ -5,6 +5,7 @@ import { useImageLightbox } from "@/components/ImageLightbox";
 import { OnboardingEnrichmentView } from "@/components/OnboardingEnrichmentView";
 import { extractGarmentProfileFromFile, type ExtractedScreenshotProfile } from "@/lib/screenshot-oklch";
 import type {
+  CalibrationLaneId,
   ClosetAnalyticsReport,
   ColorFamily,
   DayMode,
@@ -34,6 +35,7 @@ interface ClosetAndSimulatorProps {
   onUpdateGarmentPrice: (id: string, costEur: number) => Promise<void>;
   onMarkIncomingDelivered: () => Promise<void>;
   onUploaded: () => Promise<void>;
+  onOpenCalibrator?: (lane?: CalibrationLaneId) => void;
 }
 
 interface SimFormState {
@@ -142,6 +144,108 @@ const SIM_PRESETS: SimFormState[] = [
     costEur: 120,
     previewImage: "/placeholders/mid_grey_flannel.webp",
   },
+  {
+    presetKey: "ecru_wide_wool_trousers",
+    label: "Ecru High-Waist Wide-Leg Wool Trousers (€175)",
+    name: "Ecru High-Waist Wide-Leg Wool Trousers",
+    category: "trousers",
+    subcategory: "tailored_trousers",
+    colorFamily: "cream_stone",
+    primaryColor: "warm ecru ivory",
+    dominantHex: "#e6dfd2",
+    oklch: { L: 0.84, C: 0.022, H: 82 },
+    pattern: "solid",
+    fitSilhouette: "boot_friendly_straight_wide",
+    formality: 4,
+    warmth: 3,
+    costEur: 175,
+    previewImage: "/placeholders/stone_chino.webp",
+  },
+  {
+    presetKey: "black_satin_midi_skirt",
+    label: "Black Silk-Satin Bias Midi Skirt (€145)",
+    name: "Black Silk-Satin Bias Midi Skirt",
+    category: "skirt",
+    subcategory: "midi_skirt",
+    colorFamily: "black",
+    primaryColor: "jet black satin",
+    dominantHex: "#16181d",
+    oklch: { L: 0.16, C: 0.01, H: 265 },
+    pattern: "solid",
+    fitSilhouette: "regular_tailored",
+    formality: 4,
+    warmth: 2,
+    costEur: 145,
+    previewImage: "/placeholders/mid_grey_flannel.webp",
+  },
+  {
+    presetKey: "camel_structured_blazer",
+    label: "Camel Single-Breasted Structured Wool Blazer (€240)",
+    name: "Camel Single-Breasted Structured Wool Blazer",
+    category: "blazer_suit",
+    subcategory: "blazer",
+    colorFamily: "tan_camel",
+    primaryColor: "warm camel wool",
+    dominantHex: "#b68f62",
+    oklch: { L: 0.58, C: 0.068, H: 68 },
+    pattern: "solid",
+    fitSilhouette: "regular_tailored",
+    formality: 4,
+    warmth: 4,
+    costEur: 240,
+    previewImage: "/placeholders/brown_cavalry_twill.webp",
+  },
+  {
+    presetKey: "charcoal_pleated_trousers",
+    label: "Charcoal Wide-Leg Pleated Wool Trousers (€180)",
+    name: "Charcoal Wide-Leg Pleated Wool Trousers",
+    category: "trousers",
+    subcategory: "wool_flannel",
+    colorFamily: "charcoal",
+    primaryColor: "deep charcoal wool",
+    dominantHex: "#35383f",
+    oklch: { L: 0.30, C: 0.015, H: 260 },
+    pattern: "solid",
+    fitSilhouette: "boot_friendly_straight_wide",
+    formality: 4,
+    warmth: 4,
+    costEur: 180,
+    previewImage: "/placeholders/mid_grey_flannel.webp",
+  },
+  {
+    presetKey: "ecru_heavy_overshirt",
+    label: "Ecru Heavyweight Cotton-Twill Overshirt (€135)",
+    name: "Ecru Heavyweight Cotton-Twill Overshirt",
+    category: "outerwear",
+    subcategory: "overshirt",
+    colorFamily: "cream_stone",
+    primaryColor: "ecru cotton twill",
+    dominantHex: "#dfd8cb",
+    oklch: { L: 0.80, C: 0.024, H: 80 },
+    pattern: "solid",
+    fitSilhouette: "regular_tailored",
+    formality: 3,
+    warmth: 3,
+    costEur: 135,
+    previewImage: "/placeholders/white_dress_shirt.webp",
+  },
+  {
+    presetKey: "black_lug_chelsea_boots",
+    label: "Black Calfskin Lug-Sole Chelsea Boots (€210)",
+    name: "Black Calfskin Lug-Sole Chelsea Boots",
+    category: "footwear",
+    subcategory: "chelsea_boots",
+    colorFamily: "black",
+    primaryColor: "black calfskin",
+    dominantHex: "#15171c",
+    oklch: { L: 0.15, C: 0.01, H: 260 },
+    pattern: "solid",
+    fitSilhouette: "na",
+    formality: 4,
+    warmth: 3,
+    costEur: 210,
+    previewImage: "/placeholders/brown_cavalry_twill.webp",
+  },
 ];
 
 const CATEGORY_SUB_OPTIONS: {
@@ -154,7 +258,9 @@ const CATEGORY_SUB_OPTIONS: {
   { label: "Trousers · Wool Flannel / Tailored", category: "trousers", subcategory: "wool_flannel", formality: 4, warmth: 4 },
   { label: "Trousers · Smart Chinos", category: "trousers", subcategory: "chinos", formality: 3, warmth: 2 },
   { label: "Trousers · Denim Jeans", category: "trousers", subcategory: "jeans", formality: 2, warmth: 3 },
-  { label: "Shirt · Long-Sleeve Dress Shirt", category: "shirt", subcategory: "dress_shirt", formality: 4, warmth: 2 },
+  { label: "Skirt · Silk-Satin / Pleated Midi", category: "skirt", subcategory: "midi_skirt", formality: 4, warmth: 2 },
+  { label: "Dress / Jumpsuit · Tailored Midi Dress", category: "dress_jumpsuit", subcategory: "midi_dress", formality: 4, warmth: 3 },
+  { label: "Shirt / Blouse · Dress Shirt / Silk Blouse", category: "shirt", subcategory: "dress_shirt", formality: 4, warmth: 2 },
   { label: "Shirt · Casual Oxford / Linen", category: "shirt", subcategory: "casual_oxford", formality: 3, warmth: 2 },
   { label: "Shirt · Twill Overshirt", category: "shirt", subcategory: "overshirt", formality: 2, warmth: 3 },
   { label: "Polo / Knit · Smart Piqué Polo", category: "polo_tee", subcategory: "pique_polo", formality: 3, warmth: 2 },
@@ -192,6 +298,7 @@ export function ClosetAndSimulator({
   onUpdateGarmentPrice,
   onMarkIncomingDelivered,
   onUploaded,
+  onOpenCalibrator,
 }: ClosetAndSimulatorProps) {
   const { openLightbox } = useImageLightbox();
   const [closetSection, setClosetSection] = useState<
@@ -1492,8 +1599,9 @@ export function ClosetAndSimulator({
           stylePack={stylePack}
           onCommitted={async () => {
             await onUploaded();
-            setClosetSection("wardrobe");
           }}
+          onOpenCalibrator={onOpenCalibrator}
+          onViewWardrobe={() => setClosetSection("wardrobe")}
         />
       )}
 
@@ -1610,7 +1718,9 @@ export function ClosetAndSimulator({
                       >
                         <option value="auto">Auto (AI Detect)</option>
                         <option value="trousers">Trousers</option>
-                        <option value="shirt">Shirt</option>
+                        <option value="skirt">Skirt</option>
+                        <option value="dress_jumpsuit">Dress / Jumpsuit</option>
+                        <option value="shirt">Shirt / Blouse</option>
                         <option value="polo_tee">Polo / Tee</option>
                         <option value="knitwear">Knitwear</option>
                         <option value="blazer_suit">Blazer / Suit</option>
@@ -1727,8 +1837,10 @@ export function ClosetAndSimulator({
               <option value="all">ALL CATEGORIES</option>
               <option value="blazer_suit">BLAZERS &amp; WAISTCOAT</option>
               <option value="outerwear">COATS &amp; JACKETS</option>
-              <option value="shirt">SHIRTS</option>
-              <option value="knitwear">SWEATERS &amp; ZIPS</option>
+              <option value="dress_jumpsuit">DRESSES &amp; JUMPSUITS</option>
+              <option value="skirt">SKIRTS</option>
+              <option value="shirt">SHIRTS &amp; BLOUSES</option>
+              <option value="knitwear">SWEATERS &amp; CARDIGANS</option>
               <option value="polo_tee">POLOS &amp; TEES</option>
               <option value="trousers">TROUSERS &amp; DENIM</option>
               <option value="footwear">FOOTWEAR</option>

@@ -1,6 +1,13 @@
 import type { Garment } from "./types";
 
-const AUTO_TWIN_SUBCATEGORIES = new Set(["dress_shirt", "t_shirt", "pique_polo"]);
+const AUTO_TWIN_SUBCATEGORIES = new Set([
+  "dress_shirt",
+  "t_shirt",
+  "pique_polo",
+  "blouse",
+  "silk_blouse",
+  "camisole_shell",
+]);
 const AUTO_TWIN_COLOR_FAMILIES = new Set(["white", "black"]);
 const twinMapCache = new WeakMap<Garment[], Map<string, string>>();
 
@@ -137,7 +144,11 @@ export function isColdLayeringOuterwear(g: Garment): boolean {
 }
 
 /** Blocks slim-tapered cargo joggers over Chelsea boot shafts. */
-export function isCuffedCargoVsBootsVeto(trousers: Garment, footwear: Garment): boolean {
+export function isCuffedCargoVsBootsVeto(
+  trousers: Garment | null | undefined,
+  footwear: Garment
+): boolean {
+  if (!trousers) return false;
   return (
     trousers.subcategory === "cargo_trousers" &&
     trousers.fitSilhouette === "slim_tapered" &&
@@ -158,11 +169,12 @@ export function isGreenBlazerVividPinkVeto(
   );
 }
 
-/** Blocks mixing suited blazers with same-color trousers from outside the matched suit group. */
+/** Blocks mixing suited blazers with same-color trousers/skirts from outside the matched suit group. */
 export function isMismatchedSuitTrousersVeto(
   blazer: Garment | null | undefined,
-  trousers: Garment
+  trousers: Garment | null | undefined
 ): boolean {
+  if (!trousers) return false;
   return Boolean(
     blazer &&
       blazer.suitGroup &&

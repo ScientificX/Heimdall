@@ -13,6 +13,7 @@ from pipeline import (
     MAX_ZIP_ENTRY_BYTES,
     OnnxSessionManager,
     build_contact_sheets,
+    compose_triptych_recipe,
     extract_zip_images,
     segment_and_extract_oklch,
     slice_triptych_bytes,
@@ -146,3 +147,22 @@ async def slice_triptych_endpoint(request: Request) -> JSONResponse:
         raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/compose-triptych-recipe")
+async def compose_triptych_recipe_endpoint(request: Request) -> JSONResponse:
+    try:
+        body = await request.json()
+        panels = body.get("panels")
+        if not isinstance(panels, list):
+            raise HTTPException(status_code=400, detail="panels array of length 3 is required")
+        canvas_w = int(body.get("canvasWidth") or 1920)
+        canvas_h = int(body.get("canvasHeight") or 1080)
+        res = compose_triptych_recipe(panels, canvas_width=canvas_w, canvas_height=canvas_h)
+        return JSONResponse({"ok": True, **res})
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Recipe composition failed: {exc}") from exc

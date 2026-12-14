@@ -119,9 +119,9 @@ export function WeekAndTripView({
 
   function getOutfitHeadline(outfit: ScoredOutfit): string {
     const hero = outfit.slots.outerwear || outfit.slots.blazer || outfit.slots.midLayer;
-    return hero
-      ? `${hero.name} & ${outfit.slots.baseTop.name}`
-      : `${outfit.slots.baseTop.name} & ${outfit.slots.trousers.name}`;
+    if (hero) return `${hero.name} & ${outfit.slots.baseTop.name}`;
+    if (outfit.slots.trousers) return `${outfit.slots.baseTop.name} & ${outfit.slots.trousers.name}`;
+    return `${outfit.slots.baseTop.name} & ${outfit.slots.footwear.name}`;
   }
 
   function resolveEffectiveOutfitLookbook(outfit: ScoredOutfit): ScoredOutfit {
@@ -193,8 +193,16 @@ export function WeekAndTripView({
                     outfit.slots.outerwear ? { k: "OUT", g: outfit.slots.outerwear } : null,
                     outfit.slots.blazer ? { k: "BLZ", g: outfit.slots.blazer } : null,
                     outfit.slots.midLayer ? { k: "MID", g: outfit.slots.midLayer } : null,
-                    { k: "TOP", g: outfit.slots.baseTop },
-                    { k: "TRS", g: outfit.slots.trousers },
+                    {
+                      k: outfit.slots.baseTop.category === "dress_jumpsuit" ? "1PC" : "TOP",
+                      g: outfit.slots.baseTop,
+                    },
+                    outfit.slots.trousers
+                      ? {
+                          k: outfit.slots.trousers.category === "skirt" ? "SKT" : "TRS",
+                          g: outfit.slots.trousers,
+                        }
+                      : null,
                     { k: "SHOE", g: outfit.slots.footwear },
                   ].filter(Boolean) as { k: string; g: Garment }[])
                 : [];
@@ -676,8 +684,16 @@ export function WeekAndTripView({
                               {outfit.slots.outerwear && <div>[OUT] {outfit.slots.outerwear.name}</div>}
                               {outfit.slots.blazer && <div>[BLZ] {outfit.slots.blazer.name}</div>}
                               {outfit.slots.midLayer && <div>[MID] {outfit.slots.midLayer.name}</div>}
-                              <div className="text-[var(--ink-primary)]">[TOP] {outfit.slots.baseTop.name}</div>
-                              <div className="text-[var(--ink-primary)]">[TRS] {outfit.slots.trousers.name}</div>
+                              <div className="text-[var(--ink-primary)]">
+                                [{outfit.slots.baseTop.category === "dress_jumpsuit" ? "1PC" : "TOP"}]{" "}
+                                {outfit.slots.baseTop.name}
+                              </div>
+                              {outfit.slots.trousers && (
+                                <div className="text-[var(--ink-primary)]">
+                                  [{outfit.slots.trousers.category === "skirt" ? "SKT" : "TRS"}]{" "}
+                                  {outfit.slots.trousers.name}
+                                </div>
+                              )}
                               <div>[SHOE] {outfit.slots.footwear.name}</div>
                             </div>
                           </div>

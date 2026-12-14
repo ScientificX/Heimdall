@@ -29,6 +29,8 @@ const VALID_CATEGORIES = [
   "knitwear",
   "shirt",
   "polo_tee",
+  "dress_jumpsuit",
+  "skirt",
   "trousers",
   "footwear",
   "accessory",
@@ -268,23 +270,24 @@ function parseJsonPayloadLoose(rawText: string): unknown {
 function buildStylePackPromptContext(stylePack: StylePackId): string {
   if (stylePack === "womenswear") {
     return (
-      "STYLE PACK: womenswear. Map pieces cleanly into category values " +
-      "(outerwear, blazer_suit, knitwear, shirt, polo_tee, trousers, footwear, accessory) " +
-      "and use accurate womenswear subcategories such as silk_blouse, satin_blouse, dress_shirt, knit_cardigan, " +
-      "tailored_trousers, midi_skirt, pleated_skirt, wrap_dress, loafers, heels, ankle_boots, sneakers."
+      "STYLE PACK: womenswear. Map one-piece dresses and jumpsuits strictly to category='dress_jumpsuit' " +
+      "(subcategories: midi_dress, maxi_dress, mini_dress, wrap_dress, slip_dress, knit_dress, sheath_dress, jumpsuit) " +
+      "and skirts strictly to category='skirt' (subcategories: midi_skirt, pleated_skirt, pencil_skirt, mini_skirt, maxi_skirt, satin_skirt). " +
+      "Map blouses/shells to category='shirt' (blouse, silk_blouse, camisole_shell, dress_shirt), knitwear/cardigans to 'knitwear' (cardigan, crewneck_sweater, turtleneck), " +
+      "blazers to 'blazer_suit' (blazer, boucle_jacket), trousers to 'trousers' (tailored_trousers, wool_flannel, jeans), and shoes to 'footwear' (heels_pumps, slingbacks, ankle_boots, knee_boots, ballet_flats, loafers, chelsea_boots, sneakers)."
     );
   }
   if (stylePack === "unisex") {
     return (
-      "STYLE PACK: unisex. Use gender-neutral garment descriptions and categories " +
-      "(outerwear, blazer_suit, knitwear, shirt, polo_tee, trousers, footwear, accessory) " +
+      "STYLE PACK: unisex. Use gender-neutral garment descriptions across categories " +
+      "(outerwear, blazer_suit, knitwear, shirt, polo_tee, dress_jumpsuit, skirt, trousers, footwear, accessory) " +
       "and favor accurate silhouette tags such as boot_friendly_straight_wide, regular_tailored, relaxed_casual."
     );
   }
   return (
     "STYLE PACK: menswear. Map pieces into category values " +
     "(outerwear, blazer_suit, knitwear, shirt, polo_tee, trousers, footwear, accessory) " +
-    "with classic subcategories like dress_shirt, oxford_shirt, wool_flannel, chinos, jeans, chelsea_boots, sneakers, crewneck_knit."
+    "with classic subcategories like dress_shirt, casual_oxford, wool_flannel, chinos, jeans, blazer, chelsea_boots, sneakers, crewneck_sweater."
   );
 }
 
@@ -305,10 +308,12 @@ export function buildFallbackTag(opts: {
   const category: GarmentCategory = opts.category || "shirt";
   const subByCat: Record<GarmentCategory, string> = {
     outerwear: "casual_jacket",
-    blazer_suit: "single_breasted_blazer",
-    knitwear: "crewneck_knit",
+    blazer_suit: "blazer",
+    knitwear: "crewneck_sweater",
     shirt: "dress_shirt",
     polo_tee: "pique_polo",
+    dress_jumpsuit: "midi_dress",
+    skirt: "midi_skirt",
     trousers: "tailored_trousers",
     footwear: "chelsea_boots",
     accessory: "leather_belt",
@@ -319,6 +324,8 @@ export function buildFallbackTag(opts: {
     knitwear: "regular_tailored",
     shirt: "regular_tailored",
     polo_tee: "regular_tailored",
+    dress_jumpsuit: "regular_tailored",
+    skirt: "regular_tailored",
     trousers: "boot_friendly_straight_wide",
     footwear: "na",
     accessory: "na",
@@ -334,7 +341,13 @@ export function buildFallbackTag(opts: {
     pattern: "solid" as PatternType,
     fabric: category === "trousers" ? "wool_flannel" : "cotton_twill",
     fitSilhouette: silhouetteByCat[category],
-    sleeveType: category === "trousers" || category === "footwear" || category === "accessory" ? "na" : "long",
+    sleeveType:
+      category === "trousers" ||
+      category === "skirt" ||
+      category === "footwear" ||
+      category === "accessory"
+        ? "na"
+        : "long",
     collarType: category === "shirt" ? "classic_spread" : "na",
     careLevel: category === "blazer_suit" || category === "outerwear" ? "dry_clean_only" : "low_crease",
     careTrack: category,

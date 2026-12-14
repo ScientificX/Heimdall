@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
-import { getTodayRenderUsage, incrementRenderUsage } from "./auth";
+import {
+  getTodayRenderUsage,
+  releaseReservedRenderCredit,
+  tryReserveRenderCredit,
+} from "./auth";
 import { removeBakeQueueItem } from "./bake-queue";
 import {
   getCliProxyApiKey,
@@ -17,6 +21,7 @@ import { appendLookbookToSeedCatalog, getTodayLiveRendersCount, saveLookbookEntr
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import { logInfo, logWarn } from "./logger";
 import { getMediaStore, normalizeMediaRelPath } from "./media-store";
+import { formatOutfitPlusTitle } from "./style-packs";
 import { getCurrentTenant } from "./tenant-context";
 import type {
   AppConfig,
@@ -26,7 +31,7 @@ import type {
   OutfitSlots,
 } from "./types";
 
-interface EffectiveRenderSettings {
+export interface EffectiveRenderSettings {
   blockedReason?: string;
   provider: ImageGenProvider;
   baseUrl: string;
@@ -513,9 +518,7 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
 
   if (isMultiUserInitialized() && tenant && settings.keySource !== "byok") {
     const usage = getTodayRenderUsage(tenant.id);
-    const selfCap = cfg.integrations.dailyAutoRenderCap;
-    const effectiveCap =
-      selfCap > 0 ? Math.min(selfCap, tenant.dailyRenderQuota) : tenant.dailyRenderQuota;
+    const effectiveCap = tenant.dailyRenderQuota;
     if (usage.sharedCount >= effectiveCap) {
       return {
         ready: false,
@@ -551,155 +554,24 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
   return { ready: true };
 }
 
-/**
- * Config-flagged live full-body lookbook generator supporting Official Gemini API and CLIProxyAPI.
- * Uses authoritative admin global config for shared gateway renders and personal Gemini BYOK when present.
- */
-export async function generateLiveLookbookIfEnabled(
-  slots: OutfitSlots,
-  traceId?: string
-): Promise<{
+export async function dispatchMultimodalImageRender(opts: {
+  settings: EffectiveRenderSettings;
+  aspectRatio: string;
+  refImages: Array<{ mimeType: string; data: string }>;
+  promptText: string;
+  traceId?: string;
+  signatureHash?: string;
+}): Promise<{
   ok: boolean;
-  filePath?: string;
-  provider?: ImageGenProvider;
-  model?: string;
+  data?: string;
+  mimeType?: string;
+  provider: ImageGenProvider;
+  model: string;
   reason?: string;
 }> {
+  const { settings, aspectRatio, refImages, promptText, traceId, signatureHash } = opts;
+  const { provider, model, timeoutMs } = settings;
   const started = Date.now();
-  const hash = computeOutfitHash(slots);
-  const cfg = loadConfig();
-  if (!cfg.features.liveLookbookGeneration) {
-    const reason = "Live lookbook generation is disabled in Settings (features.liveLookbookGeneration = false).";
-    logWarn({
-      traceId,
-      category: "imgen.gateway",
-      event: "render.blocked",
-      ok: false,
-      signatureHash: hash,
-      error: reason,
-    });
-    return { ok: false, reason };
-  }
-
-  const tenant = getCurrentTenant();
-  const activeSlug = tenant?.slug || "__legacy__";
-  const settings = resolveEffectiveRenderSettings(cfg, tenant);
-  if (settings.blockedReason) {
-    logWarn({
-      traceId,
-      category: "imgen.gateway",
-      event: "render.blocked",
-      ok: false,
-      signatureHash: hash,
-      error: settings.blockedReason,
-    });
-    return { ok: false, reason: settings.blockedReason };
-  }
-
-  const provider = settings.provider;
-  const model = settings.model;
-  const aspectRatio = settings.aspectRatio;
-  const timeoutMs = settings.timeoutMs;
-  const keySource = settings.keySource;
-
-  if (isMultiUserInitialized() && tenant && keySource !== "byok") {
-    const usage = getTodayRenderUsage(tenant.id);
-    const selfCap = cfg.integrations.dailyAutoRenderCap;
-    const effectiveCap =
-      selfCap > 0 ? Math.min(selfCap, tenant.dailyRenderQuota) : tenant.dailyRenderQuota;
-    if (usage.sharedCount >= effectiveCap) {
-      const reason = `Daily shared render limit reached (${usage.sharedCount}/${effectiveCap}). Add a personal Gemini BYOK key in Settings to keep rendering.`;
-      logWarn({
-        traceId,
-        category: "imgen.gateway",
-        event: "render.blocked",
-        ok: false,
-        signatureHash: hash,
-        error: reason,
-        meta: { usedToday: usage.sharedCount, dailyQuota: tenant.dailyRenderQuota, effectiveCap },
-      });
-      return { ok: false, reason };
-    }
-  } else if (!isMultiUserInitialized()) {
-    const dailyCap = cfg.integrations.dailyAutoRenderCap;
-    const usedToday = getTodayLiveRendersCount();
-    if (dailyCap > 0 && usedToday >= dailyCap) {
-      const reason = `Daily live render cap reached (${usedToday}/${dailyCap}). Increase integrations.dailyAutoRenderCap in config.json.`;
-      logWarn({
-        traceId,
-        category: "imgen.gateway",
-        event: "render.blocked",
-        ok: false,
-        signatureHash: hash,
-        error: reason,
-        meta: { usedToday, dailyCap },
-      });
-      return { ok: false, reason };
-    }
-  }
-
-  const store = getMediaStore();
-  const refRel = resolveUserProfileRefRelPath(cfg);
-  let refSelfie = await store.resolveLocalCachePath(activeSlug, refRel);
-  if (!refSelfie && refRel !== "reference/profile_ref.jpg") {
-    refSelfie = await store.resolveLocalCachePath(activeSlug, "reference/profile_ref.jpg");
-  }
-  const refImages: { mimeType: string; data: string }[] = [];
-
-  if (refSelfie && fs.existsSync(refSelfie)) {
-    refImages.push({
-      mimeType: inferMimeType(refSelfie),
-      data: fs.readFileSync(refSelfie).toString("base64"),
-    });
-  }
-
-  for (const g of [slots.outerwear, slots.blazer, slots.midLayer, slots.baseTop, slots.trousers, slots.footwear]) {
-    if (!g) continue;
-    const f = await resolveLocalMediaFile(g.cardImage);
-    if (f && fs.existsSync(f)) {
-      refImages.push({
-        mimeType: inferMimeType(f),
-        data: fs.readFileSync(f).toString("base64"),
-      });
-    }
-  }
-
-  const refPayloadKb = Math.round(
-    refImages.reduce((acc, im) => acc + Math.round(im.data.length * 0.75), 0) / 1024
-  );
-  logInfo({
-    traceId,
-    category: "imgen.gateway",
-    event: "render.start",
-    signatureHash: hash,
-    meta: {
-      provider,
-      model,
-      protocol: settings.protocol,
-      refCount: refImages.length,
-      refPayloadKb,
-    },
-  });
-
-  const desc = [
-    slots.outerwear ? `Outerwear: ${slots.outerwear.name} (${slots.outerwear.primaryColor})` : null,
-    slots.blazer ? `Blazer: ${slots.blazer.name} (${slots.blazer.primaryColor})` : null,
-    slots.midLayer ? `Mid-layer: ${slots.midLayer.name} (${slots.midLayer.primaryColor})` : null,
-    `Base top: ${slots.baseTop.name} (${slots.baseTop.primaryColor})`,
-    `Trousers: ${slots.trousers.name} (${slots.trousers.primaryColor})`,
-    `Footwear: ${slots.footwear.name} (${slots.footwear.primaryColor})`,
-  ]
-    .filter(Boolean)
-    .join("; ");
-
-  const profile = cfg.userProfile;
-  const stylePackPhrase =
-    profile.stylePack === "unisex" ? "tailored fashion" : profile.stylePack;
-  const promptText =
-    `Generate a photorealistic ${aspectRatio} vertical full-body ${profile.backdropSetting} ${stylePackPhrase} lookbook portrait ` +
-    `of ${profile.subjectDescription} (${profile.appearanceNotes}) wearing this exact outfit in soft natural daylight: ${desc}. ` +
-    `Sharp head-to-shoe framing with full footwear visible, zero text overlays, zero watermarks.`;
-
   let extracted: { data: string; mimeType: string } | null = null;
 
   if (provider === "gemini_direct") {
@@ -711,12 +583,14 @@ export async function generateLiveLookbookIfEnabled(
         event: "render.failed",
         ok: false,
         durationMs: Date.now() - started,
-        signatureHash: hash,
+        signatureHash,
         error: "No Gemini API key configured",
         meta: { provider, model },
       });
       return {
         ok: false,
+        provider,
+        model,
         reason: "No Gemini API key configured in ./data/secrets.local.json.",
       };
     }
@@ -726,13 +600,30 @@ export async function generateLiveLookbookIfEnabled(
         ...refImages.map((img) => ({ inlineData: img })),
         { text: promptText },
       ];
-      const response = await ai.models.generateContent({
-        model,
-        contents: [{ role: "user", parts }],
-        config: {
-          responseModalities: ["IMAGE", "TEXT"],
-        },
-      });
+      const genConfig: Record<string, unknown> = {
+        responseModalities: ["IMAGE", "TEXT"],
+      };
+      if (aspectRatio) {
+        genConfig.imageConfig = { aspectRatio };
+      }
+      let response: unknown;
+      try {
+        response = await ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts }],
+          config: genConfig as { responseModalities: string[] },
+        });
+      } catch (firstErr) {
+        if (aspectRatio && firstErr instanceof Error && /imageConfig|aspectRatio/i.test(firstErr.message)) {
+          response = await ai.models.generateContent({
+            model,
+            contents: [{ role: "user", parts }],
+            config: { responseModalities: ["IMAGE", "TEXT"] },
+          });
+        } else {
+          throw firstErr;
+        }
+      }
       extracted = extractBase64ImageFromPayload(response);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : "Gemini request failed";
@@ -742,14 +633,13 @@ export async function generateLiveLookbookIfEnabled(
         event: "render.failed",
         ok: false,
         durationMs: Date.now() - started,
-        signatureHash: hash,
+        signatureHash,
         error: errMsg,
         meta: { provider, model },
       });
       return { ok: false, provider, model, reason: errMsg };
     }
   } else {
-    // CLIProxyAPI local gateway transport
     const baseUrl = resolveGatewayBaseUrl(settings.baseUrl);
     const proxyKey = settings.apiKey;
     const headers: Record<string, string> = {
@@ -812,8 +702,7 @@ export async function generateLiveLookbookIfEnabled(
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errMsg =
-          (json as { error?: { message?: string } | string })?.error;
+        const errMsg = (json as { error?: { message?: string } | string })?.error;
         const textErr =
           typeof errMsg === "string"
             ? errMsg
@@ -824,7 +713,7 @@ export async function generateLiveLookbookIfEnabled(
           event: "render.failed",
           ok: false,
           durationMs: Date.now() - started,
-          signatureHash: hash,
+          signatureHash,
           error: textErr,
           meta: { provider, model, endpoint, httpStatus: res.status },
         });
@@ -844,7 +733,7 @@ export async function generateLiveLookbookIfEnabled(
         event: "render.failed",
         ok: false,
         durationMs: Date.now() - started,
-        signatureHash: hash,
+        signatureHash,
         error: reason,
         meta: { provider, model, baseUrl },
       });
@@ -863,7 +752,7 @@ export async function generateLiveLookbookIfEnabled(
       event: "render.failed",
       ok: false,
       durationMs: Date.now() - started,
-      signatureHash: hash,
+      signatureHash,
       error: reason,
       meta: { provider, model },
     });
@@ -875,50 +764,238 @@ export async function generateLiveLookbookIfEnabled(
     };
   }
 
-  const ext = extFromMimeType(extracted.mimeType);
-  const outName = `live_${hash}.${ext}`;
-  const imgBuf = Buffer.from(extracted.data, "base64");
-  await store.putObject(activeSlug, `lookbooks/${outName}`, imgBuf, extracted.mimeType);
-  if (isMultiUserInitialized() && tenant) {
-    incrementRenderUsage(tenant.id, keySource === "byok" ? "byok" : "shared");
+  return {
+    ok: true,
+    data: extracted.data,
+    mimeType: extracted.mimeType,
+    provider,
+    model,
+  };
+}
+
+/**
+ * Config-flagged live full-body lookbook generator supporting Official Gemini API and CLIProxyAPI.
+ * Uses authoritative admin global config for shared gateway renders and personal Gemini BYOK when present.
+ */
+export async function generateLiveLookbookIfEnabled(
+  slots: OutfitSlots,
+  traceId?: string
+): Promise<{
+  ok: boolean;
+  filePath?: string;
+  provider?: ImageGenProvider;
+  model?: string;
+  reason?: string;
+}> {
+  const started = Date.now();
+  const hash = computeOutfitHash(slots);
+  const cfg = loadConfig();
+  if (!cfg.features.liveLookbookGeneration) {
+    const reason = "Live lookbook generation is disabled in Settings (features.liveLookbookGeneration = false).";
+    logWarn({
+      traceId,
+      category: "imgen.gateway",
+      event: "render.blocked",
+      ok: false,
+      signatureHash: hash,
+      error: reason,
+    });
+    return { ok: false, reason };
   }
 
-  const apiUrl = `/api/media/lookbooks/${outName}`;
-  const entry = {
-    id: `live_${hash}`,
-    signatureHash: hash,
-    semanticKey: buildSemanticKey(slots),
-    filePath: apiUrl,
-    title: `${slots.baseTop.name} + ${slots.trousers.name}`,
-    garmentIds: [
-      slots.baseTop.id,
-      slots.midLayer?.id,
-      slots.blazer?.id,
-      slots.outerwear?.id,
-      slots.trousers.id,
-      slots.footwear.id,
-    ].filter(Boolean) as string[],
-  };
+  const tenant = getCurrentTenant();
+  const activeSlug = tenant?.slug || "__legacy__";
+  const settings = resolveEffectiveRenderSettings(cfg, tenant);
+  if (settings.blockedReason) {
+    logWarn({
+      traceId,
+      category: "imgen.gateway",
+      event: "render.blocked",
+      ok: false,
+      signatureHash: hash,
+      error: settings.blockedReason,
+    });
+    return { ok: false, reason: settings.blockedReason };
+  }
 
-  saveLookbookEntry(entry);
-  appendLookbookToSeedCatalog(entry);
-  removeBakeQueueItem(hash);
+  const provider = settings.provider;
+  const model = settings.model;
+  const aspectRatio = settings.aspectRatio;
+  const keySource = settings.keySource;
+  const creditSource: "shared" | "byok" = keySource === "byok" ? "byok" : "shared";
+  let reservedCreditDate: string | null = null;
 
-  logInfo({
-    traceId,
-    category: "imgen.gateway",
-    event: "render.complete",
-    ok: true,
-    durationMs: Date.now() - started,
-    signatureHash: hash,
-    meta: {
-      provider,
-      model,
+  if (isMultiUserInitialized() && tenant) {
+    const effectiveCap = tenant.dailyRenderQuota;
+    const reservation = tryReserveRenderCredit(tenant.id, creditSource, effectiveCap);
+    if (!reservation.reserved) {
+      const reason = `Daily shared render limit reached (${reservation.usedAfter}/${effectiveCap}). Add a personal Gemini BYOK key in Settings to keep rendering.`;
+      logWarn({
+        traceId,
+        category: "imgen.gateway",
+        event: "render.blocked",
+        ok: false,
+        signatureHash: hash,
+        error: reason,
+        meta: { usedToday: reservation.usedAfter, dailyQuota: tenant.dailyRenderQuota, effectiveCap },
+      });
+      return { ok: false, reason };
+    }
+    reservedCreditDate = reservation.usageDate;
+  } else if (!isMultiUserInitialized()) {
+    const dailyCap = cfg.integrations.dailyAutoRenderCap;
+    const usedToday = getTodayLiveRendersCount();
+    if (dailyCap > 0 && usedToday >= dailyCap) {
+      const reason = `Daily live render cap reached (${usedToday}/${dailyCap}). Increase integrations.dailyAutoRenderCap in config.json.`;
+      logWarn({
+        traceId,
+        category: "imgen.gateway",
+        event: "render.blocked",
+        ok: false,
+        signatureHash: hash,
+        error: reason,
+        meta: { usedToday, dailyCap },
+      });
+      return { ok: false, reason };
+    }
+  }
+
+  try {
+    const store = getMediaStore();
+    const refRel = resolveUserProfileRefRelPath(cfg);
+    let refSelfie = await store.resolveLocalCachePath(activeSlug, refRel);
+    if (!refSelfie && refRel !== "reference/profile_ref.jpg") {
+      refSelfie = await store.resolveLocalCachePath(activeSlug, "reference/profile_ref.jpg");
+    }
+    const refImages: { mimeType: string; data: string }[] = [];
+
+    if (refSelfie && fs.existsSync(refSelfie)) {
+      refImages.push({
+        mimeType: inferMimeType(refSelfie),
+        data: fs.readFileSync(refSelfie).toString("base64"),
+      });
+    }
+
+    for (const g of [slots.outerwear, slots.blazer, slots.midLayer, slots.baseTop, slots.trousers, slots.footwear]) {
+      if (!g) continue;
+      const f = await resolveLocalMediaFile(g.cardImage);
+      if (f && fs.existsSync(f)) {
+        refImages.push({
+          mimeType: inferMimeType(f),
+          data: fs.readFileSync(f).toString("base64"),
+        });
+      }
+    }
+
+    const refPayloadKb = Math.round(
+      refImages.reduce((acc, im) => acc + Math.round(im.data.length * 0.75), 0) / 1024
+    );
+    logInfo({
+      traceId,
+      category: "imgen.gateway",
+      event: "render.start",
+      signatureHash: hash,
+      meta: {
+        provider,
+        model,
+        protocol: settings.protocol,
+        refCount: refImages.length,
+        refPayloadKb,
+      },
+    });
+
+    const isOnePiece = slots.baseTop.category === "dress_jumpsuit";
+    const desc = [
+      slots.outerwear ? `Outerwear: ${slots.outerwear.name} (${slots.outerwear.primaryColor})` : null,
+      slots.blazer ? `Blazer: ${slots.blazer.name} (${slots.blazer.primaryColor})` : null,
+      slots.midLayer ? `Mid-layer: ${slots.midLayer.name} (${slots.midLayer.primaryColor})` : null,
+      `${isOnePiece ? "One-piece" : "Base top"}: ${slots.baseTop.name} (${slots.baseTop.primaryColor})`,
+      slots.trousers
+        ? `${slots.trousers.category === "skirt" ? "Skirt" : "Trousers"}: ${slots.trousers.name} (${slots.trousers.primaryColor})`
+        : null,
+      `Footwear: ${slots.footwear.name} (${slots.footwear.primaryColor})`,
+    ]
+      .filter(Boolean)
+      .join("; ");
+
+    const profile = cfg.userProfile;
+    const stylePackPhrase =
+      profile.stylePack === "unisex" ? "tailored fashion" : profile.stylePack;
+    const promptText =
+      `Generate a photorealistic ${aspectRatio} vertical full-body ${profile.backdropSetting} ${stylePackPhrase} lookbook portrait ` +
+      `of ${profile.subjectDescription} (${profile.appearanceNotes}) wearing this exact outfit in soft natural daylight: ${desc}. ` +
+      `Sharp head-to-shoe framing with full footwear visible, zero text overlays, zero watermarks.`;
+
+    const renderRes = await dispatchMultimodalImageRender({
+      settings,
+      aspectRatio,
+      refImages,
+      promptText,
+      traceId,
+      signatureHash: hash,
+    });
+
+    if (!renderRes.ok || !renderRes.data || !renderRes.mimeType) {
+      if (reservedCreditDate && tenant) {
+        releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);
+        reservedCreditDate = null;
+      }
+      return {
+        ok: false,
+        provider: renderRes.provider,
+        model: renderRes.model,
+        reason: renderRes.reason,
+      };
+    }
+
+    const ext = extFromMimeType(renderRes.mimeType);
+    const outName = `live_${hash}.${ext}`;
+    const imgBuf = Buffer.from(renderRes.data, "base64");
+    await store.putObject(activeSlug, `lookbooks/${outName}`, imgBuf, renderRes.mimeType);
+
+    const apiUrl = `/api/media/lookbooks/${outName}`;
+    const entry = {
+      id: `live_${hash}`,
+      signatureHash: hash,
+      semanticKey: buildSemanticKey(slots),
       filePath: apiUrl,
-      bytes: imgBuf.length,
-      mimeType: extracted.mimeType,
-    },
-  });
+      title: formatOutfitPlusTitle(slots),
+      garmentIds: [
+        slots.baseTop.id,
+        slots.midLayer?.id,
+        slots.blazer?.id,
+        slots.outerwear?.id,
+        slots.trousers?.id,
+        slots.footwear.id,
+      ].filter(Boolean) as string[],
+    };
 
-  return { ok: true, filePath: apiUrl, provider, model };
+    saveLookbookEntry(entry);
+    appendLookbookToSeedCatalog(entry);
+    removeBakeQueueItem(hash);
+
+    logInfo({
+      traceId,
+      category: "imgen.gateway",
+      event: "render.complete",
+      ok: true,
+      durationMs: Date.now() - started,
+      signatureHash: hash,
+      meta: {
+        provider,
+        model,
+        filePath: apiUrl,
+        bytes: imgBuf.length,
+        mimeType: renderRes.mimeType,
+      },
+    });
+
+    return { ok: true, filePath: apiUrl, provider, model };
+  } catch (err) {
+    if (reservedCreditDate && tenant) {
+      releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);
+      reservedCreditDate = null;
+    }
+    throw err;
+  }
 }

@@ -104,9 +104,9 @@ function round2(v: number): number {
 }
 
 function computeCanonicalOutfitHash(pieces: Garment[]): string {
-  const trousers = pieces.find((g) => g.category === "trousers");
+  const trousers = pieces.find((g) => g.category === "trousers" || g.category === "skirt");
   const footwear = pieces.find((g) => g.category === "footwear");
-  const blazer = pieces.find((g) => g.category === "blazer_suit" && g.subcategory === "blazer");
+  const blazer = pieces.find((g) => g.category === "blazer_suit" && g.subcategory !== "waistcoat");
   const outerwear = pieces.find((g) => g.category === "outerwear" || g.subcategory === "overshirt");
   const uppers = pieces.filter(
     (g) =>
@@ -115,7 +115,10 @@ function computeCanonicalOutfitHash(pieces: Garment[]): string {
       g.id !== blazer?.id &&
       g.id !== outerwear?.id
   );
-  const baseTop = uppers.find((u) => u.category === "shirt" || u.category === "polo_tee") || uppers[0];
+  const baseTop =
+    uppers.find(
+      (u) => u.category === "dress_jumpsuit" || u.category === "shirt" || u.category === "polo_tee"
+    ) || uppers[0];
   const midLayer = uppers.find((u) => u.id !== baseTop?.id);
   const key = [
     baseTop?.id || "-",
@@ -252,8 +255,10 @@ export function extractOutfitStyleFeatures(pieces: Garment[]): OutfitStyleFeatur
   const mid = pieces.find(
     (p) => p.category === "knitwear" && p.subcategory !== "knit_polo"
   );
-  const base = pieces.find((p) => p.category === "shirt" || p.category === "polo_tee");
-  const trousers = pieces.find((p) => p.category === "trousers");
+  const base = pieces.find(
+    (p) => p.category === "dress_jumpsuit" || p.category === "shirt" || p.category === "polo_tee"
+  );
+  const trousers = pieces.find((p) => p.category === "trousers" || p.category === "skirt");
   const shoe = pieces.find((p) => p.category === "footwear");
 
   if (outer && outer.formality <= 2 && shoe && shoe.formality >= 4) {
@@ -386,6 +391,13 @@ export function isPiecesEligibleForStyleLane(
     (p) =>
       p.category === "blazer_suit" ||
       isEveningAnchorOuterwear(p) ||
+      (p.category === "dress_jumpsuit" &&
+        p.formality >= 3 &&
+        (EVENING_RICH_FAMILIES.has(p.colorFamily) || /silk|satin|velvet|crepe/i.test(p.fabric))) ||
+      (p.category === "skirt" &&
+        p.formality >= 3 &&
+        (/silk|satin|velvet|leather/i.test(p.fabric) ||
+          (EVENING_RICH_FAMILIES.has(p.colorFamily) && (p.oklch?.L ?? 1) <= 0.45))) ||
       ((p.category === "shirt" || p.category === "polo_tee" || p.category === "knitwear") &&
         EVENING_RICH_FAMILIES.has(p.colorFamily) &&
         (p.oklch?.L ?? 1) <= 0.5)

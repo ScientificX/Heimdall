@@ -494,9 +494,12 @@ export async function generateLiveLookbookIfEnabled(
     .filter(Boolean)
     .join("; ");
 
+  const profile = cfg.userProfile;
+  const stylePackPhrase =
+    profile.stylePack === "unisex" ? "tailored fashion" : profile.stylePack;
   const promptText =
-    `Generate a photorealistic ${aspectRatio} vertical full-body Dublin Georgian street-style menswear lookbook portrait ` +
-    `of the reference man (preserve exact facial likeness, curly afro hair, moustache, and ~170 cm build) wearing this exact outfit in soft natural daylight: ${desc}. ` +
+    `Generate a photorealistic ${aspectRatio} vertical full-body ${profile.backdropSetting} ${stylePackPhrase} lookbook portrait ` +
+    `of ${profile.subjectDescription} (${profile.appearanceNotes}) wearing this exact outfit in soft natural daylight: ${desc}. ` +
     `Sharp head-to-shoe framing with full footwear visible, zero text overlays, zero watermarks.`;
 
   let extracted: { data: string; mimeType: string } | null = null;

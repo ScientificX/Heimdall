@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getBakeQueue, removeBakeQueueItem } from "./bake-queue";
-import { getDataDir } from "./config";
+import { getDataDir, loadConfig } from "./config";
 import { appendLookbookToSeedCatalog, getAllLookbooks, saveLookbookEntry } from "./db";
 import { logDebug, logError, logEvent, logInfo, logWarn } from "./logger";
 import type {
@@ -760,6 +760,9 @@ export async function syncAntigravityJobs(traceId?: string): Promise<{
 function buildAntigravityWorkerPrompt(items: BakeQueueItem[]): string {
   const dataDir = getDataDir();
   const lookbooksDir = path.join(dataDir, "lookbooks");
+  const profile = loadConfig().userProfile;
+  const stylePackPhrase =
+    profile.stylePack === "unisex" ? "tailored fashion" : profile.stylePack;
 
   const itemBlocks = items
     .map((item, idx) => {
@@ -782,7 +785,7 @@ function buildAntigravityWorkerPrompt(items: BakeQueueItem[]): string {
     `You are a Heimdall full-body lookbook baker. Generate ${items.length} portrait(s) using the \`image-generator\` subagent (Nano Banana) and save each final image atomically to disk.`,
     "",
     "Rules:",
-    `1. For each item below, invoke \`image-generator\`${items.length > 1 ? " (up to 4 subagents in parallel)" : ""} with its exact reference image file paths (profile selfie + garment photos) and its portrait prompt (9:16 vertical full-body Dublin Georgian street-style menswear portrait, head-to-shoe with full footwear visible, zero text/watermarks).`,
+    `1. For each item below, invoke \`image-generator\`${items.length > 1 ? " (up to 4 subagents in parallel)" : ""} with its exact reference image file paths (profile selfie + garment photos) and its portrait prompt (9:16 vertical full-body ${profile.backdropSetting} ${stylePackPhrase} portrait, head-to-shoe with full footwear visible, zero text/watermarks).`,
     "2. After `image-generator` finishes, run the item's single atomic WebP save command to write `bake_<signatureHash>.webp` (temp file + `mv`) directly into `data/lookbooks/`.",
     "3. **CRITICAL**: Do NOT run `curl`, do NOT connect to `localhost:3000`, and do NOT manually edit `wardrobe.db` or any JSON files — Heimdall automatically detects and ingests the saved file from `data/lookbooks/` as soon as it lands on disk.",
     "",

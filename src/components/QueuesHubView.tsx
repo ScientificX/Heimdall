@@ -117,7 +117,7 @@ export function QueuesHubView({
   });
 
   async function handleCopyAgentPrompt() {
-    const promptText = `Read /Users/qdanov/development/heimdall/data/bake_queue.json and generate full-body 1:1 studio lookbooks for each queued outfit using image-generator, saving to /Users/qdanov/development/heimdall/data/lookbooks/ and registering them in wardrobe.db + lookbooks/manifest.json.`;
+    const promptText = `Read ./data/bake_queue.json and generate full-body 9:16 studio lookbooks for each queued outfit using image-generator, saving to ./data/lookbooks/ and registering them in wardrobe.db + seed_catalog.json.`;
     try {
       await navigator.clipboard.writeText(promptText);
       setCopiedPrompt(true);
@@ -330,7 +330,7 @@ export function QueuesHubView({
                   <p className="text-xs text-[var(--ink-secondary)]">
                     QUEUED SIGNATURES WRITE TO{" "}
                     <code className="text-[var(--ink-primary)] bg-[var(--bg-void)] px-1 border border-[var(--border-grid)]">
-                      /Users/qdanov/development/heimdall/data/bake_queue.json
+                      ./data/bake_queue.json
                     </code>{" "}
                     FOR BATCH OR DIRECT RENDER DISPATCH.
                   </p>

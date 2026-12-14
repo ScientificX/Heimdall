@@ -127,8 +127,27 @@ export function mergeTasteProfile(
   };
 }
 
+const UserProfileConfigSchema = z.object({
+  displayName: z.string().default("Magio"),
+  stylePack: z.enum(["menswear", "womenswear", "unisex"]).default("menswear"),
+  subjectDescription: z.string().default("the reference man"),
+  appearanceNotes: z
+    .string()
+    .default("preserve exact facial likeness, curly afro hair, moustache, and ~170 cm build"),
+  buildSummary: z.string().default("~170 cm build"),
+  backdropSetting: z.string().default("Dublin Georgian street-style"),
+});
+
 export const AppConfigSchema = z.object({
   version: z.number().default(1),
+  userProfile: UserProfileConfigSchema.default({
+    displayName: "Magio",
+    stylePack: "menswear",
+    subjectDescription: "the reference man",
+    appearanceNotes: "preserve exact facial likeness, curly afro hair, moustache, and ~170 cm build",
+    buildSummary: "~170 cm build",
+    backdropSetting: "Dublin Georgian street-style",
+  }),
   features: z.object({
     liveLookbookGeneration: z.boolean().default(false),
     nightlyPreRender: z.boolean().default(false),
@@ -206,6 +225,14 @@ export const AppConfigSchema = z.object({
 
 export const DEFAULT_CONFIG: AppConfig = {
   version: 1,
+  userProfile: {
+    displayName: "Magio",
+    stylePack: "menswear",
+    subjectDescription: "the reference man",
+    appearanceNotes: "preserve exact facial likeness, curly afro hair, moustache, and ~170 cm build",
+    buildSummary: "~170 cm build",
+    backdropSetting: "Dublin Georgian street-style",
+  },
   features: {
     liveLookbookGeneration: false,
     nightlyPreRender: false,
@@ -319,6 +346,7 @@ export function loadConfig(): AppConfig {
     const parsed = AppConfigSchema.parse({
       ...DEFAULT_CONFIG,
       ...raw,
+      userProfile: { ...DEFAULT_CONFIG.userProfile, ...(raw.userProfile || {}) },
       features: { ...DEFAULT_CONFIG.features, ...(raw.features || {}) },
       location: { ...DEFAULT_CONFIG.location, ...(raw.location || {}) },
       commuteWindows: { ...DEFAULT_CONFIG.commuteWindows, ...(raw.commuteWindows || {}) },
@@ -354,6 +382,7 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
   const merged = AppConfigSchema.parse({
     ...current,
     ...partial,
+    userProfile: { ...current.userProfile, ...(partial.userProfile || {}) },
     features: { ...current.features, ...(partial.features || {}) },
     location: { ...current.location, ...(partial.location || {}) },
     commuteWindows: { ...current.commuteWindows, ...(partial.commuteWindows || {}) },

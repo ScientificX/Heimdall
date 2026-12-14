@@ -110,6 +110,8 @@ export interface Garment {
   cutoutImage: string;
   segmented: boolean;
   notes: string;
+  twinGroup?: string | null;
+  suitGroup?: string | null;
 }
 
 export interface WeatherSlice {
@@ -399,8 +401,20 @@ export interface ArchivedFilter {
   twinKeys: Set<string>;
 }
 
+export type StylePackId = "menswear" | "womenswear" | "unisex";
+
+export interface UserProfileConfig {
+  displayName: string;
+  stylePack: StylePackId;
+  subjectDescription: string;
+  appearanceNotes: string;
+  buildSummary: string;
+  backdropSetting: string;
+}
+
 export interface AppConfig {
   version: number;
+  userProfile: UserProfileConfig;
   features: {
     liveLookbookGeneration: boolean;
     nightlyPreRender: boolean;

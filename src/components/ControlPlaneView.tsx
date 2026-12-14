@@ -77,67 +77,69 @@ interface ControlPlaneViewProps {
   onOpenQueuesHub?: (view: "all" | "archived" | "bake" | "calibration") => void;
 }
 
-const FLAG_DESCRIPTIONS: {
+function buildFlagDescriptions(cityShort: string): {
   key: keyof AppConfig["features"];
   title: string;
   desc: string;
-}[] = [
-  {
-    key: "deckCyclerDefault",
-    title: "Open Today in Spotlight Deck Cycler by Default",
-    desc: "Off by default (opens classic Top-5 List first, with 1-tap switch into the 75-look Spotlight Deck Cycler).",
-  },
-  {
-    key: "lookbookOnlyInDeck",
-    title: "Deck Cycler: 1:1 Full-Body Photos Only by Default",
-    desc: "Off by default (includes all 75 ranked looks with 1:1 full-body photos ranked first + extra studio-cutout permutations).",
-  },
-  {
-    key: "studioCutoutView",
-    title: "Apple Vision Transparent Studio Cutouts",
-    desc: "Render garments using segmented transparent studio cutouts instead of raw bedsheet photos.",
-  },
-  {
-    key: "includeIncomingOrders",
-    title: "Include Incoming Charles Tyrwhitt Order",
-    desc: "Include your €33 CT Non-Iron Twills, Royal Oxfords, and Smart Piqué Polos in daily picks.",
-  },
-  {
-    key: "wishlistPreview",
-    title: "Preview With Wishlist Straight-Leg Trousers",
-    desc: "Unlock Suitsupply/Natalino mid-grey flannels, cavalry twill, and stone chinos in recommendations.",
-  },
-  {
-    key: "commuteSliceWeather",
-    title: "3-Slice Dublin Commute + 21°C Office Peel Engine",
-    desc: "Score outfits across Morning Commute (08–10), 21°C Office Peelability, and Evening Return + Suede Rain Shield.",
-  },
-  {
-    key: "tasteLearning",
-    title: "Pairwise Taste Learning (Compatibility Graph)",
-    desc: "Adapt rankings automatically from Wear Today, Thumbs Up, and Skip feedback.",
-  },
-  {
-    key: "liveLookbookGeneration",
-    title: "Live On-Demand Full-Body Image Generation (Feature Flag)",
-    desc: "Disabled by default ($0 runtime cost). Enable to render uncached outfits live via Official Gemini API or CLIProxyAPI.",
-  },
-  {
-    key: "nightlyPreRender",
-    title: "06:00 AM Nightly Pre-Render on Always-On PC",
-    desc: "Pre-bake uncached top morning outfits automatically before your alarm (requires Live Generation ON).",
-  },
-  {
-    key: "calendarAutoOccasion",
-    title: "Calendar .ics Occasion Auto-Switch",
-    desc: "Auto-select Sharp Tailoring on client meeting days and Smart-Casual on standard office days.",
-  },
-  {
-    key: "morningPushBriefing",
-    title: "07:15 AM Lock-Screen Push Briefing (ntfy.sh)",
-    desc: "Send Dublin commute weather + #1 full-body lookbook card to your phone via ntfy topic.",
-  },
-];
+}[] {
+  return [
+    {
+      key: "deckCyclerDefault",
+      title: "Open Today in Spotlight Deck Cycler by Default",
+      desc: "Off by default (opens classic Top-5 List first, with 1-tap switch into the 75-look Spotlight Deck Cycler).",
+    },
+    {
+      key: "lookbookOnlyInDeck",
+      title: "Deck Cycler: 1:1 Full-Body Photos Only by Default",
+      desc: "Off by default (includes all 75 ranked looks with 1:1 full-body photos ranked first + extra studio-cutout permutations).",
+    },
+    {
+      key: "studioCutoutView",
+      title: "Transparent Studio Cutouts",
+      desc: "Render garments using segmented transparent studio cutouts instead of raw photos.",
+    },
+    {
+      key: "includeIncomingOrders",
+      title: "Include Incoming Wardrobe Orders",
+      desc: "Include incoming garments currently on order in daily outfit recommendations.",
+    },
+    {
+      key: "wishlistPreview",
+      title: "Preview With Wishlist Straight-Leg Trousers",
+      desc: "Unlock mid-grey flannels, cavalry twill, and stone chinos in recommendations.",
+    },
+    {
+      key: "commuteSliceWeather",
+      title: `3-Slice ${cityShort} Commute + 21°C Office Peel Engine`,
+      desc: "Score outfits across Morning Commute (08–10), 21°C Office Peelability, and Evening Return + Suede Rain Shield.",
+    },
+    {
+      key: "tasteLearning",
+      title: "Pairwise Taste Learning (Compatibility Graph)",
+      desc: "Adapt rankings automatically from Wear Today, Thumbs Up, and Skip feedback.",
+    },
+    {
+      key: "liveLookbookGeneration",
+      title: "Live On-Demand Full-Body Image Generation (Feature Flag)",
+      desc: "Disabled by default ($0 runtime cost). Enable to render uncached outfits live via Official Gemini API or CLIProxyAPI.",
+    },
+    {
+      key: "nightlyPreRender",
+      title: "06:00 AM Nightly Pre-Render on Always-On PC",
+      desc: "Pre-bake uncached top morning outfits automatically before your alarm (requires Live Generation ON).",
+    },
+    {
+      key: "calendarAutoOccasion",
+      title: "Calendar .ics Occasion Auto-Switch",
+      desc: "Auto-select Sharp Tailoring on client meeting days and Smart-Casual on standard office days.",
+    },
+    {
+      key: "morningPushBriefing",
+      title: "07:15 AM Lock-Screen Push Briefing (ntfy.sh)",
+      desc: `Send ${cityShort} commute weather + #1 full-body lookbook card to your phone via ntfy topic.`,
+    },
+  ];
+}
 
 const MODEL_PRESETS = [
   "gemini-3.1-flash-image",
@@ -180,6 +182,8 @@ export function ControlPlaneView({
   onOpenQueuesHub,
 }: ControlPlaneViewProps) {
   const imgCfg = config.integrations.imageGen;
+  const cityShort = (config.location.city || "Local").split(",")[0].trim() || "Local";
+  const flagDescriptions = buildFlagDescriptions(cityShort);
 
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
   const [proxyKeyInput, setProxyKeyInput] = useState("");
@@ -238,7 +242,7 @@ export function ControlPlaneView({
 
   async function handleCopyBakePrompt() {
     const text =
-      "Bake all queued lookbooks in /Users/qdanov/development/heimdall/data/bake_queue.json and sync them into seed_catalog.json and wardrobe.db.";
+      "Bake all queued lookbooks in ./data/bake_queue.json and sync them into seed_catalog.json and wardrobe.db.";
     try {
       await navigator.clipboard.writeText(text);
       setCopiedPrompt(true);
@@ -288,7 +292,7 @@ export function ControlPlaneView({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-[1px] bg-[var(--border-grid)]">
-            {FLAG_DESCRIPTIONS.map((f, idx) => {
+            {flagDescriptions.map((f, idx) => {
               const active = config.features[f.key];
               return (
                 <div

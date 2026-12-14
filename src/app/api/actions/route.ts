@@ -47,6 +47,7 @@ import {
   packTripCapsule,
   simulatePurchaseUnlock,
 } from "@/lib/engine";
+import { buildTwinCanonicalMap } from "@/lib/garment-rules";
 import {
   buildCalibrationDuels,
   buildCalibrationOverview,
@@ -182,7 +183,7 @@ export async function POST(req: NextRequest) {
       return jsonTraced({ ok: true, traceId }, traceId);
     }
 
-    if (action === "mark_ct_delivered") {
+    if (action === "mark_incoming_delivered" || action === "mark_ct_delivered") {
       const all = getAllGarments().filter((g) => g.status === "incoming");
       for (const g of all) {
         updateGarmentFields(g.id, { status: "owned" });
@@ -190,10 +191,10 @@ export async function POST(req: NextRequest) {
       logInfo({
         traceId,
         category: "wardrobe.mutations",
-        event: "garment.ct_delivered",
+        event: "garment.incoming_delivered",
         ok: true,
         durationMs: Date.now() - started,
-        meta: { count: all.length },
+        meta: { count: all.length, action },
       });
       return jsonTraced({ ok: true, count: all.length, traceId }, traceId);
     }
@@ -296,6 +297,7 @@ export async function POST(req: NextRequest) {
     if (action === "archive_combination") {
       const all = getAllGarments();
       const byId = new Map(all.map((g) => [g.id, g]));
+      const twinMap = buildTwinCanonicalMap(all);
       const ids = body.slotIds || {};
 
       let signatureHash = "";
@@ -329,7 +331,7 @@ export async function POST(req: NextRequest) {
         ]
           .filter(Boolean)
           .map((g) => g!.id);
-        twinSignature = computeTwinKeyFromIds(garmentIds);
+        twinSignature = computeTwinKeyFromIds(garmentIds, twinMap);
         title = [
           slots.outerwear?.name || slots.blazer?.name || slots.midLayer?.name,
           slots.baseTop.name,
@@ -349,7 +351,7 @@ export async function POST(req: NextRequest) {
           );
         }
         semanticKey = String(body.semanticKey || "");
-        twinSignature = computeTwinKeyFromIds(garmentIds);
+        twinSignature = computeTwinKeyFromIds(garmentIds, twinMap);
         title =
           String(body.title || "").trim() ||
           garmentIds
@@ -811,6 +813,7 @@ export async function POST(req: NextRequest) {
       >;
 
       const garments = getAllGarments();
+      const calTwinMap = buildTwinCanonicalMap(garments);
       const byId = new Map(garments.map((g) => [g.id, g]));
       const lookbooks = getAllLookbooks();
       const cfg = loadConfig();
@@ -852,7 +855,7 @@ export async function POST(req: NextRequest) {
             const meta = candidateMeta[rejectedHash];
             archiveCombination({
               signatureHash: rejectedHash,
-              twinSignature: computeTwinKeyFromIds(garmentIds),
+              twinSignature: computeTwinKeyFromIds(garmentIds, calTwinMap),
               semanticKey: meta?.semanticKey || "",
               title: meta?.title || `Calibrator Look #${rejectedHash}`,
               dayMode: "office_smart",

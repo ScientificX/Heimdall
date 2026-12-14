@@ -85,7 +85,9 @@ export function getDb(): DatabaseSync {
       card_image TEXT NOT NULL,
       cutout_image TEXT NOT NULL,
       segmented INTEGER NOT NULL DEFAULT 0,
-      notes TEXT NOT NULL DEFAULT ''
+      notes TEXT NOT NULL DEFAULT '',
+      twin_group TEXT,
+      suit_group TEXT
     );
 
     CREATE TABLE IF NOT EXISTS lookbooks (
@@ -153,6 +155,24 @@ export function getDb(): DatabaseSync {
   if (!calCols.some((c) => c.name === "lane")) {
     db.exec("ALTER TABLE taste_calibrations ADD COLUMN lane TEXT NOT NULL DEFAULT 'all'");
   }
+  const garmentCols = db.prepare("PRAGMA table_info(garments)").all() as { name: string }[];
+  if (!garmentCols.some((c) => c.name === "twin_group")) {
+    db.exec("ALTER TABLE garments ADD COLUMN twin_group TEXT");
+  }
+  if (!garmentCols.some((c) => c.name === "suit_group")) {
+    db.exec("ALTER TABLE garments ADD COLUMN suit_group TEXT");
+  }
+  // Idempotent baseline twin & suit group backfill for Magio's v1.5 catalog (no-op on new tenants)
+  db.exec(`
+    UPDATE garments SET twin_group = 'ct_white_twill_classic'
+      WHERE twin_group IS NULL AND id IN ('ct_white_twill_classic', 'ct_white_twill_point', 'ct_white_royal_oxford', 'chat_marco_capelli_white');
+    UPDATE garments SET twin_group = 'zip_094'
+      WHERE twin_group IS NULL AND id IN ('zip_094', 'zip_097', 'zip_098', 'zip_099');
+    UPDATE garments SET twin_group = 'ct_black_pique_polo'
+      WHERE twin_group IS NULL AND id IN ('ct_black_pique_polo', 'zip_109');
+    UPDATE garments SET suit_group = 'navy_tailored_suit'
+      WHERE suit_group IS NULL AND id IN ('zip_037', 'zip_023', 'zip_063');
+  `);
   dbInstance = db;
   syncCatalogFromSeedIfChanged(db);
   return db;
@@ -177,9 +197,10 @@ function syncCatalogFromSeedIfChanged(db: DatabaseSync): void {
         fit_silhouette, sleeve_type, collar_type, care_level, care_track,
         formality, warmth, rain_safe, suede, office_friendly, status,
         laundry_state, wears_since_wash, max_wears_override, total_wears, cost_eur,
-        last_worn_at, state_changed_at, ready_at, card_image, cutout_image, segmented, notes
+        last_worn_at, state_changed_at, ready_at, card_image, cutout_image, segmented, notes,
+        twin_group, suit_group
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `);
     const insLb = db.prepare(`
@@ -227,7 +248,9 @@ function syncCatalogFromSeedIfChanged(db: DatabaseSync): void {
         g.cardImage,
         g.cutoutImage,
         g.segmented ? 1 : 0,
-        g.notes || ""
+        g.notes || "",
+        g.twinGroup ?? null,
+        g.suitGroup ?? null
       );
     }
     for (const lb of lookbooks) {
@@ -306,6 +329,8 @@ function rowToGarment(r: Record<string, unknown>): Garment {
     cutoutImage: String(r.cutout_image),
     segmented: Boolean(r.segmented),
     notes: String(r.notes || ""),
+    twinGroup: r.twin_group ? String(r.twin_group) : null,
+    suitGroup: r.suit_group ? String(r.suit_group) : null,
   };
 }
 
@@ -597,7 +622,10 @@ export function transitionLaundryBatch(
 export function updateGarmentFields(
   id: string,
   patch: Partial<
-    Pick<Garment, "name" | "status" | "laundryState" | "officeFriendly" | "formality" | "careLevel" | "costEur">
+    Pick<
+      Garment,
+      "name" | "status" | "laundryState" | "officeFriendly" | "formality" | "careLevel" | "costEur" | "twinGroup" | "suitGroup"
+    >
   >
 ): void {
   const db = getDb();
@@ -633,6 +661,14 @@ export function updateGarmentFields(
   if (patch.costEur !== undefined) {
     sets.push("cost_eur = ?");
     vals.push(patch.costEur);
+  }
+  if (patch.twinGroup !== undefined) {
+    sets.push("twin_group = ?");
+    vals.push(patch.twinGroup);
+  }
+  if (patch.suitGroup !== undefined) {
+    sets.push("suit_group = ?");
+    vals.push(patch.suitGroup);
   }
   if (!sets.length) return;
   vals.push(id);

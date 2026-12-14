@@ -796,6 +796,7 @@ export default function HomePage() {
     });
   };
 
+  const cityShort = (config.location.city || "Local").split(",")[0].trim() || "Local";
   const navTabs: { id: ActiveTab; code: string; label: string; badge: number }[] = [
     { id: "today", code: "01", label: "TODAY", badge: 0 },
     { id: "week", code: "02", label: "5-DAY", badge: 0 },
@@ -913,7 +914,7 @@ export default function HomePage() {
                 type="button"
                 onClick={() => setWeatherOpen((v) => !v)}
                 aria-expanded={weatherOpen}
-                title="Toggle Dublin 3-slice commute weather & calibration"
+                title={`Toggle ${cityShort} 3-slice commute weather & calibration`}
                 className={`min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] flex items-center gap-0.5 sm:gap-1 whitespace-nowrap ${
                   weatherOpen
                     ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[#090A0D]"
@@ -936,7 +937,7 @@ export default function HomePage() {
                 type="button"
                 onClick={() => setFiltersOpen((v) => !v)}
                 aria-label="Wardrobe scope filters"
-                title="Charles Tyrwhitt Incoming Haul & Wishlist filters"
+                title="Incoming Orders & Wishlist filters"
                 className={`min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] flex items-center gap-1 ${
                   filtersOpen
                     ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[#090A0D]"
@@ -969,7 +970,7 @@ export default function HomePage() {
                               features: { ...config.features, includeIncomingOrders: nextVal },
                             },
                           },
-                          `CT Incoming Haul ${nextVal ? "enabled" : "hidden"}`,
+                          `Incoming Orders ${nextVal ? "enabled" : "hidden"}`,
                           (prev) => ({
                             ...prev,
                             config: {
@@ -983,10 +984,10 @@ export default function HomePage() {
                     >
                       <div className="min-w-0">
                         <div className="text-[11px] font-semibold uppercase text-[var(--ink-primary)]">
-                          [01] CT INCOMING ORDER
+                          [01] INCOMING ORDERS
                         </div>
                         <div className="text-[10px] text-[var(--ink-secondary)]">
-                          Include incoming Charles Tyrwhitt shirts &amp; polos
+                          Include incoming wardrobe orders in recommendations
                         </div>
                       </div>
                       <span
@@ -1236,7 +1237,7 @@ export default function HomePage() {
               </div>
             )}
 
-            {/* Collapsible 3-Slice Dublin Commute Weather & Thermal Telemetry Matrix */}
+            {/* Collapsible 3-Slice Commute Weather & Thermal Telemetry Matrix */}
             {weatherOpen && (
               <section className="border border-[var(--border-grid)] bg-[var(--bg-panel)] overflow-hidden">
                 <div className="cap-strip cap-strip--cyan">
@@ -1748,10 +1749,10 @@ export default function HomePage() {
                 })
               );
             }}
-            onMarkCtDelivered={async () => {
+            onMarkIncomingDelivered={async () => {
               await postAction(
-                { action: "mark_ct_delivered" },
-                "Charles Tyrwhitt haul moved to Owned Closet!",
+                { action: "mark_incoming_delivered" },
+                "Incoming orders moved to Owned Closet!",
                 (prev) => ({
                   ...prev,
                   garments: prev.garments.map((g) =>

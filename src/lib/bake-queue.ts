@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getDataDir } from "./config";
+import { getDataDir, loadConfig } from "./config";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import type { BakeQueueItem, DayMode, OutfitSlots } from "./types";
 
@@ -73,6 +73,7 @@ export function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): BakeQu
     .filter(Boolean)
     .join(" + ");
 
+  const profile = loadConfig().userProfile;
   return {
     signatureHash,
     semanticKey: buildSemanticKey(slots),
@@ -80,7 +81,7 @@ export function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): BakeQu
     dayMode,
     garmentIds,
     referencePaths,
-    prompt: `Photorealistic 9:16 vertical full-body Dublin Georgian street-style portrait of the reference man (~170 cm build) in soft daylight wearing: ${pieceSummary}. No text overlays or watermarks.`,
+    prompt: `Photorealistic 9:16 vertical full-body ${profile.backdropSetting} portrait of ${profile.subjectDescription} (${profile.buildSummary}) in soft daylight wearing: ${pieceSummary}. No text overlays or watermarks.`,
     queuedAt: new Date().toISOString(),
   };
 }

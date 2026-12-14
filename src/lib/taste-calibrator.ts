@@ -3,6 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config";
 import { getRawTasteCalibrationStats, type LookbookEntry } from "./db";
+import {
+  buildTwinCanonicalMap,
+  computeTwinKeyFromIds,
+  isEveningAnchorOuterwear,
+  isEveningBlockedOuterwear,
+} from "./garment-rules";
 import type {
   ArchivedCombination,
   CalibrationDecisionSummary,
@@ -89,27 +95,6 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
-}
-
-const VISUAL_TWIN_GROUPS: string[][] = [
-  ["ct_white_twill_classic", "ct_white_twill_point", "ct_white_royal_oxford", "chat_marco_capelli_white"],
-  ["zip_094", "zip_097", "zip_098", "zip_099"],
-  ["ct_black_pique_polo", "zip_109"],
-];
-
-const TWIN_CANONICAL_MAP = new Map<string, string>();
-for (const grp of VISUAL_TWIN_GROUPS) {
-  for (const id of grp) {
-    TWIN_CANONICAL_MAP.set(id, grp[0]);
-  }
-}
-
-function resolveTwinIdForFilter(id: string): string {
-  return TWIN_CANONICAL_MAP.get(id) || id;
-}
-
-function computeCanonicalTwinKey(garmentIds: string[]): string {
-  return garmentIds.map(resolveTwinIdForFilter).sort().join("+");
 }
 
 function computeCanonicalOutfitHash(pieces: Garment[]): string {
@@ -321,7 +306,6 @@ export interface ArchiveTasteSignals {
   bucketCounts: Map<FormalityBucketId, number>;
 }
 
-const EVENING_BLOCKED_OUTER_IDS = new Set(["zip_068", "zip_034", "zip_065", "zip_066"]);
 const EVENING_RICH_FAMILIES = new Set([
   "black",
   "charcoal",
@@ -345,7 +329,7 @@ function hasEveningCasualBlocker(pieces: Garment[]): boolean {
       p.subcategory === "graphic_tee" ||
       p.subcategory === "hoodie_sweatshirt" ||
       p.subcategory === "joggers_shorts" ||
-      EVENING_BLOCKED_OUTER_IDS.has(p.id)
+      isEveningBlockedOuterwear(p)
   );
 }
 
@@ -381,7 +365,7 @@ export function isPiecesEligibleForStyleLane(
   return pieces.some(
     (p) =>
       p.category === "blazer_suit" ||
-      (p.category === "outerwear" && (p.subcategory === "overcoat" || p.id === "zip_058")) ||
+      isEveningAnchorOuterwear(p) ||
       ((p.category === "shirt" || p.category === "polo_tee" || p.category === "knitwear") &&
         EVENING_RICH_FAMILIES.has(p.colorFamily) &&
         (p.oklch?.L ?? 1) <= 0.5)
@@ -560,6 +544,7 @@ export function buildLookbookStyleCandidates(
   lookbooks: LookbookEntry[],
   archivedCombinations: ArchivedCombination[]
 ): TasteCalibrationCandidate[] {
+  const twinMap = buildTwinCanonicalMap(garments);
   const byId = new Map(garments.map((g) => [g.id, g]));
   const archivedHashes = new Set(archivedCombinations.map((a) => a.signatureHash));
   const archivedTwinKeys = new Set(
@@ -580,7 +565,7 @@ export function buildLookbookStyleCandidates(
     if (!hash || seenHashes.has(hash)) continue;
     if (archivedHashes.has(hash)) continue;
 
-    const twinKey = computeCanonicalTwinKey(lb.garmentIds);
+    const twinKey = computeTwinKeyFromIds(lb.garmentIds, twinMap);
     if (archivedTwinKeys.has(twinKey)) continue;
 
     seenHashes.add(hash);

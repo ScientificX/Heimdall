@@ -2,6 +2,22 @@ import crypto from "node:crypto";
 import { loadConfig } from "./config";
 import { getAllArchivedCombinations, getBudgetForGarment, LookbookEntry } from "./db";
 import {
+  areVisualTwins,
+  buildTwinCanonicalMap,
+  canonicalTwinId,
+  computeTwinKeyFromIds,
+  getShortCityName,
+  isColdLayeringOuterwear,
+  isCuffedCargoVsBootsVeto,
+  isEveningAnchorOuterwear,
+  isEveningBlockedOuterwear,
+  isGreenBlazerVividPinkVeto,
+  isMismatchedSuitTrousersVeto,
+  oklchDeltaE,
+  pickTripAnchorFootwear,
+  pickTripAnchorOvercoat,
+} from "./garment-rules";
+import {
   type ArchiveTasteSignals,
   computeArchiveTasteSignals,
   extractOutfitStyleFeatures,
@@ -22,16 +38,7 @@ import type {
   TripDayRequest,
 } from "./types";
 
-function oklabFromOklch(L: number, C: number, Hdeg: number) {
-  const rad = (Hdeg * Math.PI) / 180;
-  return { L, a: C * Math.cos(rad), b: C * Math.sin(rad) };
-}
-
-export function oklchDeltaE(g1: Garment, g2: Garment): number {
-  const c1 = oklabFromOklch(g1.oklch.L, g1.oklch.C, g1.oklch.H);
-  const c2 = oklabFromOklch(g2.oklch.L, g2.oklch.C, g2.oklch.H);
-  return Math.sqrt((c1.L - c2.L) ** 2 + (c1.a - c2.a) ** 2 + (c1.b - c2.b) ** 2);
-}
+export { computeTwinKeyFromIds, oklchDeltaE };
 
 export function computeOutfitHash(slots: OutfitSlots): string {
   const key = [
@@ -71,43 +78,17 @@ export function buildSemanticKey(slots: OutfitSlots): string {
   return parts.join("|");
 }
 
-/** Visually indistinguishable white base-layer twin groups (e.g. when one white shirt/tee is in laundry) */
-const VISUAL_TWIN_GROUPS: string[][] = [
-  ["ct_white_twill_classic", "ct_white_twill_point", "ct_white_royal_oxford", "chat_marco_capelli_white"],
-  ["zip_094", "zip_097", "zip_098", "zip_099"],
-  ["ct_black_pique_polo", "zip_109"],
-];
-
-const TWIN_CANONICAL_MAP = new Map<string, string>();
-for (const grp of VISUAL_TWIN_GROUPS) {
-  for (const id of grp) {
-    TWIN_CANONICAL_MAP.set(id, grp[0]);
-  }
-}
-
-function canonicalTwinId(id: string): string {
-  return TWIN_CANONICAL_MAP.get(id) || id;
-}
-
-function areVisualTwins(idA: string, idB: string): boolean {
-  if (idA === idB) return true;
-  return canonicalTwinId(idA) === canonicalTwinId(idB);
-}
-
-export function computeTwinKeyFromIds(garmentIds: string[]): string {
-  return garmentIds.map(canonicalTwinId).sort().join("+");
-}
-
 export function isOutfitArchived(
   signatureHash: string,
   garmentIds: string[],
-  archived?: ArchivedFilter
+  archived?: ArchivedFilter,
+  twinMap?: Map<string, string>
 ): boolean {
   if (!archived || (archived.hashes.size === 0 && archived.twinKeys.size === 0)) {
     return false;
   }
   if (archived.hashes.has(signatureHash)) return true;
-  return archived.twinKeys.has(computeTwinKeyFromIds(garmentIds));
+  return archived.twinKeys.has(computeTwinKeyFromIds(garmentIds, twinMap));
 }
 
 interface LookbookIndex {
@@ -116,12 +97,18 @@ interface LookbookIndex {
   byTwinSetKey: Map<string, string>;
 }
 
-let cachedLbRef: LookbookEntry[] | null = null;
-let cachedLbIndex: LookbookIndex | null = null;
+const lookbookIndexCache = new WeakMap<
+  LookbookEntry[],
+  { twinMap?: Map<string, string>; index: LookbookIndex }
+>();
 
-function getLookbookIndex(lookbooks: LookbookEntry[]): LookbookIndex {
-  if (cachedLbRef === lookbooks && cachedLbIndex) {
-    return cachedLbIndex;
+function getLookbookIndex(
+  lookbooks: LookbookEntry[],
+  twinMap?: Map<string, string>
+): LookbookIndex {
+  const cached = lookbookIndexCache.get(lookbooks);
+  if (cached && cached.twinMap === twinMap) {
+    return cached.index;
   }
   const byHash = new Map<string, string>();
   const byExactSetKey = new Map<string, string>();
@@ -135,15 +122,15 @@ function getLookbookIndex(lookbooks: LookbookEntry[]): LookbookIndex {
     if (!byExactSetKey.has(exactKey)) {
       byExactSetKey.set(exactKey, lb.filePath);
     }
-    const twinKey = lb.garmentIds.map(canonicalTwinId).sort().join("+");
+    const twinKey = lb.garmentIds.map((id) => canonicalTwinId(id, twinMap)).sort().join("+");
     if (!byTwinSetKey.has(twinKey)) {
       byTwinSetKey.set(twinKey, lb.filePath);
     }
   }
 
-  cachedLbRef = lookbooks;
-  cachedLbIndex = { byHash, byExactSetKey, byTwinSetKey };
-  return cachedLbIndex;
+  const index = { byHash, byExactSetKey, byTwinSetKey };
+  lookbookIndexCache.set(lookbooks, { twinMap, index });
+  return index;
 }
 
 /**
@@ -155,9 +142,10 @@ function getLookbookIndex(lookbooks: LookbookEntry[]): LookbookIndex {
 function findVerifiedLookbook(
   garmentIds: string[],
   signatureHash: string,
-  lookbooks: LookbookEntry[]
+  lookbooks: LookbookEntry[],
+  twinMap?: Map<string, string>
 ): { filePath: string; matchType: "exact" | "semantic_twin" } | null {
-  const idx = getLookbookIndex(lookbooks);
+  const idx = getLookbookIndex(lookbooks, twinMap);
   const byHashMatch = idx.byHash.get(signatureHash);
   if (byHashMatch) {
     return { filePath: byHashMatch, matchType: "exact" };
@@ -167,7 +155,7 @@ function findVerifiedLookbook(
   if (exactMatch) {
     return { filePath: exactMatch, matchType: "exact" };
   }
-  const twinKey = garmentIds.map(canonicalTwinId).sort().join("+");
+  const twinKey = garmentIds.map((id) => canonicalTwinId(id, twinMap)).sort().join("+");
   const twinMatch = idx.byTwinSetKey.get(twinKey);
   if (twinMatch) {
     return { filePath: twinMatch, matchType: "semantic_twin" };
@@ -219,7 +207,8 @@ export function scoreOutfitCandidate(
   affinityMap: Map<string, number>,
   lookbooks: LookbookEntry[],
   lockedIds: Set<string> = new Set(),
-  archiveSignals?: ArchiveTasteSignals
+  archiveSignals?: ArchiveTasteSignals,
+  twinMap?: Map<string, string>
 ): ScoredOutfit | null {
   const cfg = loadConfig();
   const { baseTop, midLayer, blazer, outerwear, trousers, footwear } = slots;
@@ -287,10 +276,7 @@ export function scoreOutfitCandidate(
     if (
       baseTop.subcategory === "graphic_tee" ||
       midLayer?.subcategory === "hoodie_sweatshirt" ||
-      outerwear?.id === "zip_068" ||
-      outerwear?.id === "zip_034" ||
-      outerwear?.id === "zip_065" ||
-      outerwear?.id === "zip_066"
+      isEveningBlockedOuterwear(outerwear)
     ) {
       return null;
     }
@@ -329,7 +315,7 @@ export function scoreOutfitCandidate(
   }
   if (midLayer && blazer && midLayer.warmth >= 4) return null;
 
-  // Don't pair sporty nylon bombers/windbreakers directly over formal dress shirts in office modes (gilets like zip_062 ARE allowed!)
+  // Don't pair sporty nylon bombers/windbreakers directly over formal dress shirts in office modes (tailored gilets ARE allowed!)
   if (
     outerwear &&
     !midLayer &&
@@ -341,7 +327,7 @@ export function scoreOutfitCandidate(
   ) {
     return null;
   }
-  if (trousers.id === "zip_012" && footwear.subcategory === "chelsea_boots") return null;
+  if (isCuffedCargoVsBootsVeto(trousers, footwear)) return null;
 
   // Hard Colour Clash Blocks
   const hasPlum = allPieces.some((p) => p.colorFamily === "burgundy_plum");
@@ -353,7 +339,7 @@ export function scoreOutfitCandidate(
     if (visibleInner.colorFamily === "navy") return null;
     if (visibleInner.colorFamily === "pink" && visibleInner.oklch.C > 0.085) return null;
   }
-  if (blazer?.id === "zip_070" && baseTop.colorFamily === "pink" && baseTop.oklch.C > 0.08) {
+  if (isGreenBlazerVividPinkVeto(blazer, baseTop)) {
     return null;
   }
 
@@ -366,7 +352,7 @@ export function scoreOutfitCandidate(
     const dE = oklchDeltaE(visibleTop, trousers);
     if (dE < 0.12 && !blazer && !outerwear) return null;
   }
-  if (blazer?.id === "zip_037" && trousers.colorFamily === "navy" && trousers.id !== "zip_023") {
+  if (isMismatchedSuitTrousersVeto(blazer, trousers)) {
     return null;
   }
 
@@ -412,16 +398,26 @@ export function scoreOutfitCandidate(
     colorScore += 3;
   }
 
-  if (blazer?.id === "zip_039" && baseTop.colorFamily === "white" && trousers.colorFamily === "navy") {
+  if (
+    blazer?.colorFamily === "burgundy_plum" &&
+    blazer.pattern === "micro_houndstooth" &&
+    baseTop.colorFamily === "white" &&
+    trousers.colorFamily === "navy"
+  ) {
     colorScore += 4;
     whyItWorks.push("Crisp white creates clean separation between your muted plum micro-houndstooth and deep navy trousers.");
   } else if (
-    (outerwear?.id === "chat_camel_houndstooth_coat" || blazer?.id === "zip_064") &&
+    (outerwear?.pattern === "medium_houndstooth" ||
+      (blazer?.pattern === "medium_houndstooth" && blazer.colorFamily === "multi")) &&
     baseTop.colorFamily === "green"
   ) {
     colorScore += 4;
     whyItWorks.push("Deep forest green acts as a rich British tailoring neutral against houndstooth.");
-  } else if (blazer?.id === "zip_064" && ["black", "white", "pink", "mid_blue", "light_blue", "charcoal"].includes(shownTop.colorFamily)) {
+  } else if (
+    blazer?.pattern === "medium_houndstooth" &&
+    blazer.colorFamily === "multi" &&
+    ["black", "white", "pink", "mid_blue", "light_blue", "charcoal"].includes(shownTop.colorFamily)
+  ) {
     colorScore += 4;
     whyItWorks.push(`${shownTop.primaryColor[0].toUpperCase() + shownTop.primaryColor.slice(1)} balances the crisp black-and-white houndstooth cleanly.`);
   } else if (
@@ -443,8 +439,7 @@ export function scoreOutfitCandidate(
     const hasDarkAnchor =
       richEveningFamilies.includes(shownTop.colorFamily) ||
       Boolean(blazer) ||
-      outerwear?.subcategory === "overcoat" ||
-      outerwear?.id === "zip_058";
+      isEveningAnchorOuterwear(outerwear);
     if (hasDarkAnchor && (shownTop.oklch.L <= 0.5 || Boolean(blazer) || Boolean(outerwear))) {
       colorScore += 3.5;
       whyItWorks.push(
@@ -489,7 +484,8 @@ export function scoreOutfitCandidate(
   }
   patternScore = Math.max(4, Math.min(15, patternScore));
 
-  // C. 3-Slice Dublin Commute Thermal & Rain Fit (0..20)
+  // C. 3-Slice Commute Thermal & Rain Fit (0..20)
+  const shortCity = getShortCityName(cfg.location.city);
   const sliceTemp =
     mode === "evening_drinks"
       ? (weather.eveningReturn?.feelsLikeC ?? weather.effectiveTempC)
@@ -509,7 +505,7 @@ export function scoreOutfitCandidate(
     const outerShell = outerwear || blazer;
     if (outerShell?.rainSafe) {
       weatherScore = Math.min(20, weatherScore + 2);
-      whyItWorks.push("Rain-ready outer layer and leather boots handle Dublin shower risk.");
+      whyItWorks.push(`Rain-ready outer layer and leather boots handle ${shortCity} shower risk.`);
     } else if (!outerShell || !outerShell.rainSafe) {
       weatherScore = Math.max(5, weatherScore - 3);
       cautions.push("Shower risk — carry an umbrella when wearing tailored wool/linen blazers without an overcoat.");
@@ -629,7 +625,7 @@ export function scoreOutfitCandidate(
   const semanticKey = buildSemanticKey(slots);
   const garmentIds = allPieces.map((p) => p.id);
 
-  const verifiedLb = findVerifiedLookbook(garmentIds, signatureHash, lookbooks);
+  const verifiedLb = findVerifiedLookbook(garmentIds, signatureHash, lookbooks, twinMap);
   const lookbookImage = verifiedLb?.filePath || null;
   const lookbookMatchType = verifiedLb?.matchType || null;
 
@@ -675,14 +671,15 @@ export function scoreOutfitCandidate(
 function reconstructSlotsFromLookbook(
   lb: LookbookEntry,
   eligibleById: Map<string, Garment>,
-  eligiblePool: Garment[]
+  eligiblePool: Garment[],
+  twinMap?: Map<string, string>
 ): OutfitSlots | null {
   const resolved: Garment[] = [];
   for (const rawId of lb.garmentIds) {
     let g = eligibleById.get(rawId);
     if (!g) {
       // Check if an identical clean visual twin is available in the pool
-      g = eligiblePool.find((cand) => areVisualTwins(rawId, cand.id));
+      g = eligiblePool.find((cand) => areVisualTwins(rawId, cand.id, twinMap));
     }
     if (!g) return null;
     resolved.push(g);
@@ -698,7 +695,7 @@ function reconstructSlotsFromLookbook(
       (g) => g.category === "outerwear" || g.subcategory === "overshirt"
     ) || null;
 
-  // Determine baseTop and optional midLayer (including waistcoat zip_063!) among remaining upper-body garments
+  // Determine baseTop and optional midLayer (including waistcoat layers) among remaining upper-body garments
   const uppers = resolved.filter(
     (g) =>
       g.id !== trousers.id &&
@@ -748,6 +745,7 @@ export function generateRankedOutfits(
       ? computeArchiveTasteSignals(allGarments, getAllArchivedCombinations())
       : undefined;
 
+  const twinMap = buildTwinCanonicalMap(allGarments);
   const pool = filterEligibleGarments(allGarments, mode, options.overrideWishlist);
   for (const lid of lockedSet) {
     if (!pool.some((p) => p.id === lid)) {
@@ -761,7 +759,7 @@ export function generateRankedOutfits(
 
   // 1. Always evaluate EVERY eligible pre-baked lookbook directly first so zero pre-baked outfits get pruned!
   for (const lb of lookbooks) {
-    const slots = reconstructSlotsFromLookbook(lb, poolById, pool);
+    const slots = reconstructSlotsFromLookbook(lb, poolById, pool, twinMap);
     if (!slots) continue;
     const candidate = scoreOutfitCandidate(
       slots,
@@ -770,12 +768,13 @@ export function generateRankedOutfits(
       affinityMap,
       lookbooks,
       lockedSet,
-      archiveSignals
+      archiveSignals,
+      twinMap
     );
     if (
       candidate &&
       !excludeHashes.has(candidate.signatureHash) &&
-      !isOutfitArchived(candidate.signatureHash, candidate.garmentIds, archivedFilter)
+      !isOutfitArchived(candidate.signatureHash, candidate.garmentIds, archivedFilter, twinMap)
     ) {
       scoredByHash.set(candidate.signatureHash, candidate);
     }
@@ -824,7 +823,7 @@ export function generateRankedOutfits(
         }
       }
       if (weather.effectiveTempC <= 11) {
-        for (const o of outerwears.filter((x) => x.subcategory === "overcoat" || x.id === "zip_075" || x.id === "zip_069")) {
+        for (const o of outerwears.filter(isColdLayeringOuterwear)) {
           layerCombos.push({ mid: m, blz: null, out: o });
         }
       }
@@ -855,13 +854,14 @@ export function generateRankedOutfits(
               affinityMap,
               lookbooks,
               lockedSet,
-              archiveSignals
+              archiveSignals,
+              twinMap
             );
             if (
               candidate &&
               !excludeHashes.has(candidate.signatureHash) &&
               !scoredByHash.has(candidate.signatureHash) &&
-              !isOutfitArchived(candidate.signatureHash, candidate.garmentIds, archivedFilter)
+              !isOutfitArchived(candidate.signatureHash, candidate.garmentIds, archivedFilter, twinMap)
             ) {
               scoredByHash.set(candidate.signatureHash, candidate);
             }
@@ -999,17 +999,11 @@ export function packTripCapsule(
   const anyRain = days.some((d) => d.rainRisk);
   const avgTemp = days.reduce((a, d) => a + d.tempC, 0) / Math.max(1, days.length);
 
-  const anchorShoe =
-    cleanCopy.find((g) => g.id === "shoe_black_chelsea") ||
-    cleanCopy.find((g) => g.category === "footwear" && (!anyRain || g.rainSafe))!;
+  const anchorShoe = pickTripAnchorFootwear(cleanCopy, anyRain)!;
   const secondShoe = cleanCopy.find(
     (g) => g.category === "footwear" && g.id !== anchorShoe?.id && (!anyRain || g.rainSafe)
   );
-  const anchorCoat =
-    avgTemp <= 12
-      ? cleanCopy.find((g) => g.id === "chat_charcoal_coat") ||
-        cleanCopy.find((g) => g.category === "outerwear" && g.rainSafe)
-      : null;
+  const anchorCoat = avgTemp <= 12 ? pickTripAnchorOvercoat(cleanCopy) || null : null;
 
   const usedIds = new Set<string>();
   const dailyOutfits: { day: TripDayRequest; outfit: ScoredOutfit }[] = [];
@@ -1108,8 +1102,8 @@ export function simulatePurchaseUnlock(
 
   const fallbackImg =
     hypothetical.category === "trousers"
-      ? "/api/media/garments/cutouts/wish_mid_grey_flannel.webp"
-      : "/api/media/garments/cutouts/ct_white_twill_classic.webp";
+      ? "/placeholders/mid_grey_flannel.webp"
+      : "/placeholders/white_dress_shirt.webp";
 
   const simItem: Garment = {
     ...hypothetical,
@@ -1331,7 +1325,6 @@ export function analyzeClosetUtilizationAndOrphans(
   // 2. Evaluate the 3 gap-filling bridge trousers (Mid-Grey Flannel, Stone Chino, Dark Brown Cavalry Twill)
   const bridgeSpecs: {
     presetKey: "mid_grey_flannel" | "stone_chino" | "brown_cavalry_twill";
-    wishId: string;
     fallbackName: string;
     costEur: number;
     colorFamily: Garment["colorFamily"];
@@ -1343,7 +1336,6 @@ export function analyzeClosetUtilizationAndOrphans(
   }[] = [
     {
       presetKey: "mid_grey_flannel",
-      wishId: "wish_mid_grey_flannel",
       fallbackName: "Mid-Grey S120s Straight Wool Flannels (€169)",
       costEur: 169,
       colorFamily: "grey",
@@ -1355,7 +1347,6 @@ export function analyzeClosetUtilizationAndOrphans(
     },
     {
       presetKey: "stone_chino",
-      wishId: "wish_stone_chino",
       fallbackName: "Light Stone Straight Tailored Chinos (€120)",
       costEur: 120,
       colorFamily: "cream_stone",
@@ -1367,7 +1358,6 @@ export function analyzeClosetUtilizationAndOrphans(
     },
     {
       presetKey: "brown_cavalry_twill",
-      wishId: "wish_brown_cavalry_twill",
       fallbackName: "Dark Brown Wool Cavalry Twill Trousers (€225)",
       costEur: 225,
       colorFamily: "brown",
@@ -1383,7 +1373,14 @@ export function analyzeClosetUtilizationAndOrphans(
   const gapOpportunities: ClosetAnalyticsReport["gapOpportunities"] = [];
 
   for (const br of bridgeSpecs) {
-    const existingWish = allGarments.find((x) => x.id === br.wishId);
+    const existingWish = allGarments.find(
+      (x) =>
+        x.status === "wishlist" &&
+        x.category === "trousers" &&
+        x.colorFamily === br.colorFamily &&
+        x.subcategory === br.subcategory
+    );
+    const placeholderImg = `/placeholders/${br.presetKey}.webp`;
     const cand: Garment = existingWish
       ? { ...existingWish, id: "sim_bridge", status: "owned", laundryState: "clean_ready" }
       : {
@@ -1420,8 +1417,8 @@ export function analyzeClosetUtilizationAndOrphans(
           lastWornAt: null,
           stateChangedAt: null,
           readyAt: null,
-          cardImage: "/api/media/garments/cards/wish_mid_grey_flannel.webp",
-          cutoutImage: "/api/media/garments/cutouts/wish_mid_grey_flannel.webp",
+          cardImage: placeholderImg,
+          cutoutImage: placeholderImg,
           segmented: true,
           notes: "",
         };
@@ -1566,7 +1563,7 @@ export function analyzeClosetUtilizationAndOrphans(
     ) {
       reasonBadge = "Warm-Weather >=17°C Gate";
       severity = "seasonal_casual";
-      explanation = `Gated out of cool Dublin commute days (<17°C) unless explicitly pinned via Style Today for summer or travel.`;
+      explanation = `Gated out of cool ${getShortCityName(cfg.location.city)} commute days (<17°C) unless explicitly pinned via Style Today for summer or travel.`;
     } else if (
       !g.officeFriendly &&
       smart85 === 0 &&

@@ -29,7 +29,7 @@ interface ClosetAndSimulatorProps {
   onPinToToday: (id: string) => void;
   onQuickLaundry: (id: string, nextState: "clean_ready" | "in_hamper") => Promise<void>;
   onUpdateGarmentPrice: (id: string, costEur: number) => Promise<void>;
-  onMarkCtDelivered: () => Promise<void>;
+  onMarkIncomingDelivered: () => Promise<void>;
   onUploaded: () => Promise<void>;
 }
 
@@ -73,7 +73,7 @@ const COLOR_HEX_DEFAULTS: Record<ColorFamily, { hex: string; L: number; C: numbe
 const SIM_PRESETS: SimFormState[] = [
   {
     presetKey: "mid_grey_flannel",
-    label: "Suitsupply Straight Mid-Grey S120s Flannels (€169)",
+    label: "Mid-Grey Straight S120s Flannels (€169)",
     name: "Straight-Leg Mid-Grey S120s Wool Flannel Trousers",
     category: "trousers",
     subcategory: "wool_flannel",
@@ -86,11 +86,11 @@ const SIM_PRESETS: SimFormState[] = [
     formality: 4,
     warmth: 4,
     costEur: 169,
-    previewImage: "/api/media/garments/cutouts/wish_mid_grey_flannel.webp",
+    previewImage: "/placeholders/mid_grey_flannel.webp",
   },
   {
     presetKey: "brown_cavalry_twill",
-    label: "Natalino Dark Brown VBC Cavalry Twill (€225)",
+    label: "Dark Brown Wool Cavalry Twill Trousers (€225)",
     name: "Dark Brown Wool Cavalry Twill Straight Trousers",
     category: "trousers",
     subcategory: "wool_flannel",
@@ -103,11 +103,11 @@ const SIM_PRESETS: SimFormState[] = [
     formality: 4,
     warmth: 4,
     costEur: 225,
-    previewImage: "/api/media/garments/cutouts/wish_brown_cavalry_twill.webp",
+    previewImage: "/placeholders/brown_cavalry_twill.webp",
   },
   {
     presetKey: "stone_chino",
-    label: "Casatlantic / CT Classic Stone Straight Chinos (€120)",
+    label: "Classic Stone Straight Tailored Chinos (€120)",
     name: "Stone Straight-Leg Tailored Chinos",
     category: "trousers",
     subcategory: "chinos",
@@ -120,7 +120,7 @@ const SIM_PRESETS: SimFormState[] = [
     formality: 3,
     warmth: 2,
     costEur: 120,
-    previewImage: "/api/media/garments/cutouts/wish_stone_chino.webp",
+    previewImage: "/placeholders/stone_chino.webp",
   },
   {
     presetKey: "teal_slim_test",
@@ -137,7 +137,7 @@ const SIM_PRESETS: SimFormState[] = [
     formality: 3,
     warmth: 3,
     costEur: 120,
-    previewImage: "/api/media/garments/cutouts/wish_mid_grey_flannel.webp",
+    previewImage: "/placeholders/mid_grey_flannel.webp",
   },
 ];
 
@@ -186,7 +186,7 @@ export function ClosetAndSimulator({
   onPinToToday,
   onQuickLaundry,
   onUpdateGarmentPrice,
-  onMarkCtDelivered,
+  onMarkIncomingDelivered,
   onUploaded,
 }: ClosetAndSimulatorProps) {
   const { openLightbox } = useImageLightbox();
@@ -1439,10 +1439,10 @@ export function ClosetAndSimulator({
               {incomingCount > 0 && (
                 <button
                   type="button"
-                  onClick={onMarkCtDelivered}
+                  onClick={onMarkIncomingDelivered}
                   className="action-cell action-cell--cyan py-2 px-3 text-xs"
                 >
-                  CT DELIVERED ({incomingCount}) -&gt; OWNED
+                  INCOMING DELIVERED ({incomingCount}) -&gt; OWNED
                 </button>
               )}
               <button
@@ -1598,7 +1598,7 @@ export function ClosetAndSimulator({
             >
               <option value="all">ALL STATUSES</option>
               <option value="owned">OWNED</option>
-              <option value="incoming">CT INCOMING</option>
+              <option value="incoming">INCOMING</option>
               <option value="wishlist">WISHLIST</option>
             </select>
           </div>

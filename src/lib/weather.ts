@@ -2,7 +2,28 @@ import { loadConfig } from "./config";
 import { logInfo, logWarn } from "./logger";
 import type { DailyForecastSummary, WeatherSlice } from "./types";
 
-let weatherCache: { key: string; ts: number; days: DailyForecastSummary[] } | null = null;
+const WEATHER_CACHE_GLOBAL = "__heimdallWeatherCacheMap";
+const MAX_WEATHER_CACHE_ENTRIES = 64;
+
+function getWeatherCache(): Map<string, { ts: number; days: DailyForecastSummary[] }> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, { ts: number; days: DailyForecastSummary[] }> | undefined
+  >;
+  if (!g[WEATHER_CACHE_GLOBAL]) {
+    g[WEATHER_CACHE_GLOBAL] = new Map();
+  }
+  return g[WEATHER_CACHE_GLOBAL]!;
+}
+
+function setWeatherCache(key: string, days: DailyForecastSummary[]): void {
+  const cache = getWeatherCache();
+  if (cache.size >= MAX_WEATHER_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest) cache.delete(oldest);
+  }
+  cache.set(key, { ts: Date.now(), days });
+}
 
 function summarizeSlice(
   label: string,
@@ -66,9 +87,11 @@ function buildFallbackForecast(officeTempC: number): DailyForecastSummary[] {
 
 export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[]> {
   const cfg = loadConfig();
-  const cacheKey = `${cfg.location.lat.toFixed(2)},${cfg.location.lon.toFixed(2)},${cfg.location.officeTempC}`;
-  if (weatherCache && weatherCache.key === cacheKey && Date.now() - weatherCache.ts < 15 * 60 * 1000) {
-    return weatherCache.days;
+  const cacheKey = `${cfg.location.lat.toFixed(2)},${cfg.location.lon.toFixed(2)},${cfg.location.officeTempC},${cfg.commuteWindows.morningStartHour}-${cfg.commuteWindows.morningEndHour},${cfg.commuteWindows.eveningStartHour}-${cfg.commuteWindows.eveningEndHour}`;
+  const cache = getWeatherCache();
+  const hit = cache.get(cacheKey);
+  if (hit && Date.now() - hit.ts < 15 * 60 * 1000) {
+    return hit.days;
   }
 
   const started = Date.now();
@@ -158,7 +181,7 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
       dayIdx++;
     }
 
-    weatherCache = { key: cacheKey, ts: Date.now(), days };
+    setWeatherCache(cacheKey, days);
     logInfo({
       category: "weather.sync",
       event: "forecast.live_fetched",
@@ -173,7 +196,7 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
     return days;
   } catch (err) {
     const fb = buildFallbackForecast(cfg.location.officeTempC);
-    weatherCache = { key: cacheKey, ts: Date.now(), days: fb };
+    setWeatherCache(cacheKey, fb);
     logWarn({
       category: "weather.sync",
       event: "forecast.fallback_used",

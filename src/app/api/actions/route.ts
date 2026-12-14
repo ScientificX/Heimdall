@@ -7,6 +7,7 @@ import {
   markHashCompletedInJobs,
   syncAntigravityJobs,
 } from "@/lib/antigravity-bridge";
+import { getClientIp, requireAuthUser } from "@/lib/auth";
 import {
   buildBakeQueueItem,
   clearBakeQueue,
@@ -75,10 +76,11 @@ import type {
 } from "@/lib/types";
 import { canUseLiveGateway, generateLiveLookbookIfEnabled, probeImageGateway } from "@/lib/lookbook-gen";
 import { createTraceId, logDebug, logError, logInfo, logWarn } from "@/lib/logger";
+import { getMediaStore, inferContentType } from "@/lib/media-store";
+import { runWithTenant } from "@/lib/tenant-context";
 import { getFiveDayCommuteForecast } from "@/lib/weather";
 
-let cachedAnalyticsKey = "";
-let cachedAnalyticsReport: ClosetAnalyticsReport | null = null;
+const analyticsCache = new Map<string, ClosetAnalyticsReport>();
 
 function jsonTraced(data: unknown, traceId: string, status = 200) {
   return NextResponse.json(data, {
@@ -88,14 +90,18 @@ function jsonTraced(data: unknown, traceId: string, status = 200) {
 }
 
 export async function POST(req: NextRequest) {
-  const started = Date.now();
-  const traceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
-  const clientSource = req.headers.get("x-forwarded-for") || req.headers.get("host") || "local";
-  let action = "unknown";
+  const auth = requireAuthUser(req);
+  if (auth.response) return auth.response;
 
-  try {
-    const body = await req.json();
-    action = String(body?.action || "");
+  return runWithTenant(auth.user, async () => {
+    const started = Date.now();
+    const traceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
+    const clientSource = getClientIp(req);
+    let action = "unknown";
+
+    try {
+      const body = await req.json();
+      action = String(body?.action || "");
 
     if (action === "wear_outfit") {
       const garmentIds = Array.isArray(body.garmentIds) ? body.garmentIds : [];
@@ -200,7 +206,11 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "update_config") {
-      const patch = body.configPatch || {};
+      const rawPatch = (body.configPatch || {}) as Record<string, unknown>;
+      const patch = { ...rawPatch };
+      if (auth.user.role !== "admin") {
+        delete patch.logging;
+      }
       const updated = saveConfig(patch);
       logInfo({
         traceId,
@@ -215,11 +225,13 @@ export async function POST(req: NextRequest) {
 
     if (action === "save_api_key") {
       const keyType = body.keyType === "cli_proxy" ? "cli_proxy" : "gemini";
+      const scope: "user" | "system" =
+        body.scope === "system" && auth.user.role === "admin" ? "system" : "user";
       const hasValue = Boolean(String(body.apiKey || "").trim());
       if (keyType === "cli_proxy") {
-        saveCliProxyApiKey(String(body.apiKey || ""));
+        saveCliProxyApiKey(String(body.apiKey || ""), scope);
       } else {
-        saveGeminiApiKey(String(body.apiKey || ""));
+        saveGeminiApiKey(String(body.apiKey || ""), scope);
       }
       logInfo({
         traceId,
@@ -227,9 +239,9 @@ export async function POST(req: NextRequest) {
         event: "secrets.api_key_updated",
         ok: true,
         durationMs: Date.now() - started,
-        meta: { keyType, operation: hasValue ? "set" : "cleared" },
+        meta: { keyType, scope, operation: hasValue ? "set" : "cleared" },
       });
-      return jsonTraced({ ok: true, traceId }, traceId);
+      return jsonTraced({ ok: true, scope, traceId }, traceId);
     }
 
     if (action === "probe_image_gateway") {
@@ -254,7 +266,7 @@ export async function POST(req: NextRequest) {
         });
         return jsonTraced({ ok: false, reason: "Missing required garment slots.", traceId }, traceId, 400);
       }
-      const queued = queueOutfitForBake(
+      const queued = await queueOutfitForBake(
         {
           baseTop,
           midLayer: ids.midLayer ? byId.get(ids.midLayer) : null,
@@ -458,23 +470,28 @@ export async function POST(req: NextRequest) {
     if (action === "closet_analytics") {
       const cfg = loadConfig();
       const rev = getDbRevision();
-      const key = `${rev}|${cfg.features.includeIncomingOrders ? 1 : 0}`;
-      if (!cachedAnalyticsReport || cachedAnalyticsKey !== key) {
+      const key = `${auth.user.id}|${rev}|${cfg.features.includeIncomingOrders ? 1 : 0}`;
+      let report = analyticsCache.get(key);
+      if (!report) {
         const garments = getAllGarments();
         const forecasts = await getFiveDayCommuteForecast();
         const affinity = getPairwiseAffinityMap();
         const lookbooks = getAllLookbooks();
         const archivedFilter = getArchivedCombinationFilter();
-        cachedAnalyticsReport = analyzeClosetUtilizationAndOrphans(
+        report = analyzeClosetUtilizationAndOrphans(
           garments,
           forecasts[0],
           affinity,
           lookbooks,
           archivedFilter
         );
-        cachedAnalyticsKey = key;
+        if (analyticsCache.size >= 16) {
+          const oldest = analyticsCache.keys().next().value;
+          if (oldest) analyticsCache.delete(oldest);
+        }
+        analyticsCache.set(key, report);
       }
-      return NextResponse.json({ ok: true, analytics: cachedAnalyticsReport });
+      return jsonTraced({ ok: true, analytics: report, traceId }, traceId);
     }
 
     if (action === "simulate_purchase") {
@@ -511,6 +528,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "flush_bake_queue_to_antigravity") {
+      if (auth.user.role !== "admin") {
+        return jsonTraced(
+          { ok: false, reason: "Antigravity Bridge is restricted to admin users.", traceId },
+          traceId,
+          403
+        );
+      }
       const queue = getBakeQueue();
       const targetHashes = Array.isArray(body.signatureHashes)
         ? body.signatureHashes.map((h: unknown) => String(h).trim()).filter(Boolean)
@@ -563,13 +587,22 @@ export async function POST(req: NextRequest) {
       const requested = String(
         body.engineOverride || cfg.integrations.directImgenMode || "auto"
       );
+      if (requested === "antigravity_direct" && auth.user.role !== "admin") {
+        return jsonTraced(
+          { ok: false, reason: "Antigravity Bridge is restricted to admin users.", traceId },
+          traceId,
+          403
+        );
+      }
       const gatewayCheck = canUseLiveGateway();
       const targetEngine =
         requested === "live_gateway" || requested === "antigravity_direct"
           ? requested
-          : gatewayCheck.ready
+          : auth.user.role !== "admin"
             ? "live_gateway"
-            : "antigravity_direct";
+            : gatewayCheck.ready
+              ? "live_gateway"
+              : "antigravity_direct";
 
       logInfo({
         traceId,
@@ -599,7 +632,7 @@ export async function POST(req: NextRequest) {
       }
 
       const dayMode = (body.dayMode || "office_smart") as DayMode;
-      const transientItem = buildBakeQueueItem(slots, dayMode);
+      const transientItem = await buildBakeQueueItem(slots, dayMode);
       const dispatch = await dispatchBakeToAntigravity([transientItem], "direct_single", traceId);
       return jsonTraced(
         {
@@ -613,6 +646,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "ingest_baked_lookbook") {
+      if (auth.user.role !== "admin") {
+        return jsonTraced(
+          { ok: false, reason: "Antigravity Bridge is restricted to admin users.", traceId },
+          traceId,
+          403
+        );
+      }
       const signatureHash = String(body.signatureHash || "").trim();
       const semanticKey = String(body.semanticKey || "").trim();
       const title = String(body.title || "").trim() || `Look #${signatureHash}`;
@@ -669,6 +709,15 @@ export async function POST(req: NextRequest) {
         );
       }
       const fileBytes = fs.statSync(absFile).size;
+      const store = getMediaStore();
+      if (store.driver === "r2") {
+        await store.putObject(
+          auth.user.slug,
+          `lookbooks/${fileName}`,
+          fs.readFileSync(absFile),
+          inferContentType(fileName)
+        );
+      }
 
       const entry = {
         id: `bake_${signatureHash}`,
@@ -713,6 +762,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "poll_antigravity_jobs") {
+      if (auth.user.role !== "admin") {
+        return jsonTraced(
+          { ok: false, reason: "Antigravity Bridge is restricted to admin users.", traceId },
+          traceId,
+          403
+        );
+      }
       const { jobs, activeHashes } = await syncAntigravityJobs(traceId);
       logDebug({
         traceId,
@@ -1067,4 +1123,5 @@ export async function POST(req: NextRequest) {
     });
     return jsonTraced({ ok: false, error: errMsg, traceId }, traceId, 500);
   }
+  });
 }

@@ -1,8 +1,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { getDataDir } from "./config";
+import {
+  getDataDir,
+  getMediaCacheRootDir,
+  isMultiUserInitialized,
+  loadGlobalConfig,
+} from "./config";
 import { getRawTasteCalibrationStats, type LookbookEntry } from "./db";
+import { getCurrentTenant } from "./tenant-context";
 import {
   buildTwinCanonicalMap,
   computeTwinKeyFromIds,
@@ -124,12 +130,26 @@ function computeCanonicalOutfitHash(pieces: Garment[]): string {
 
 function mediaUrlExistsOnDisk(apiUrl: string): boolean {
   if (!apiUrl || !apiUrl.startsWith("/api/media/")) return false;
-  const full = path.join(getDataDir(), apiUrl.slice("/api/media/".length));
-  try {
-    return fs.existsSync(full) && fs.statSync(full).isFile();
-  } catch {
-    return false;
+  if (isMultiUserInitialized() && loadGlobalConfig().mediaStore.driver === "r2") {
+    return true;
   }
+  const rel = apiUrl.slice("/api/media/".length);
+  const full = path.join(getDataDir(), rel);
+  try {
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) return true;
+  } catch {
+    // check cache fallback below
+  }
+  const tenant = getCurrentTenant();
+  if (tenant && tenant.slug !== "__legacy__") {
+    const cached = path.join(getMediaCacheRootDir(), tenant.slug, rel);
+    try {
+      return fs.existsSync(cached) && fs.statSync(cached).isFile();
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function classifyFormalityBucket(

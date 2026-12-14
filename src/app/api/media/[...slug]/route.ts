@@ -1,103 +1,84 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { getDataDir } from "@/lib/config";
+import { requireAuthUser } from "@/lib/auth";
 import { logWarn } from "@/lib/logger";
-
-interface CachedMedia {
-  buf: Buffer;
-  etag: string;
-  mime: string;
-  mtimeMs: number;
-}
-
-const MEDIA_CACHE = new Map<string, CachedMedia>();
-const MAX_CACHED_FILES = 360;
+import { getMediaStore, MediaPathError, normalizeMediaRelPath } from "@/lib/media-store";
+import { runWithTenant } from "@/lib/tenant-context";
 
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ slug: string[] }> }
 ) {
-  const { slug } = await context.params;
-  if (!slug || !slug.length) {
-    return new NextResponse("Not found", { status: 404 });
-  }
+  const auth = requireAuthUser(req);
+  if (auth.response) return auth.response;
 
-  const dataRoot = path.resolve(getDataDir());
-  const requestedPath = path.resolve(dataRoot, ...slug);
+  return runWithTenant(auth.user, async () => {
+    const { slug } = await context.params;
+    if (!slug || !slug.length) {
+      return new NextResponse("Not found", { status: 404 });
+    }
 
-  // Prevent directory traversal outside ./data
-  if (!requestedPath.startsWith(dataRoot + path.sep)) {
-    logWarn({
-      category: "http.api",
-      event: "media.forbidden",
-      ok: false,
-      meta: { slug: slug.join("/") },
-    });
-    return new NextResponse("Forbidden", { status: 403 });
-  }
+    let relPath: string;
+    try {
+      relPath = normalizeMediaRelPath(slug.join("/"));
+    } catch (err) {
+      logWarn({
+        category: "http.api",
+        event: "media.forbidden",
+        ok: false,
+        error: err instanceof Error ? err.message : "Forbidden path",
+        meta: { slug: slug.join("/") },
+      });
+      return new NextResponse(
+        err instanceof MediaPathError ? "Forbidden" : "Not found",
+        { status: 403 }
+      );
+    }
 
-  let stat;
-  try {
-    stat = await fs.stat(requestedPath);
-    if (!stat.isFile()) {
+    let obj;
+    try {
+      const store = getMediaStore();
+      obj = await store.getObject(auth.user.slug, relPath);
+    } catch (err) {
+      logWarn({
+        category: "http.api",
+        event: "media.store_error",
+        ok: false,
+        error: err instanceof Error ? err.message : "Media read failed",
+        meta: { relPath },
+      });
+      return new NextResponse("Media storage error", { status: 502 });
+    }
+
+    if (!obj) {
       logWarn({
         category: "http.api",
         event: "media.not_found",
         ok: false,
-        meta: { slug: slug.join("/") },
+        meta: { relPath },
       });
       return new NextResponse("Not found", { status: 404 });
     }
-  } catch {
-    logWarn({
-      category: "http.api",
-      event: "media.not_found",
-      ok: false,
-      meta: { slug: slug.join("/") },
-    });
-    return new NextResponse("Not found", { status: 404 });
-  }
 
-  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
-  const ifNoneMatch = req.headers.get("if-none-match");
-  if (ifNoneMatch && ifNoneMatch === etag) {
-    return new NextResponse(null, {
-      status: 304,
+    const ifNoneMatch = req.headers.get("if-none-match");
+    if (ifNoneMatch && ifNoneMatch === obj.etag) {
+      return new NextResponse(null, {
+        status: 304,
+        headers: {
+          ETag: obj.etag,
+          "Cache-Control": "private, max-age=604800, stale-while-revalidate=2592000",
+          Vary: "Cookie",
+        },
+      });
+    }
+
+    return new NextResponse(new Uint8Array(obj.buffer), {
+      status: 200,
       headers: {
-        ETag: etag,
-        "Cache-Control": "public, max-age=604800, stale-while-revalidate=2592000",
+        "Content-Type": obj.contentType,
+        ETag: obj.etag,
+        "Cache-Control": "private, max-age=604800, stale-while-revalidate=2592000",
+        Vary: "Cookie",
       },
     });
-  }
-
-  let cached = MEDIA_CACHE.get(requestedPath);
-  if (!cached || cached.mtimeMs !== stat.mtimeMs) {
-    const ext = path.extname(requestedPath).toLowerCase();
-    const mime =
-      ext === ".webp"
-        ? "image/webp"
-        : ext === ".png"
-          ? "image/png"
-          : ext === ".jpg" || ext === ".jpeg"
-            ? "image/jpeg"
-            : "application/octet-stream";
-
-    const buf = await fs.readFile(requestedPath);
-    if (MEDIA_CACHE.size >= MAX_CACHED_FILES) {
-      const oldestKey = MEDIA_CACHE.keys().next().value;
-      if (oldestKey) MEDIA_CACHE.delete(oldestKey);
-    }
-    cached = { buf, etag, mime, mtimeMs: stat.mtimeMs };
-    MEDIA_CACHE.set(requestedPath, cached);
-  }
-
-  return new NextResponse(new Uint8Array(cached.buf), {
-    status: 200,
-    headers: {
-      "Content-Type": cached.mime,
-      ETag: cached.etag,
-      "Cache-Control": "public, max-age=604800, stale-while-revalidate=2592000",
-    },
   });
 }

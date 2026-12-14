@@ -18,6 +18,7 @@ import type {
   BakeQueueItem,
   CalibrationLaneId,
   CalibrationOverviewPayload,
+  CurrentUserPayload,
   DirectImgenMode,
   FormalityCombinationAudit,
   Garment,
@@ -25,6 +26,7 @@ import type {
   ImageGenProvider,
   OpenSearchSinkStats,
   StyleLaneId,
+  StylePackId,
   TasteProfileConfig,
 } from "@/lib/types";
 
@@ -40,6 +42,7 @@ export interface GatewayProbeResult {
 }
 
 interface ControlPlaneViewProps {
+  currentUser?: CurrentUserPayload;
   config: AppConfig;
   theme?: "dark" | "light";
   onToggleTheme?: () => void;
@@ -63,7 +66,11 @@ interface ControlPlaneViewProps {
   onOpenCalibrator?: (lane?: CalibrationLaneId) => void;
   onResetTasteCalibration?: (lane?: CalibrationLaneId) => Promise<void>;
   onUpdateConfig: (patch: Partial<AppConfig>) => Promise<void>;
-  onSaveApiKey: (key: string, keyType: "gemini" | "cli_proxy") => Promise<void>;
+  onSaveApiKey: (
+    key: string,
+    keyType: "gemini" | "cli_proxy",
+    scope?: "user" | "system"
+  ) => Promise<void>;
   onProbeGateway: (override?: {
     provider?: ImageGenProvider;
     baseUrl?: string;
@@ -149,6 +156,7 @@ const MODEL_PRESETS = [
 ];
 
 export function ControlPlaneView({
+  currentUser,
   config,
   theme = "dark",
   onToggleTheme,
@@ -184,11 +192,30 @@ export function ControlPlaneView({
   const imgCfg = config.integrations.imageGen;
   const cityShort = (config.location.city || "Local").split(",")[0].trim() || "Local";
   const flagDescriptions = buildFlagDescriptions(cityShort);
+  const isAdmin = !currentUser || currentUser.role === "admin";
+  const isMultiUser = Boolean(currentUser && currentUser.slug !== "__legacy__");
 
+  const [keyScope, setKeyScope] = useState<"user" | "system">("user");
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
   const [proxyKeyInput, setProxyKeyInput] = useState("");
   const [savedGeminiMsg, setSavedGeminiMsg] = useState(false);
   const [savedProxyMsg, setSavedProxyMsg] = useState(false);
+
+  const [profileDisplayName, setProfileDisplayName] = useState(config.userProfile.displayName);
+  const [profileStylePack, setProfileStylePack] = useState<StylePackId>(config.userProfile.stylePack);
+  const [subjectDescription, setSubjectDescription] = useState(config.userProfile.subjectDescription);
+  const [appearanceNotes, setAppearanceNotes] = useState(config.userProfile.appearanceNotes);
+  const [buildSummary, setBuildSummary] = useState(config.userProfile.buildSummary);
+  const [backdropSetting, setBackdropSetting] = useState(config.userProfile.backdropSetting);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savedProfileMsg, setSavedProfileMsg] = useState(false);
+
+  const [curPassword, setCurPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [pwErr, setPwErr] = useState<string | null>(null);
 
   const [baseUrlInput, setBaseUrlInput] = useState(imgCfg.baseUrl);
   const [modelInput, setModelInput] = useState(imgCfg.model);
@@ -213,6 +240,71 @@ export function ControlPlaneView({
   useEffect(() => {
     setCapInput(String(config.integrations.dailyAutoRenderCap));
   }, [config.integrations.dailyAutoRenderCap]);
+
+  useEffect(() => {
+    setProfileDisplayName(config.userProfile.displayName);
+    setProfileStylePack(config.userProfile.stylePack);
+    setSubjectDescription(config.userProfile.subjectDescription);
+    setAppearanceNotes(config.userProfile.appearanceNotes);
+    setBuildSummary(config.userProfile.buildSummary);
+    setBackdropSetting(config.userProfile.backdropSetting);
+  }, [config.userProfile]);
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      await onUpdateConfig({
+        userProfile: {
+          displayName: profileDisplayName.trim() || config.userProfile.displayName,
+          stylePack: profileStylePack,
+          subjectDescription: subjectDescription.trim() || config.userProfile.subjectDescription,
+          appearanceNotes: appearanceNotes.trim() || config.userProfile.appearanceNotes,
+          buildSummary: buildSummary.trim() || config.userProfile.buildSummary,
+          backdropSetting: backdropSetting.trim() || config.userProfile.backdropSetting,
+        },
+      });
+      setSavedProfileMsg(true);
+      setTimeout(() => setSavedProfileMsg(false), 2200);
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwMsg(null);
+    setPwErr(null);
+    if (!curPassword || newPassword.length < 8) {
+      setPwErr("Enter current password and a new password of at least 8 characters.");
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwErr("New passwords do not match.");
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: curPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setPwErr(data?.error || `Password update failed (HTTP ${res.status})`);
+        return;
+      }
+      setCurPassword("");
+      setNewPassword("");
+      setConfirmNewPassword("");
+      setPwMsg("Password updated.");
+    } catch {
+      setPwErr("Network error updating password.");
+    } finally {
+      setPwBusy(false);
+    }
+  }
 
   async function patchImageGen(patch: Partial<AppConfig["integrations"]["imageGen"]>) {
     await onUpdateConfig({
@@ -254,6 +346,168 @@ export function ControlPlaneView({
 
   return (
     <div className="space-y-4">
+      {/* 0. Tenant Profile, Style Pack & Security */}
+      {isMultiUser && currentUser && (
+        <section className="swiss-grid">
+          <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
+            <div className="cap-strip cap-strip--panel">
+              <span>USER.TENANT // ACCOUNT, PERSONA &amp; STYLE PACK</span>
+              <span>
+                [@{currentUser.slug.toUpperCase()} · {currentUser.role.toUpperCase()} · STORE:{" "}
+                {currentUser.mediaStoreDriver.toUpperCase()}]
+              </span>
+            </div>
+
+            <div className="p-4 sm:p-5 grid grid-cols-1 xl:grid-cols-3 gap-5">
+              {/* Quota + Persona Prompt Form */}
+              <form onSubmit={handleSaveProfile} className="xl:col-span-2 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-grid)]">
+                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                    SHARED TODAY QUOTA:{" "}
+                    <strong className="text-[var(--ink-primary)] tabular-nums">
+                      {currentUser.todaySharedRenders}/{currentUser.dailyRenderQuota}
+                    </strong>{" "}
+                    · BYOK TODAY:{" "}
+                    <strong className="text-[var(--signal-primary-ink)] tabular-nums">
+                      {currentUser.todayByokRenders}
+                    </strong>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="action-cell action-cell--volt px-3 py-1.5 text-[11px]"
+                  >
+                    {savingProfile
+                      ? "[SAVING...]"
+                      : savedProfileMsg
+                        ? "[PROFILE SAVED]"
+                        : "SAVE PERSONA"}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      DISPLAY NAME
+                    </label>
+                    <input
+                      value={profileDisplayName}
+                      onChange={(e) => setProfileDisplayName(e.target.value)}
+                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      STYLE PACK (HD-028)
+                    </label>
+                    <select
+                      value={profileStylePack}
+                      onChange={(e) => setProfileStylePack(e.target.value as StylePackId)}
+                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="menswear">MENSWEAR</option>
+                      <option value="womenswear">WOMENSWEAR</option>
+                      <option value="unisex">UNISEX</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      LOOKBOOK SUBJECT PROMPT
+                    </label>
+                    <input
+                      value={subjectDescription}
+                      onChange={(e) => setSubjectDescription(e.target.value)}
+                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      BUILD / PROPORTIONS
+                    </label>
+                    <input
+                      value={buildSummary}
+                      onChange={(e) => setBuildSummary(e.target.value)}
+                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      LIKENESS NOTES
+                    </label>
+                    <input
+                      value={appearanceNotes}
+                      onChange={(e) => setAppearanceNotes(e.target.value)}
+                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      BACKDROP SETTING
+                    </label>
+                    <input
+                      value={backdropSetting}
+                      onChange={(e) => setBackdropSetting(e.target.value)}
+                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+              </form>
+
+              {/* Change Password */}
+              <form
+                onSubmit={handleChangePassword}
+                className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-3.5 space-y-2.5 text-xs"
+              >
+                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  CHANGE ACCOUNT PASSWORD
+                </div>
+                {pwErr && (
+                  <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] px-2.5 py-1.5 text-[11px] text-[var(--signal-crimson)]">
+                    {pwErr}
+                  </div>
+                )}
+                {pwMsg && (
+                  <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-2.5 py-1.5 text-[11px] text-[var(--signal-primary-ink)]">
+                    {pwMsg}
+                  </div>
+                )}
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={curPassword}
+                  onChange={(e) => setCurPassword(e.target.value)}
+                  placeholder="Current password"
+                  className="telemetry-input w-full px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (>= 8 chars)"
+                  className="telemetry-input w-full px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  className="telemetry-input w-full px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={pwBusy}
+                  className="action-cell w-full py-1.5 text-[11px]"
+                >
+                  {pwBusy ? "[UPDATING...]" : "UPDATE PASSWORD"}
+                </button>
+              </form>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* 1. Feature Flag Hardware Matrix */}
       <section className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
@@ -527,23 +781,37 @@ export function ControlPlaneView({
                   <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     DIRECT-TO-IMGEN ROUTING (RENDER NOW BUTTON)
                   </span>
-                  <span
-                    className={`border px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                      antigravityBridge.connected
-                        ? "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
-                        : "border-[var(--border-grid)] text-[var(--ink-muted)]"
-                    }`}
-                  >
-                    {antigravityBridge.connected ? "■ BRIDGE ONLINE" : "□ BRIDGE OFFLINE"}
-                  </span>
+                  {isAdmin && (
+                    <span
+                      className={`border px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                        antigravityBridge.connected
+                          ? "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
+                          : "border-[var(--border-grid)] text-[var(--ink-muted)]"
+                      }`}
+                    >
+                      {antigravityBridge.connected ? "■ BRIDGE ONLINE" : "□ BRIDGE OFFLINE"}
+                    </span>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                <div
+                  className={`grid grid-cols-1 ${
+                    isAdmin ? "sm:grid-cols-3" : "sm:grid-cols-2"
+                  } gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]`}
+                >
                   {(
                     [
-                      { id: "auto", label: "AUTO", sub: "GATEWAY -> AGY" },
+                      { id: "auto", label: "AUTO", sub: "GATEWAY -> QUEUE" },
                       { id: "live_gateway", label: "GATEWAY", sub: "CLIPROXY / GEMINI" },
-                      { id: "antigravity_direct", label: "ANTIGRAVITY", sub: "$0 DIRECT SPAWN" },
+                      ...(isAdmin
+                        ? ([
+                            {
+                              id: "antigravity_direct",
+                              label: "ANTIGRAVITY",
+                              sub: "$0 DIRECT SPAWN",
+                            },
+                          ] as const)
+                        : []),
                     ] as const
                   ).map((opt) => {
                     const active = (config.integrations.directImgenMode || "auto") === opt.id;
@@ -575,6 +843,41 @@ export function ControlPlaneView({
 
               {/* Separate Vault Keys */}
               <div className="space-y-2.5 pt-3 border-t border-[var(--border-grid)]">
+                {isMultiUser && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase">
+                    <span className="text-[var(--ink-secondary)]">
+                      BYOK OVERRIDES SHARED QUOTA · SHARED QUOTA:{" "}
+                      {currentUser?.todaySharedRenders ?? 0}/{currentUser?.dailyRenderQuota ?? 5} TODAY
+                    </span>
+                    {isAdmin && (
+                      <div className="inline-flex border border-[var(--border-strong)] bg-[var(--bg-void)]">
+                        <button
+                          type="button"
+                          onClick={() => setKeyScope("user")}
+                          className={`px-2 py-0.5 text-[10px] font-semibold ${
+                            keyScope === "user"
+                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                              : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          PERSONAL BYOK
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setKeyScope("system")}
+                          className={`px-2 py-0.5 text-[10px] font-semibold ${
+                            keyScope === "system"
+                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                              : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          SERVER SHARED
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div>
                   <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)] mb-1">
                     OFFICIAL GEMINI API KEY:{" "}
@@ -583,7 +886,15 @@ export function ControlPlaneView({
                         hasGeminiKey ? "text-[var(--signal-primary-ink)]" : "text-[var(--ink-muted)]"
                       }
                     >
-                      {hasGeminiKey ? "[STORED]" : "[UNSET]"}
+                      {isMultiUser && currentUser
+                        ? currentUser.hasByokGeminiKey
+                          ? "[BYOK STORED]"
+                          : currentUser.hasSharedGeminiKey
+                            ? "[SHARED ACTIVE]"
+                            : "[UNSET]"
+                        : hasGeminiKey
+                          ? "[STORED]"
+                          : "[UNSET]"}
                     </strong>
                   </div>
                   <div className="flex gap-1.5">
@@ -591,13 +902,13 @@ export function ControlPlaneView({
                       type="password"
                       value={geminiKeyInput}
                       onChange={(e) => setGeminiKeyInput(e.target.value)}
-                      placeholder="Paste AIza... key for Official Gemini API"
+                      placeholder="Paste AIza... key (leave blank + SAVE to clear)"
                       className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
                     />
                     <button
                       type="button"
                       onClick={async () => {
-                        await onSaveApiKey(geminiKeyInput, "gemini");
+                        await onSaveApiKey(geminiKeyInput, "gemini", isAdmin ? keyScope : "user");
                         setGeminiKeyInput("");
                         setSavedGeminiMsg(true);
                         setTimeout(() => setSavedGeminiMsg(false), 2200);
@@ -617,7 +928,15 @@ export function ControlPlaneView({
                         hasCliProxyKey ? "text-[var(--signal-primary-ink)]" : "text-[var(--ink-muted)]"
                       }
                     >
-                      {hasCliProxyKey ? "[STORED]" : "[NONE / OPEN]"}
+                      {isMultiUser && currentUser
+                        ? currentUser.hasByokCliProxyKey
+                          ? "[BYOK STORED]"
+                          : currentUser.hasSharedCliProxyKey
+                            ? "[SHARED ACTIVE]"
+                            : "[NONE / OPEN]"
+                        : hasCliProxyKey
+                          ? "[STORED]"
+                          : "[NONE / OPEN]"}
                     </strong>
                   </div>
                   <div className="flex gap-1.5">
@@ -631,7 +950,7 @@ export function ControlPlaneView({
                     <button
                       type="button"
                       onClick={async () => {
-                        await onSaveApiKey(proxyKeyInput, "cli_proxy");
+                        await onSaveApiKey(proxyKeyInput, "cli_proxy", isAdmin ? keyScope : "user");
                         setProxyKeyInput("");
                         setSavedProxyMsg(true);
                         setTimeout(() => setSavedProxyMsg(false), 2200);
@@ -717,7 +1036,7 @@ export function ControlPlaneView({
                   )}
                   {bakeQueue.length > 0 && (
                     <>
-                      {onFlushBakeQueueToAntigravity && (
+                      {isAdmin && onFlushBakeQueueToAntigravity && (
                         <button
                           type="button"
                           disabled={!antigravityBridge.connected || flushing}
@@ -797,7 +1116,7 @@ export function ControlPlaneView({
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
               <div className="cap-strip cap-strip--panel">
-                <span>DUBLIN OFFICE &amp; THERMAL CALIBRATION</span>
+                <span>{cityShort.toUpperCase()} OFFICE &amp; THERMAL CALIBRATION</span>
                 <span>[{config.location.city.toUpperCase()}]</span>
               </div>
               <div className="p-4 sm:p-5 grid grid-cols-2 gap-3 text-xs">
@@ -1258,14 +1577,22 @@ export function ControlPlaneView({
       />
 
       {/* 5. Observability, OpenSearch Sink & Trace Viewer */}
-      <LogViewerPanel
-        config={config}
-        hasOpenSearchSecret={hasOpenSearchSecret}
-        initialSinkStats={openSearchSinkStats}
-        initialTraceId={initialTraceId}
-        onClearInitialTraceId={onClearInitialTraceId}
-        onUpdateConfig={onUpdateConfig}
-      />
+      {isAdmin ? (
+        <LogViewerPanel
+          config={config}
+          hasOpenSearchSecret={hasOpenSearchSecret}
+          initialSinkStats={openSearchSinkStats}
+          initialTraceId={initialTraceId}
+          onClearInitialTraceId={onClearInitialTraceId}
+          onUpdateConfig={onUpdateConfig}
+        />
+      ) : (
+        <section className="swiss-grid">
+          <div className="swiss-cell swiss-cell--panel p-4 text-xs text-[var(--ink-secondary)]">
+            SYS.LOGS // OBSERVABILITY &amp; OPENSEARCH SINK SETTINGS ARE MANAGED BY THE INSTANCE ADMINISTRATOR.
+          </div>
+        </section>
+      )}
 
       {/* 6. Always-On PC Portability & Live config.json Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

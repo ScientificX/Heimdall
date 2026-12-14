@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getBakeQueue, removeBakeQueueItem } from "./bake-queue";
-import { getDataDir, loadConfig } from "./config";
+import { getDataDir, isMultiUserInitialized, loadConfig } from "./config";
 import { appendLookbookToSeedCatalog, getAllLookbooks, saveLookbookEntry } from "./db";
 import { logDebug, logError, logEvent, logInfo, logWarn } from "./logger";
+import { getMediaStore, inferContentType } from "./media-store";
+import { getCurrentTenant } from "./tenant-context";
 import type {
   AntigravityBakeJob,
   AntigravityBridgeStatus,
@@ -176,9 +178,21 @@ export function markHashCompletedInJobs(signatureHash: string, traceId?: string)
   }
 }
 
+function isBridgeAllowedForActiveTenant(): boolean {
+  if (!isMultiUserInitialized()) return true;
+  const tenant = getCurrentTenant();
+  return Boolean(tenant && tenant.role === "admin");
+}
+
 export async function getAntigravityBridgeStatus(
   traceId?: string
 ): Promise<AntigravityBridgeStatus> {
+  if (!isBridgeAllowedForActiveTenant()) {
+    return {
+      connected: false,
+      reason: "Antigravity bridge is restricted to admin users.",
+    };
+  }
   const creds = getBridgeCredentials();
   if (!creds) {
     return {
@@ -263,13 +277,15 @@ function findSavedBakeFile(
   return null;
 }
 
-function autoIngestCompletedFilesForJob(
+async function autoIngestCompletedFilesForJob(
   job: AntigravityBakeJob,
   lookbookHashes: Set<string>,
   traceId?: string
-): string[] {
+): Promise<string[]> {
   const completed = new Set(job.completedHashes);
   let queueItemsCache: BakeQueueItem[] | null = null;
+  const slug = getCurrentTenant()?.slug || "__legacy__";
+  const store = getMediaStore();
   for (const hash of job.signatureHashes) {
     if (lookbookHashes.has(hash)) {
       completed.add(hash);
@@ -302,6 +318,16 @@ function autoIngestCompletedFilesForJob(
       garmentIds: itemMeta?.garmentIds || queueMeta?.garmentIds || [],
     };
     try {
+      const localAbs = path.join(getDataDir(), "lookbooks", found.fileName);
+      if (store.driver === "r2" && fs.existsSync(localAbs)) {
+        const buf = fs.readFileSync(localAbs);
+        await store.putObject(
+          slug,
+          `lookbooks/${found.fileName}`,
+          buf,
+          inferContentType(found.fileName)
+        );
+      }
       saveLookbookEntry(entry);
       appendLookbookToSeedCatalog(entry);
       removeBakeQueueItem(hash);
@@ -356,6 +382,9 @@ export async function syncAntigravityJobs(traceId?: string): Promise<{
   jobs: AntigravityBakeJob[];
   activeHashes: string[];
 }> {
+  if (!isBridgeAllowedForActiveTenant()) {
+    return { jobs: [], activeHashes: [] };
+  }
   const jobs = loadAntigravityJobs();
   if (jobs.length === 0) {
     return { jobs: [], activeHashes: [] };
@@ -391,7 +420,7 @@ export async function syncAntigravityJobs(traceId?: string): Promise<{
         return job;
       }
 
-      const completed = autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
+      const completed = await autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
       const completedChanged = completed.length !== job.completedHashes.length;
       if (completedChanged) {
         changed = true;
@@ -563,7 +592,7 @@ export async function syncAntigravityJobs(traceId?: string): Promise<{
       });
 
       if (settledIdle) {
-        const finalCompleted = autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
+        const finalCompleted = await autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
         if (finalCompleted.length >= job.signatureHashes.length) {
           changed = true;
           return {
@@ -803,6 +832,12 @@ export async function dispatchBakeToAntigravity(
   skippedHashes?: string[];
   reason?: string;
 }> {
+  if (!isBridgeAllowedForActiveTenant()) {
+    return {
+      ok: false,
+      reason: "Antigravity Bridge is restricted to admin users.",
+    };
+  }
   const started = Date.now();
   const creds = getBridgeCredentials();
   if (!creds) {

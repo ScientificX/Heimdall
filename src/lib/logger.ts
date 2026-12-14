@@ -1,9 +1,16 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { getDataDir, loadConfig } from "./config";
+import {
+  DEFAULT_CONFIG,
+  getRootDataDir,
+  isMultiUserInitialized,
+  loadConfig,
+  loadGlobalConfig,
+} from "./config";
 import { enqueueOpenSearchDoc } from "./opensearch-sink";
-import type { LogLevel, StructuredLogEntry } from "./types";
+import { getCurrentTenant } from "./tenant-context";
+import type { LoggingConfig, LogLevel, StructuredLogEntry } from "./types";
 
 const LEVEL_RANK: Record<LogLevel, number> = {
   debug: 10,
@@ -18,7 +25,18 @@ const MAX_DAILY_LOG_BYTES = 10 * 1024 * 1024;
 const LAST_PRUNE_GLOBAL = "__heimdallLastLogPruneMs";
 
 function getLogsDir(): string {
-  return path.join(getDataDir(), "logs");
+  return path.join(getRootDataDir(), "logs");
+}
+
+function getEffectiveLoggingConfig(): LoggingConfig {
+  try {
+    if (isMultiUserInitialized()) {
+      return loadGlobalConfig().logging;
+    }
+    return loadConfig().logging;
+  } catch {
+    return DEFAULT_CONFIG.logging;
+  }
 }
 
 function logFileNameForDate(dateStr: string): string {
@@ -92,8 +110,8 @@ export function sanitizeForLog(value: unknown, depth = 0): unknown {
 }
 
 export function pruneOldLogs(retentionDaysOverride?: number): number {
-  const cfg = loadConfig();
-  const keepDays = Math.max(1, retentionDaysOverride ?? cfg.logging.retentionDays ?? 14);
+  const cfg = getEffectiveLoggingConfig();
+  const keepDays = Math.max(1, retentionDaysOverride ?? cfg.retentionDays ?? 14);
   const dir = getLogsDir();
   if (!fs.existsSync(dir)) return 0;
 
@@ -138,15 +156,16 @@ export function logEvent(params: {
   meta?: Record<string, unknown>;
 }): void {
   try {
-    const cfg = loadConfig();
+    const cfg = getEffectiveLoggingConfig();
     const level: LogLevel = params.level || "info";
-    const configuredMin = LEVEL_RANK[cfg.logging.level || "info"] ?? LEVEL_RANK.info;
+    const configuredMin = LEVEL_RANK[cfg.level || "info"] ?? LEVEL_RANK.info;
     if (LEVEL_RANK[level] < configuredMin) {
       return;
     }
 
     const ts = new Date().toISOString();
     const traceId = params.traceId || createTraceId();
+    const tenant = getCurrentTenant();
     const entry: StructuredLogEntry = {
       "@timestamp": ts,
       eventId: computeEventId(ts, traceId, params.category, params.event),
@@ -155,6 +174,7 @@ export function logEvent(params: {
       service: "heimdall",
       category: params.category,
       event: params.event,
+      ...(tenant ? { userId: tenant.id, userSlug: tenant.slug } : {}),
       ...(params.ok !== undefined ? { ok: params.ok } : {}),
       ...(params.durationMs !== undefined ? { durationMs: Math.round(params.durationMs) } : {}),
       ...(params.signatureHash ? { signatureHash: params.signatureHash } : {}),
@@ -180,7 +200,7 @@ export function logEvent(params: {
 
     maybePeriodicPrune();
 
-    if (cfg.logging.logStdout) {
+    if (cfg.logStdout) {
       const timeOnly = ts.slice(11, 19);
       const durStr = entry.durationMs !== undefined ? ` durationMs=${entry.durationMs}` : "";
       const hashStr = entry.signatureHash ? ` #${entry.signatureHash}` : "";
@@ -222,7 +242,7 @@ export function getRawLogFilePath(dateStr: string): string | null {
   return fs.existsSync(full) ? full : null;
 }
 
-export function readLocalLogsForDate(dateStr?: string): StructuredLogEntry[] {
+export function readLocalLogsForDate(dateStr?: string, userId?: string): StructuredLogEntry[] {
   const dates = dateStr ? [dateStr] : listLogDates();
   const entries: StructuredLogEntry[] = [];
   for (const d of dates) {
@@ -233,7 +253,9 @@ export function readLocalLogsForDate(dateStr?: string): StructuredLogEntry[] {
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
-          entries.push(JSON.parse(line) as StructuredLogEntry);
+          const parsed = JSON.parse(line) as StructuredLogEntry;
+          if (userId && parsed.userId !== userId) continue;
+          entries.push(parsed);
         } catch {
           // skip malformed line
         }
@@ -253,6 +275,7 @@ export function readLocalLogs(params: {
   q?: string;
   date?: string;
   limit?: number;
+  userId?: string;
 }): {
   entries: StructuredLogEntry[];
   total: number;
@@ -263,7 +286,7 @@ export function readLocalLogs(params: {
     p95RenderMs: number | null;
   };
 } {
-  const all = readLocalLogsForDate(params.date || undefined);
+  const all = readLocalLogsForDate(params.date || undefined, params.userId);
   const nowMs = Date.now();
   const cutoff24h = nowMs - 24 * 60 * 60 * 1000;
   const todayPrefix = new Date().toISOString().slice(0, 10);

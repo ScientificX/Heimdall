@@ -1,0 +1,472 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import type { StylePackId } from "@/lib/types";
+
+interface InviteInfoResponse {
+  ok: boolean;
+  valid: boolean;
+  reason?: string;
+  label?: string;
+  dailyRenderQuota?: number;
+  expiresAt?: string;
+}
+
+const CITY_PRESETS = [
+  { id: "dublin", city: "Dublin, Ireland", lat: 53.3498, lon: -6.2603, timezone: "Europe/Dublin" },
+  { id: "london", city: "London, UK", lat: 51.5072, lon: -0.1276, timezone: "Europe/London" },
+  { id: "new_york", city: "New York, USA", lat: 40.7128, lon: -74.006, timezone: "America/New_York" },
+  { id: "paris", city: "Paris, France", lat: 48.8566, lon: 2.3522, timezone: "Europe/Paris" },
+  { id: "tokyo", city: "Tokyo, Japan", lat: 35.6762, lon: 139.6503, timezone: "Asia/Tokyo" },
+] as const;
+
+const STYLE_PACKS: Array<{ id: StylePackId; label: string; sub: string }> = [
+  { id: "menswear", label: "MENSWEAR", sub: "TAILORED · SMART CASUAL" },
+  { id: "womenswear", label: "WOMENSWEAR", sub: "BLOUSES · DRESSES · TAILORING" },
+  { id: "unisex", label: "UNISEX", sub: "GENDER-NEUTRAL WARDROBE" },
+];
+
+function deriveSlugFromName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/-+$/, "")
+    .slice(0, 32);
+}
+
+export default function InviteRedeemPage() {
+  const params = useParams<{ code: string }>();
+  const rawCode = typeof params?.code === "string" ? params.code : "";
+
+  const [checking, setChecking] = useState(true);
+  const [inviteInfo, setInviteInfo] = useState<InviteInfoResponse | null>(null);
+
+  const [displayName, setDisplayName] = useState("");
+  const [slug, setSlug] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [stylePack, setStylePack] = useState<StylePackId>("menswear");
+
+  const [presetId, setPresetId] = useState<string>("dublin");
+  const [city, setCity] = useState("Dublin, Ireland");
+  const [lat, setLat] = useState("53.3498");
+  const [lon, setLon] = useState("-6.2603");
+  const [timezone, setTimezone] = useState("Europe/Dublin");
+
+  const [showByok, setShowByok] = useState(false);
+  const [byokGeminiKey, setByokGeminiKey] = useState("");
+  const [byokCliProxyKey, setByokCliProxyKey] = useState("");
+
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function loadInfo() {
+      if (!rawCode) {
+        if (active) {
+          setInviteInfo({ ok: false, valid: false, reason: "Missing invite code" });
+          setChecking(false);
+        }
+        return;
+      }
+      setChecking(true);
+      try {
+        const res = await fetch(
+          `/api/auth/invite-info?code=${encodeURIComponent(rawCode)}`,
+          { cache: "no-store" }
+        );
+        const data: InviteInfoResponse = await res.json();
+        if (active) {
+          setInviteInfo(data);
+        }
+      } catch {
+        if (active) {
+          setInviteInfo({ ok: false, valid: false, reason: "Failed to validate invite link." });
+        }
+      } finally {
+        if (active) setChecking(false);
+      }
+    }
+    loadInfo();
+    return () => {
+      active = false;
+    };
+  }, [rawCode]);
+
+  function handlePresetSelect(id: string) {
+    setPresetId(id);
+    const match = CITY_PRESETS.find((p) => p.id === id);
+    if (match) {
+      setCity(match.city);
+      setLat(String(match.lat));
+      setLon(String(match.lon));
+      setTimezone(match.timezone);
+    }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+
+    const cleanName = displayName.trim();
+    const cleanSlug = slug.trim().toLowerCase();
+    if (!cleanName) {
+      setError("Display name is required.");
+      return;
+    }
+    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(cleanSlug)) {
+      setError("Username slug must start with a-z/0-9 and use only a-z, 0-9, _ or - (max 32 chars).");
+      return;
+    }
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+
+    const parsedLat = Number(lat);
+    const parsedLon = Number(lon);
+    if (!city.trim() || !Number.isFinite(parsedLat) || !Number.isFinite(parsedLon) || !timezone.trim()) {
+      setError("Enter a valid city, latitude, longitude, and timezone.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/auth/redeem-invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: rawCode,
+          displayName: cleanName,
+          slug: cleanSlug,
+          password,
+          stylePack,
+          location: {
+            city: city.trim(),
+            lat: parsedLat,
+            lon: parsedLon,
+            timezone: timezone.trim(),
+          },
+          byokGeminiKey: byokGeminiKey.trim() || undefined,
+          byokCliProxyKey: byokCliProxyKey.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status !== 201 || !data?.ok) {
+        setError(data?.error || `Failed to create account (HTTP ${res.status})`);
+        return;
+      }
+      window.location.assign("/");
+    } catch {
+      setError("Network error while activating workspace.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)] flex items-center justify-center p-4">
+      <div className="w-full max-w-xl swiss-grid">
+        <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+          <div className="cap-strip">
+            <span>HEIMDALL // INVITE ONBOARDING</span>
+            <span>[NEW TENANT]</span>
+          </div>
+
+          {checking ? (
+            <div className="p-6 text-xs text-[var(--ink-secondary)] uppercase tracking-[0.08em]">
+              VALIDATING INVITE TOKEN...
+            </div>
+          ) : !inviteInfo?.valid ? (
+            <div className="p-6 space-y-4">
+              <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] p-3 text-xs text-[var(--signal-crimson)]">
+                INVITE UNAVAILABLE // {inviteInfo?.reason || "Invalid or expired invite code."}
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[var(--ink-secondary)]">ALREADY HAVE AN ACCOUNT?</span>
+                <Link href="/login" className="action-cell action-cell--volt px-3 py-1.5 text-xs">
+                  GO TO SIGN IN -&gt;
+                </Link>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5">
+              <div className="border-b border-[var(--border-grid)] pb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h1 className="text-base font-bold uppercase tracking-[0.08em]">
+                    CREATE YOUR WARDROBE WORKSPACE
+                  </h1>
+                  <p className="text-[11px] text-[var(--ink-secondary)]">
+                    {inviteInfo.label ? `INVITE: ${inviteInfo.label.toUpperCase()} · ` : ""}
+                    SHARED DAILY RENDER QUOTA: {inviteInfo.dailyRenderQuota ?? 5}/DAY
+                  </p>
+                </div>
+                {inviteInfo.expiresAt && (
+                  <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                    EXPIRES {inviteInfo.expiresAt.slice(0, 10)}
+                  </span>
+                )}
+              </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] px-3 py-2 text-xs text-[var(--signal-crimson)]"
+                >
+                  ERROR // {error}
+                </div>
+              )}
+
+              {/* Identity */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    DISPLAY NAME
+                  </label>
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDisplayName(val);
+                      if (!slugTouched) {
+                        setSlug(deriveSlugFromName(val));
+                      }
+                    }}
+                    placeholder="Alice"
+                    className="telemetry-input w-full px-3 py-2 text-xs"
+                    disabled={submitting}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    USERNAME SLUG (LOGIN &amp; STORAGE KEY)
+                  </label>
+                  <input
+                    type="text"
+                    value={slug}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    onChange={(e) => {
+                      setSlugTouched(true);
+                      setSlug(e.target.value.toLowerCase());
+                    }}
+                    placeholder="alice"
+                    className="telemetry-input w-full px-3 py-2 text-xs"
+                    disabled={submitting}
+                  />
+                </div>
+              </div>
+
+              {/* Password */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    PASSWORD (MIN 8 CHARS)
+                  </label>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="telemetry-input w-full px-3 py-2 text-xs"
+                    disabled={submitting}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    CONFIRM PASSWORD
+                  </label>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="telemetry-input w-full px-3 py-2 text-xs"
+                    disabled={submitting}
+                  />
+                </div>
+              </div>
+
+              {/* Selectable Style Pack (HD-028) */}
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  STYLE PACK PROFILE (HD-028)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                  {STYLE_PACKS.map((pack) => {
+                    const active = stylePack === pack.id;
+                    return (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={() => setStylePack(pack.id)}
+                        className={`p-2.5 text-left ${
+                          active
+                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                            : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{pack.label}</div>
+                        <div className="text-[9px] opacity-80">{pack.sub}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Weather & Location */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border-grid)]">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  COMMUTE WEATHER LOCATION
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {CITY_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handlePresetSelect(p.id)}
+                      className={`px-2 py-1 border text-[10px] font-semibold uppercase ${
+                        presetId === p.id
+                          ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                          : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {p.city.split(",")[0]}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setPresetId("custom")}
+                    className={`px-2 py-1 border text-[10px] font-semibold uppercase ${
+                      presetId === "custom"
+                        ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                        : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    CUSTOM
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                  <div className="sm:col-span-2">
+                    <label className="text-[9px] uppercase text-[var(--ink-muted)]">CITY</label>
+                    <input
+                      type="text"
+                      value={city}
+                      onChange={(e) => {
+                        setPresetId("custom");
+                        setCity(e.target.value);
+                      }}
+                      className="telemetry-input w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[9px] uppercase text-[var(--ink-muted)]">LAT</label>
+                    <input
+                      type="text"
+                      value={lat}
+                      onChange={(e) => {
+                        setPresetId("custom");
+                        setLat(e.target.value);
+                      }}
+                      className="telemetry-input w-full px-2.5 py-1.5 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[9px] uppercase text-[var(--ink-muted)]">LON</label>
+                    <input
+                      type="text"
+                      value={lon}
+                      onChange={(e) => {
+                        setPresetId("custom");
+                        setLon(e.target.value);
+                      }}
+                      className="telemetry-input w-full px-2.5 py-1.5 text-xs tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[9px] uppercase text-[var(--ink-muted)]">TIMEZONE</label>
+                  <input
+                    type="text"
+                    value={timezone}
+                    onChange={(e) => {
+                      setPresetId("custom");
+                      setTimezone(e.target.value);
+                    }}
+                    className="telemetry-input w-full px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Optional Collapsible BYOK */}
+              <div className="pt-2 border-t border-[var(--border-grid)] space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowByok((prev) => !prev)}
+                  className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)] hover:text-[var(--signal-primary-ink)]"
+                >
+                  {showByok ? "▼" : "▶"} OPTIONAL: BRING YOUR OWN API KEYS (BYPASSES DAILY QUOTA)
+                </button>
+                {showByok && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                        PERSONAL GEMINI API KEY
+                      </label>
+                      <input
+                        type="password"
+                        value={byokGeminiKey}
+                        onChange={(e) => setByokGeminiKey(e.target.value)}
+                        placeholder="Optional AIza..."
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                        PERSONAL CLIPROXY KEY
+                      </label>
+                      <input
+                        type="password"
+                        value={byokCliProxyKey}
+                        onChange={(e) => setByokCliProxyKey(e.target.value)}
+                        placeholder="Optional CLIProxyAPI key"
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-grid)]">
+                <Link href="/login" className="text-[11px] uppercase text-[var(--ink-secondary)] hover:underline">
+                  &lt;- BACK TO SIGN IN
+                </Link>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="action-cell action-cell--volt px-5 py-2.5 text-xs font-bold uppercase tracking-[0.08em] disabled:opacity-50"
+                >
+                  {submitting ? "[PROVISIONING TENANT...]" : "ACTIVATE WORKSPACE ->"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

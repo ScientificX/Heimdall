@@ -157,18 +157,61 @@ function buildEvaluationSnapshot() {
   fs.mkdirSync(fakeDataDir, { recursive: true });
   fs.symlinkSync(path.join(REPO_ROOT, "node_modules"), path.join(tmpRoot, "node_modules"), "dir");
 
+  const isMultiUser = fs.existsSync(path.join(REAL_DATA_DIR, "system", "users.db"));
+  const origCwd = process.cwd();
+  const origDateNow = Date.now;
+  let dbMod = null;
+
   try {
-    // Copy DB + config + seed_catalog into isolated workspace/data so ./data is untouched
-    for (const file of ["wardrobe.db", "wardrobe.db-wal", "wardrobe.db-shm", "config.json", "seed_catalog.json"]) {
-      const src = path.join(REAL_DATA_DIR, file);
-      if (fs.existsSync(src)) {
-        fs.copyFileSync(src, path.join(fakeDataDir, file));
+    if (isMultiUser) {
+      const fakeSystemDir = path.join(fakeDataDir, "system");
+      const fakeMagioDir = path.join(fakeDataDir, "users", "magio");
+      fs.mkdirSync(fakeSystemDir, { recursive: true });
+      fs.mkdirSync(fakeMagioDir, { recursive: true });
+
+      for (const file of ["users.db", "users.db-wal", "users.db-shm", "global_config.json"]) {
+        const src = path.join(REAL_DATA_DIR, "system", file);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(fakeSystemDir, file));
+        }
       }
-    }
-    for (const dir of ["garments", "lookbooks", "reference"]) {
-      const src = path.join(REAL_DATA_DIR, dir);
-      if (fs.existsSync(src)) {
-        fs.symlinkSync(src, path.join(fakeDataDir, dir), "dir");
+      for (const file of [
+        "wardrobe.db",
+        "wardrobe.db-wal",
+        "wardrobe.db-shm",
+        "config.json",
+        "seed_catalog.json",
+      ]) {
+        const src = path.join(REAL_DATA_DIR, "users", "magio", file);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(fakeMagioDir, file));
+        }
+      }
+      for (const dir of ["garments", "lookbooks", "reference"]) {
+        const src = path.join(REAL_DATA_DIR, "users", "magio", dir);
+        if (fs.existsSync(src)) {
+          fs.symlinkSync(src, path.join(fakeMagioDir, dir), "dir");
+        }
+      }
+    } else {
+      // Copy DB + config + seed_catalog into isolated workspace/data so ./data is untouched
+      for (const file of [
+        "wardrobe.db",
+        "wardrobe.db-wal",
+        "wardrobe.db-shm",
+        "config.json",
+        "seed_catalog.json",
+      ]) {
+        const src = path.join(REAL_DATA_DIR, file);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(fakeDataDir, file));
+        }
+      }
+      for (const dir of ["garments", "lookbooks", "reference"]) {
+        const src = path.join(REAL_DATA_DIR, dir);
+        if (fs.existsSync(src)) {
+          fs.symlinkSync(src, path.join(fakeDataDir, dir), "dir");
+        }
       }
     }
 
@@ -177,6 +220,7 @@ function buildEvaluationSnapshot() {
       path.join(REPO_ROOT, "src/lib/db.ts"),
       path.join(REPO_ROOT, "src/lib/taste-calibrator.ts"),
       path.join(REPO_ROOT, "src/lib/config.ts"),
+      path.join(REPO_ROOT, "src/lib/tenant-context.ts"),
     ];
     execFileSync(
       TSC_BIN,
@@ -200,22 +244,21 @@ function buildEvaluationSnapshot() {
       { cwd: REPO_ROOT, stdio: "pipe" }
     );
 
-    const origCwd = process.cwd();
-    const origDateNow = Date.now;
     process.chdir(fakeWorkspace);
     Date.now = () => FIXED_NOW_MS;
 
-    try {
-      const require = createRequire(import.meta.url);
+    const require = createRequire(import.meta.url);
 
-      const libDir = fs.existsSync(path.join(compileOut, "src/lib/engine.js"))
-        ? path.join(compileOut, "src/lib")
-        : compileOut;
+    const libDir = fs.existsSync(path.join(compileOut, "src/lib/engine.js"))
+      ? path.join(compileOut, "src/lib")
+      : compileOut;
 
-      const dbMod = require(path.join(libDir, "db.js"));
-      const engineMod = require(path.join(libDir, "engine.js"));
-      const calMod = require(path.join(libDir, "taste-calibrator.js"));
+    dbMod = require(path.join(libDir, "db.js"));
+    const engineMod = require(path.join(libDir, "engine.js"));
+    const calMod = require(path.join(libDir, "taste-calibrator.js"));
+    const tenantMod = require(path.join(libDir, "tenant-context.js"));
 
+    const evaluate = () => {
       const garments = dbMod.getAllGarments();
       const lookbooks = dbMod.getAllLookbooks();
       const affinity = dbMod.getPairwiseAffinityMap();
@@ -305,11 +348,30 @@ function buildEvaluationSnapshot() {
         closetAnalytics,
         laneEligibility,
       };
-    } finally {
-      Date.now = origDateNow;
-      process.chdir(origCwd);
+    };
+
+    if (isMultiUser) {
+      return tenantMod.runWithTenant(
+        {
+          id: "usr_magio",
+          slug: "magio",
+          displayName: "Magio",
+          role: "admin",
+          dailyRenderQuota: 50,
+          status: "active",
+        },
+        evaluate
+      );
     }
+    return evaluate();
   } finally {
+    try {
+      dbMod?.closeAllTenantDbs?.();
+    } catch {
+      // ignore
+    }
+    Date.now = origDateNow;
+    process.chdir(origCwd);
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }

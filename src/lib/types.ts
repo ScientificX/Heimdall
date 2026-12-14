@@ -196,6 +196,8 @@ export interface StructuredLogEntry {
   service: string;
   category: string;
   event: string;
+  userId?: string;
+  userSlug?: string;
   ok?: boolean;
   durationMs?: number;
   signatureHash?: string;
@@ -402,6 +404,63 @@ export interface ArchivedFilter {
 }
 
 export type StylePackId = "menswear" | "womenswear" | "unisex";
+
+export type UserRole = "admin" | "member";
+export type UserStatus = "active" | "disabled";
+export type MediaStoreDriver = "r2" | "local";
+
+export interface AuthUser {
+  id: string;
+  slug: string;
+  displayName: string;
+  role: UserRole;
+  dailyRenderQuota: number;
+  status: UserStatus;
+}
+
+export interface CurrentUserPayload extends AuthUser {
+  todaySharedRenders: number;
+  todayByokRenders: number;
+  hasSharedGeminiKey: boolean;
+  hasSharedCliProxyKey: boolean;
+  hasByokGeminiKey: boolean;
+  hasByokCliProxyKey: boolean;
+  mediaStoreDriver: MediaStoreDriver;
+}
+
+export interface GlobalMediaStoreConfig {
+  driver: MediaStoreDriver;
+  r2Bucket: string;
+  r2Endpoint: string;
+  r2Region: string;
+  ramCacheMaxMb: number;
+}
+
+export interface GlobalAuthConfig {
+  sessionTtlDays: number;
+  trustedHeader: string;
+  trustCloudflareAccess: boolean;
+  trustedHeaderUserMap: Record<string, string>;
+  loginRateLimitPer15Min: number;
+  inviteRateLimitPer15Min: number;
+  apiRateLimitPerMin: number;
+}
+
+export interface GlobalConfig {
+  version: number;
+  mediaStore: GlobalMediaStoreConfig;
+  auth: GlobalAuthConfig;
+  logging: LoggingConfig;
+  integrations: {
+    dailyAutoRenderCapDefault: number;
+    imageGen: ImageGenConfig;
+  };
+}
+
+export interface StylePackSummary {
+  id: StylePackId;
+  label: string;
+}
 
 export interface UserProfileConfig {
   displayName: string;

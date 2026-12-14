@@ -1,19 +1,33 @@
 import fs from "node:fs";
 import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
+import { getTodayRenderUsage, incrementRenderUsage } from "./auth";
 import { removeBakeQueueItem } from "./bake-queue";
-import { getCliProxyApiKey, getDataDir, getGeminiApiKey, loadConfig } from "./config";
+import {
+  getCliProxyApiKey,
+  getEffectiveCliProxyApiKey,
+  getEffectiveGeminiApiKey,
+  getGeminiApiKey,
+  isMultiUserInitialized,
+  loadConfig,
+} from "./config";
 import { appendLookbookToSeedCatalog, getTodayLiveRendersCount, saveLookbookEntry } from "./db";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import { logInfo, logWarn } from "./logger";
+import { getMediaStore, normalizeMediaRelPath } from "./media-store";
+import { getCurrentTenant } from "./tenant-context";
 import type { ImageGenProtocol, ImageGenProvider, OutfitSlots } from "./types";
 
-function resolveLocalMediaFile(apiMediaUrl: string): string | null {
+async function resolveLocalMediaFile(apiMediaUrl: string): Promise<string | null> {
   const prefix = "/api/media/";
   if (!apiMediaUrl.startsWith(prefix)) return null;
-  const rel = apiMediaUrl.slice(prefix.length);
-  const full = path.join(getDataDir(), rel);
-  return fs.existsSync(full) ? full : null;
+  const slug = getCurrentTenant()?.slug || "__legacy__";
+  try {
+    const rel = normalizeMediaRelPath(apiMediaUrl.slice(prefix.length));
+    return await getMediaStore().resolveLocalCachePath(slug, rel);
+  } catch {
+    return null;
+  }
 }
 
 function inferMimeType(filePath: string): string {
@@ -367,19 +381,39 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
       reason: "Live lookbook generation is disabled in config.json.",
     };
   }
-  const dailyCap = cfg.integrations.dailyAutoRenderCap;
-  const usedToday = getTodayLiveRendersCount();
-  if (dailyCap > 0 && usedToday >= dailyCap) {
-    return {
-      ready: false,
-      reason: `Daily live render cap reached (${usedToday}/${dailyCap}).`,
-    };
+  const tenant = getCurrentTenant();
+  const provider = cfg.integrations.imageGen.provider;
+  const keySource =
+    provider === "gemini_direct"
+      ? getEffectiveGeminiApiKey().source
+      : getEffectiveCliProxyApiKey().source === "byok"
+        ? "byok"
+        : "shared";
+
+  if (isMultiUserInitialized() && tenant && keySource !== "byok") {
+    const usage = getTodayRenderUsage(tenant.id);
+    if (usage.sharedCount >= tenant.dailyRenderQuota) {
+      return {
+        ready: false,
+        reason: `Daily shared render quota reached (${usage.sharedCount}/${tenant.dailyRenderQuota}). Add a personal BYOK API key in Settings or wait until tomorrow.`,
+      };
+    }
+  } else {
+    const dailyCap = cfg.integrations.dailyAutoRenderCap;
+    const usedToday = getTodayLiveRendersCount();
+    if (dailyCap > 0 && usedToday >= dailyCap) {
+      return {
+        ready: false,
+        reason: `Daily live render cap reached (${usedToday}/${dailyCap}).`,
+      };
+    }
   }
-  if (cfg.integrations.imageGen.provider === "gemini_direct") {
+
+  if (provider === "gemini_direct") {
     if (!getGeminiApiKey()) {
       return {
         ready: false,
-        reason: "No Gemini API key configured in ./data/secrets.local.json.",
+        reason: "No Gemini API key configured (add shared key or personal BYOK key).",
       };
     }
     return { ready: true };
@@ -423,10 +457,42 @@ export async function generateLiveLookbookIfEnabled(
     return { ok: false, reason };
   }
 
+  const tenant = getCurrentTenant();
+  const activeSlug = tenant?.slug || "__legacy__";
+  const imgCfg = cfg.integrations.imageGen;
+  const provider = imgCfg.provider;
+  const model = imgCfg.model || "gemini-3-pro-image-preview";
+  const aspectRatio = imgCfg.aspectRatio || "9:16";
+  const timeoutMs = imgCfg.timeoutMs || 90000;
+
+  const keySource =
+    provider === "gemini_direct"
+      ? getEffectiveGeminiApiKey().source
+      : getEffectiveCliProxyApiKey().source === "byok"
+        ? "byok"
+        : "shared";
+
+  if (isMultiUserInitialized() && tenant && keySource !== "byok") {
+    const usage = getTodayRenderUsage(tenant.id);
+    if (usage.sharedCount >= tenant.dailyRenderQuota) {
+      const reason = `Daily shared render quota reached (${usage.sharedCount}/${tenant.dailyRenderQuota}). Add a personal BYOK key in Settings to keep rendering.`;
+      logWarn({
+        traceId,
+        category: "imgen.gateway",
+        event: "render.blocked",
+        ok: false,
+        signatureHash: hash,
+        error: reason,
+        meta: { usedToday: usage.sharedCount, dailyQuota: tenant.dailyRenderQuota },
+      });
+      return { ok: false, reason };
+    }
+  }
+
   const dailyCap = cfg.integrations.dailyAutoRenderCap;
   const usedToday = getTodayLiveRendersCount();
-  if (dailyCap > 0 && usedToday >= dailyCap) {
-    const reason = `Daily live render cap reached (${usedToday}/${dailyCap}). Increase integrations.dailyAutoRenderCap in config.json or use "+ Queue for Antigravity Bake".`;
+  if (dailyCap > 0 && usedToday >= dailyCap && keySource !== "byok") {
+    const reason = `Daily live render cap reached (${usedToday}/${dailyCap}). Increase integrations.dailyAutoRenderCap in config.json or add a BYOK key.`;
     logWarn({
       traceId,
       category: "imgen.gateway",
@@ -439,16 +505,11 @@ export async function generateLiveLookbookIfEnabled(
     return { ok: false, reason };
   }
 
-  const imgCfg = cfg.integrations.imageGen;
-  const provider = imgCfg.provider;
-  const model = imgCfg.model || "gemini-3-pro-image-preview";
-  const aspectRatio = imgCfg.aspectRatio || "9:16";
-  const timeoutMs = imgCfg.timeoutMs || 90000;
-
-  const refSelfie = path.join(getDataDir(), "reference", "profile_ref.jpg");
+  const store = getMediaStore();
+  const refSelfie = await store.resolveLocalCachePath(activeSlug, "reference/profile_ref.jpg");
   const refImages: { mimeType: string; data: string }[] = [];
 
-  if (fs.existsSync(refSelfie)) {
+  if (refSelfie && fs.existsSync(refSelfie)) {
     refImages.push({
       mimeType: inferMimeType(refSelfie),
       data: fs.readFileSync(refSelfie).toString("base64"),
@@ -457,8 +518,8 @@ export async function generateLiveLookbookIfEnabled(
 
   for (const g of [slots.outerwear, slots.blazer, slots.midLayer, slots.baseTop, slots.trousers, slots.footwear]) {
     if (!g) continue;
-    const f = resolveLocalMediaFile(g.cardImage);
-    if (f) {
+    const f = await resolveLocalMediaFile(g.cardImage);
+    if (f && fs.existsSync(f)) {
       refImages.push({
         mimeType: inferMimeType(f),
         data: fs.readFileSync(f).toString("base64"),
@@ -679,10 +740,11 @@ export async function generateLiveLookbookIfEnabled(
 
   const ext = extFromMimeType(extracted.mimeType);
   const outName = `live_${hash}.${ext}`;
-  const outAbs = path.join(getDataDir(), "lookbooks", outName);
-  fs.mkdirSync(path.dirname(outAbs), { recursive: true });
   const imgBuf = Buffer.from(extracted.data, "base64");
-  fs.writeFileSync(outAbs, imgBuf);
+  await store.putObject(activeSlug, `lookbooks/${outName}`, imgBuf, extracted.mimeType);
+  if (isMultiUserInitialized() && tenant) {
+    incrementRenderUsage(tenant.id, keySource === "byok" ? "byok" : "shared");
+  }
 
   const apiUrl = `/api/media/lookbooks/${outName}`;
   const entry = {

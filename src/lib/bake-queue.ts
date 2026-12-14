@@ -2,17 +2,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDataDir, loadConfig } from "./config";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
+import { getMediaStore, normalizeMediaRelPath } from "./media-store";
+import { getCurrentTenant } from "./tenant-context";
 import type { BakeQueueItem, DayMode, OutfitSlots } from "./types";
 
 function getBakeQueuePath(): string {
   return path.join(getDataDir(), "bake_queue.json");
 }
 
-function resolveCardAbsPath(apiMediaUrl: string): string | null {
+async function resolveCardAbsPath(apiMediaUrl: string): Promise<string | null> {
   const prefix = "/api/media/";
   if (!apiMediaUrl.startsWith(prefix)) return null;
-  const full = path.join(getDataDir(), apiMediaUrl.slice(prefix.length));
-  return fs.existsSync(full) ? full : null;
+  const slug = getCurrentTenant()?.slug || "__legacy__";
+  try {
+    const rel = normalizeMediaRelPath(apiMediaUrl.slice(prefix.length));
+    return await getMediaStore().resolveLocalCachePath(slug, rel);
+  } catch {
+    return null;
+  }
 }
 
 export function getBakeQueue(): BakeQueueItem[] {
@@ -32,7 +39,7 @@ function saveBakeQueue(items: BakeQueueItem[]): void {
   fs.writeFileSync(queuePath, JSON.stringify(items, null, 2), "utf8");
 }
 
-export function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): BakeQueueItem {
+export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): Promise<BakeQueueItem> {
   const signatureHash = computeOutfitHash(slots);
   const garmentList = [
     slots.outerwear,
@@ -45,12 +52,14 @@ export function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): BakeQu
 
   const garmentIds = garmentList.map((g) => g!.id);
   const referencePaths: string[] = [];
-  const profileRef = path.join(getDataDir(), "reference", "profile_ref.jpg");
-  if (fs.existsSync(profileRef)) {
+  const slug = getCurrentTenant()?.slug || "__legacy__";
+  const store = getMediaStore();
+  const profileRef = await store.resolveLocalCachePath(slug, "reference/profile_ref.jpg");
+  if (profileRef) {
     referencePaths.push(profileRef);
   }
   for (const g of garmentList) {
-    const abs = resolveCardAbsPath(g!.cardImage);
+    const abs = await resolveCardAbsPath(g!.cardImage);
     if (abs) referencePaths.push(abs);
   }
 
@@ -86,10 +95,10 @@ export function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): BakeQu
   };
 }
 
-export function queueOutfitForBake(
+export async function queueOutfitForBake(
   slots: OutfitSlots,
   dayMode: DayMode
-): { ok: boolean; item: BakeQueueItem; alreadyQueued: boolean } {
+): Promise<{ ok: boolean; item: BakeQueueItem; alreadyQueued: boolean }> {
   const signatureHash = computeOutfitHash(slots);
   const current = getBakeQueue();
   const existing = current.find((q) => q.signatureHash === signatureHash);
@@ -97,7 +106,7 @@ export function queueOutfitForBake(
     return { ok: true, item: existing, alreadyQueued: true };
   }
 
-  const item = buildBakeQueueItem(slots, dayMode);
+  const item = await buildBakeQueueItem(slots, dayMode);
   saveBakeQueue([item, ...current]);
   return { ok: true, item, alreadyQueued: false };
 }

@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuthUser } from "@/lib/auth";
 import {
   hasOpenSearchSecret,
+  isMultiUserInitialized,
   loadConfig,
+  loadGlobalConfig,
   saveOpenSearchApiKey,
   saveOpenSearchPassword,
 } from "@/lib/config";
@@ -24,120 +27,166 @@ import {
   probeOpenSearch,
   queryOpenSearchLogs,
 } from "@/lib/opensearch-sink";
+import { runWithTenant } from "@/lib/tenant-context";
+
+const ADMIN_LOG_ACTIONS = new Set([
+  "probe_opensearch",
+  "init_opensearch_template",
+  "flush_opensearch",
+  "backfill_opensearch",
+  "save_opensearch_secret",
+  "prune_logs",
+]);
 
 export async function GET(req: NextRequest) {
-  const url = new URL(req.url);
-  const sourceParam = (url.searchParams.get("source") || "auto") as "auto" | "opensearch" | "local";
-  const level = url.searchParams.get("level") || "";
-  const category = url.searchParams.get("category") || "";
-  const traceId = url.searchParams.get("traceId") || "";
-  const q = url.searchParams.get("q") || "";
-  const date = url.searchParams.get("date") || "";
-  const limit = Number(url.searchParams.get("limit") || 100);
-  const download = url.searchParams.get("download") === "1";
+  const auth = requireAuthUser(req);
+  if (auth.response) return auth.response;
 
-  const dates = listLogDates();
+  return runWithTenant(auth.user, async () => {
+    const isAdmin = auth.user.role === "admin";
+    const scopedUserId = isAdmin ? undefined : auth.user.id;
 
-  if (download) {
-    const targetDate = date || dates[0] || new Date().toISOString().slice(0, 10);
-    const filePath = getRawLogFilePath(targetDate);
-    if (!filePath) {
-      return NextResponse.json(
-        { ok: false, error: `No local log file for ${targetDate}` },
-        { status: 404 }
-      );
+    const url = new URL(req.url);
+    const sourceParam = (url.searchParams.get("source") || "auto") as "auto" | "opensearch" | "local";
+    const level = url.searchParams.get("level") || "";
+    const category = url.searchParams.get("category") || "";
+    const traceId = url.searchParams.get("traceId") || "";
+    const q = url.searchParams.get("q") || "";
+    const date = url.searchParams.get("date") || "";
+    const limit = Number(url.searchParams.get("limit") || 100);
+    const download = url.searchParams.get("download") === "1";
+
+    const dates = listLogDates();
+
+    if (download) {
+      const targetDate = date || dates[0] || new Date().toISOString().slice(0, 10);
+      if (isAdmin) {
+        const filePath = getRawLogFilePath(targetDate);
+        if (!filePath) {
+          return NextResponse.json(
+            { ok: false, error: `No local log file for ${targetDate}` },
+            { status: 404 }
+          );
+        }
+        const raw = fs.readFileSync(filePath, "utf8");
+        return new NextResponse(raw, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/x-ndjson; charset=utf-8",
+            "Content-Disposition": `attachment; filename="heimdall-${targetDate}.jsonl"`,
+          },
+        });
+      }
+      const userEntries = readLocalLogsForDate(targetDate, auth.user.id);
+      const raw = userEntries.map((e) => JSON.stringify(e)).join("\n") + (userEntries.length ? "\n" : "");
+      return new NextResponse(raw, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Content-Disposition": `attachment; filename="heimdall-${auth.user.slug}-${targetDate}.jsonl"`,
+        },
+      });
     }
-    const raw = fs.readFileSync(filePath, "utf8");
-    return new NextResponse(raw, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/x-ndjson; charset=utf-8",
-        "Content-Disposition": `attachment; filename="heimdall-${targetDate}.jsonl"`,
-      },
-    });
-  }
 
-  const cfg = loadConfig();
-  const sinkStats = getOpenSearchSinkStats();
-  const wantOpenSearch =
-    sourceParam === "opensearch" ||
-    (sourceParam === "auto" && cfg.logging.opensearch.enabled);
+    const loggingCfg = isMultiUserInitialized()
+      ? loadGlobalConfig().logging
+      : loadConfig().logging;
+    const sinkStats = getOpenSearchSinkStats();
+    const wantOpenSearch =
+      sourceParam === "opensearch" ||
+      (sourceParam === "auto" && loggingCfg.opensearch.enabled);
 
-  let openSearchError: string | undefined;
+    let openSearchError: string | undefined;
 
-  if (wantOpenSearch) {
-    const osRes = await queryOpenSearchLogs({
+    if (wantOpenSearch) {
+      const osRes = await queryOpenSearchLogs({
+        level: level || undefined,
+        category: category || undefined,
+        traceId: traceId || undefined,
+        q: q || undefined,
+        date: date || undefined,
+        limit,
+        userId: scopedUserId,
+      });
+      if (osRes.ok) {
+        return NextResponse.json({
+          ok: true,
+          source: "opensearch",
+          entries: osRes.entries,
+          total: osRes.total,
+          stats: osRes.stats,
+          dates,
+          sinkStats: isAdmin ? sinkStats : undefined,
+          hasOpenSearchSecret: isAdmin ? hasOpenSearchSecret() : false,
+        });
+      }
+      openSearchError = osRes.error;
+      if (sourceParam === "opensearch") {
+        return NextResponse.json(
+          {
+            ok: false,
+            source: "opensearch",
+            error: osRes.error || "OpenSearch query failed",
+            entries: [],
+            total: 0,
+            stats: osRes.stats,
+            dates,
+            sinkStats: isAdmin ? sinkStats : undefined,
+            hasOpenSearchSecret: isAdmin ? hasOpenSearchSecret() : false,
+          },
+          { status: 502 }
+        );
+      }
+    }
+
+    const localRes = readLocalLogs({
       level: level || undefined,
       category: category || undefined,
       traceId: traceId || undefined,
       q: q || undefined,
       date: date || undefined,
       limit,
+      userId: scopedUserId,
     });
-    if (osRes.ok) {
-      return NextResponse.json({
-        ok: true,
-        source: "opensearch",
-        entries: osRes.entries,
-        total: osRes.total,
-        stats: osRes.stats,
-        dates,
-        sinkStats,
-        hasOpenSearchSecret: hasOpenSearchSecret(),
-      });
-    }
-    openSearchError = osRes.error;
-    if (sourceParam === "opensearch") {
-      return NextResponse.json(
-        {
-          ok: false,
-          source: "opensearch",
-          error: osRes.error || "OpenSearch query failed",
-          entries: [],
-          total: 0,
-          stats: osRes.stats,
-          dates,
-          sinkStats,
-          hasOpenSearchSecret: hasOpenSearchSecret(),
-        },
-        { status: 502 }
-      );
-    }
-  }
 
-  const localRes = readLocalLogs({
-    level: level || undefined,
-    category: category || undefined,
-    traceId: traceId || undefined,
-    q: q || undefined,
-    date: date || undefined,
-    limit,
-  });
-
-  return NextResponse.json({
-    ok: true,
-    source: "local",
-    openSearchError,
-    entries: localRes.entries,
-    total: localRes.total,
-    stats: localRes.stats,
-    dates,
-    sinkStats,
-    hasOpenSearchSecret: hasOpenSearchSecret(),
+    return NextResponse.json({
+      ok: true,
+      source: "local",
+      openSearchError,
+      entries: localRes.entries,
+      total: localRes.total,
+      stats: localRes.stats,
+      dates,
+      sinkStats: isAdmin ? sinkStats : undefined,
+      hasOpenSearchSecret: isAdmin ? hasOpenSearchSecret() : false,
+    });
   });
 }
 
 export async function POST(req: NextRequest) {
-  const reqTraceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
-  try {
-    const body = await req.json();
-    const action = String(body?.action || "");
+  const auth = requireAuthUser(req);
+  if (auth.response) return auth.response;
 
-    if (action === "client_error") {
-      const cfg = loadConfig();
-      if (!cfg.logging.captureClientErrors) {
-        return NextResponse.json({ ok: true, ignored: true });
+  return runWithTenant(auth.user, async () => {
+    const reqTraceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
+    try {
+      const body = await req.json();
+      const action = String(body?.action || "");
+
+      if (ADMIN_LOG_ACTIONS.has(action) && auth.user.role !== "admin") {
+        return NextResponse.json(
+          { ok: false, error: "Administrator access required for OpenSearch/log management" },
+          { status: 403 }
+        );
       }
+
+      if (action === "client_error") {
+        const loggingCfg = isMultiUserInitialized()
+          ? loadGlobalConfig().logging
+          : loadConfig().logging;
+        if (!loggingCfg.captureClientErrors) {
+          return NextResponse.json({ ok: true, ignored: true });
+        }
       logWarn({
         traceId: String(body.traceId || reqTraceId),
         category: "client.errors",
@@ -291,10 +340,11 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ ok: false, error: "Unknown logs action" }, { status: 400 });
-  } catch (err) {
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Logs API error" },
-      { status: 500 }
-    );
-  }
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : "Logs API error" },
+        { status: 500 }
+      );
+    }
+  });
 }

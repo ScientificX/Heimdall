@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { ArchivedQueuePanel } from "@/components/ArchivedQueuePanel";
 import { ClosetAndSimulator } from "@/components/ClosetAndSimulator";
 import { ControlPlaneView } from "@/components/ControlPlaneView";
@@ -28,6 +29,7 @@ import type {
   BakeQueueItem,
   CalibrationLaneId,
   CalibrationOverviewPayload,
+  CurrentUserPayload,
   DailyForecastSummary,
   DayMode,
   FormalityCombinationAudit,
@@ -46,6 +48,7 @@ const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string;
 ];
 
 interface AppStatePayload {
+  currentUser?: CurrentUserPayload;
   config: AppConfig;
   hasGeminiKey: boolean;
   hasCliProxyKey: boolean;
@@ -202,6 +205,10 @@ export default function HomePage() {
         if (temp !== "") params.set("tempOverride", temp);
         if (rain !== "") params.set("rainOverride", rain);
         const res = await fetch(`/api/state?${params.toString()}`, { cache: "no-store" });
+        if (res.status === 401) {
+          if (typeof window !== "undefined") window.location.assign("/login");
+          return;
+        }
         const data: AppStatePayload = await res.json();
         if (!hydratedRef.current && data?.config?.features) {
           applyConfigDefaults({
@@ -270,9 +277,15 @@ export default function HomePage() {
     if (rainOverride !== "") params.set("rainOverride", rainOverride);
 
     fetch(`/api/state?${params.toString()}`, { cache: "no-store", signal: ctrl.signal })
-      .then((r) => r.json())
+      .then((r) => {
+        if (r.status === 401) {
+          if (typeof window !== "undefined") window.location.assign("/login");
+          return null;
+        }
+        return r.json();
+      })
       .then((slim) => {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || !slim) return;
         clientCacheRef.current.set(key, slim);
         setState((prev) =>
           prev
@@ -332,6 +345,10 @@ export default function HomePage() {
         },
         body: JSON.stringify(payload),
       });
+      if (res.status === 401) {
+        if (typeof window !== "undefined") window.location.assign("/login");
+        return { ok: false, error: "Session expired", traceId: clientTraceId };
+      }
       const data = await res.json();
       const effectiveTraceId = String(data?.traceId || res.headers.get("X-Heimdall-Trace-Id") || clientTraceId);
 
@@ -1084,6 +1101,26 @@ export default function HomePage() {
               <span className="hidden sm:inline">{theme === "light" ? "[DARK]" : "[LIGHT]"}</span>
             </button>
 
+            {/* Tenant Badge & Admin Governance Link */}
+            {state?.currentUser && (
+              <span
+                title={`Signed in as ${state.currentUser.displayName} (@${state.currentUser.slug})`}
+                className="hidden lg:inline-flex items-center min-h-[30px] sm:min-h-[32px] px-2 py-1 border border-[var(--border-grid)] bg-[var(--bg-void)] text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--ink-secondary)] whitespace-nowrap"
+              >
+                {state.currentUser.displayName}
+              </span>
+            )}
+            {state?.currentUser?.role === "admin" && state.currentUser.slug !== "__legacy__" && (
+              <Link
+                href="/admin"
+                aria-label="Admin Console"
+                title="Admin Governance, Users & Invites"
+                className="min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--signal-primary-ink)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[#090A0D] text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap inline-flex items-center"
+              >
+                [ADM]
+              </Link>
+            )}
+
             {/* Settings Trigger Cell */}
             <button
               type="button"
@@ -1098,6 +1135,21 @@ export default function HomePage() {
             >
               [CFG]
             </button>
+
+            {state?.currentUser && state.currentUser.slug !== "__legacy__" && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await fetch("/api/auth/logout", { method: "POST" });
+                  window.location.assign("/login");
+                }}
+                aria-label="Sign out"
+                title={`Sign out (${state.currentUser.displayName})`}
+                className="min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:bg-[var(--signal-crimson)] hover:text-white hover:border-[#090A0D] text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap"
+              >
+                [OUT]
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -1816,6 +1868,7 @@ export default function HomePage() {
 
         {tab === "config" && (
           <ControlPlaneView
+            currentUser={state.currentUser}
             config={config}
             theme={theme}
             onToggleTheme={toggleTheme}
@@ -1849,6 +1902,10 @@ export default function HomePage() {
                   config: {
                     ...prev.config,
                     ...configPatch,
+                    userProfile: {
+                      ...prev.config.userProfile,
+                      ...(configPatch.userProfile || {}),
+                    },
                     features: { ...prev.config.features, ...(configPatch.features || {}) },
                     location: { ...prev.config.location, ...(configPatch.location || {}) },
                     integrations: {
@@ -1879,12 +1936,14 @@ export default function HomePage() {
                 })
               );
             }}
-            onSaveApiKey={async (apiKey, keyType) => {
+            onSaveApiKey={async (apiKey, keyType, scope) => {
+              const targetLabel =
+                scope === "system" ? "./data/system/secrets.local.json" : "personal BYOK secrets";
               await postAction(
-                { action: "save_api_key", apiKey, keyType },
+                { action: "save_api_key", apiKey, keyType, scope },
                 keyType === "cli_proxy"
-                  ? "Saved CLIProxyAPI key to ./data/secrets.local.json"
-                  : "Saved Gemini API key to ./data/secrets.local.json"
+                  ? `Saved CLIProxyAPI key to ${targetLabel}`
+                  : `Saved Gemini API key to ${targetLabel}`
               );
             }}
             onProbeGateway={async (override) => {

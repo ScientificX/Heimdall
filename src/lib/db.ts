@@ -14,34 +14,92 @@ import type {
   TasteDuelChoice,
 } from "./types";
 
-let dbInstance: DatabaseSync | null = null;
-let dbRevision = 1;
-let lastSeedMtimeMs = 0;
-let lastTimerCheckMs = 0;
-
-let garmentsCache: Garment[] | null = null;
-let lookbooksCache: LookbookEntry[] | null = null;
-let affinityCache: Map<string, number> | null = null;
-let archivedCache: ArchivedCombination[] | null = null;
-
-export function getDbRevision(): number {
-  return dbRevision;
+interface TenantDbContext {
+  dataDir: string;
+  db: DatabaseSync;
+  revision: number;
+  lastSeedMtimeMs: number;
+  lastTimerCheckMs: number;
+  garmentsCache: Garment[] | null;
+  lookbooksCache: LookbookEntry[] | null;
+  affinityCache: Map<string, number> | null;
+  archivedCache: ArchivedCombination[] | null;
 }
 
-export function invalidateDbCache(): void {
-  dbRevision += 1;
-  garmentsCache = null;
-  lookbooksCache = null;
-  affinityCache = null;
-  archivedCache = null;
-}
+const TENANT_POOL_GLOBAL = "__heimdallTenantDbPool";
+const MAX_OPEN_TENANT_DBS = 16;
 
-export function getDb(): DatabaseSync {
-  if (dbInstance) {
-    syncCatalogFromSeedIfChanged(dbInstance);
-    return dbInstance;
+function getTenantDbPool(): Map<string, TenantDbContext> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, TenantDbContext> | undefined
+  >;
+  if (!g[TENANT_POOL_GLOBAL]) {
+    g[TENANT_POOL_GLOBAL] = new Map();
   }
-  const dataDir = getDataDir();
+  return g[TENANT_POOL_GLOBAL]!;
+}
+
+function invalidateContextCaches(ctx: TenantDbContext): void {
+  ctx.revision += 1;
+  ctx.garmentsCache = null;
+  ctx.lookbooksCache = null;
+  ctx.affinityCache = null;
+  ctx.archivedCache = null;
+}
+
+export function closeTenantDb(dataDir: string): void {
+  const key = path.resolve(dataDir);
+  const pool = getTenantDbPool();
+  const ctx = pool.get(key);
+  if (ctx) {
+    pool.delete(key);
+    try {
+      ctx.db.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+export function closeAllTenantDbs(): void {
+  const pool = getTenantDbPool();
+  for (const ctx of pool.values()) {
+    try {
+      ctx.db.close();
+    } catch {
+      // ignore close error
+    }
+  }
+  pool.clear();
+}
+
+function getTenantContext(): TenantDbContext {
+  const dataDir = path.resolve(getDataDir());
+  const pool = getTenantDbPool();
+  const existing = pool.get(dataDir);
+  if (existing) {
+    pool.delete(dataDir);
+    pool.set(dataDir, existing);
+    syncCatalogFromSeedIfChanged(existing);
+    return existing;
+  }
+
+  if (pool.size >= MAX_OPEN_TENANT_DBS) {
+    const oldestKey = pool.keys().next().value;
+    if (oldestKey) {
+      const oldest = pool.get(oldestKey);
+      pool.delete(oldestKey);
+      if (oldest) {
+        try {
+          oldest.db.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   fs.mkdirSync(dataDir, { recursive: true });
   const dbPath = path.join(dataDir, "wardrobe.db");
   const db = new DatabaseSync(dbPath);
@@ -173,17 +231,42 @@ export function getDb(): DatabaseSync {
     UPDATE garments SET suit_group = 'navy_tailored_suit'
       WHERE suit_group IS NULL AND id IN ('zip_037', 'zip_023', 'zip_063');
   `);
-  dbInstance = db;
-  syncCatalogFromSeedIfChanged(db);
-  return db;
+
+  const ctx: TenantDbContext = {
+    dataDir,
+    db,
+    revision: 1,
+    lastSeedMtimeMs: 0,
+    lastTimerCheckMs: 0,
+    garmentsCache: null,
+    lookbooksCache: null,
+    affinityCache: null,
+    archivedCache: null,
+  };
+  pool.set(dataDir, ctx);
+  syncCatalogFromSeedIfChanged(ctx);
+  return ctx;
 }
 
-function syncCatalogFromSeedIfChanged(db: DatabaseSync): void {
-  const seedPath = path.join(getDataDir(), "seed_catalog.json");
+export function getDbRevision(): number {
+  return getTenantContext().revision;
+}
+
+export function invalidateDbCache(): void {
+  invalidateContextCaches(getTenantContext());
+}
+
+export function getDb(): DatabaseSync {
+  return getTenantContext().db;
+}
+
+function syncCatalogFromSeedIfChanged(ctx: TenantDbContext): void {
+  const { db, dataDir } = ctx;
+  const seedPath = path.join(dataDir, "seed_catalog.json");
   if (!fs.existsSync(seedPath)) return;
   try {
     const stat = fs.statSync(seedPath);
-    if (lastSeedMtimeMs > 0 && stat.mtimeMs === lastSeedMtimeMs) return;
+    if (ctx.lastSeedMtimeMs > 0 && stat.mtimeMs === ctx.lastSeedMtimeMs) return;
 
     const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
     const items: Garment[] = Array.isArray(raw.garments) ? raw.garments : [];
@@ -265,7 +348,7 @@ function syncCatalogFromSeedIfChanged(db: DatabaseSync): void {
       );
     }
     db.exec("COMMIT");
-    if (lastSeedMtimeMs === 0) {
+    if (ctx.lastSeedMtimeMs === 0) {
       logInfo({
         category: "db.lifecycle",
         event: "seed.hydrated",
@@ -273,8 +356,8 @@ function syncCatalogFromSeedIfChanged(db: DatabaseSync): void {
         meta: { garments: items.length, lookbooks: lookbooks.length },
       });
     }
-    lastSeedMtimeMs = stat.mtimeMs;
-    invalidateDbCache();
+    ctx.lastSeedMtimeMs = stat.mtimeMs;
+    invalidateContextCaches(ctx);
   } catch (err) {
     logError({
       category: "db.lifecycle",
@@ -336,11 +419,12 @@ function rowToGarment(r: Record<string, unknown>): Garment {
 
 /** Auto-advance time-elapsed airing_rest and hang_drying timers (throttled to once every 30s) */
 export function advanceLaundryTimers(force = false): void {
+  const ctx = getTenantContext();
   const nowMs = Date.now();
-  if (!force && nowMs - lastTimerCheckMs < 30_000) return;
-  lastTimerCheckMs = nowMs;
+  if (!force && nowMs - ctx.lastTimerCheckMs < 30_000) return;
+  ctx.lastTimerCheckMs = nowMs;
 
-  const db = getDb();
+  const db = ctx.db;
   const nowIso = new Date(nowMs).toISOString();
   const dryingRows = db
     .prepare(
@@ -366,15 +450,15 @@ export function advanceLaundryTimers(force = false): void {
 }
 
 export function getAllGarments(): Garment[] {
-  const db = getDb();
+  const ctx = getTenantContext();
   advanceLaundryTimers();
-  if (garmentsCache) return garmentsCache;
-  const rows = db.prepare("SELECT * FROM garments ORDER BY category, formality DESC, name ASC").all() as Record<
+  if (ctx.garmentsCache) return ctx.garmentsCache;
+  const rows = ctx.db.prepare("SELECT * FROM garments ORDER BY category, formality DESC, name ASC").all() as Record<
     string,
     unknown
   >[];
-  garmentsCache = rows.map(rowToGarment);
-  return garmentsCache;
+  ctx.garmentsCache = rows.map(rowToGarment);
+  return ctx.garmentsCache;
 }
 
 export function getBudgetForGarment(g: Garment) {
@@ -482,14 +566,14 @@ export function recordThermalFeedback(feedback: "too_cold" | "just_right" | "too
 }
 
 export function getPairwiseAffinityMap(): Map<string, number> {
-  const db = getDb();
-  if (affinityCache) return affinityCache;
-  const rows = db.prepare("SELECT pair_key, score FROM pairwise_affinity").all() as {
+  const ctx = getTenantContext();
+  if (ctx.affinityCache) return ctx.affinityCache;
+  const rows = ctx.db.prepare("SELECT pair_key, score FROM pairwise_affinity").all() as {
     pair_key: string;
     score: number;
   }[];
-  affinityCache = new Map(rows.map((r) => [r.pair_key, Number(r.score)]));
-  return affinityCache;
+  ctx.affinityCache = new Map(rows.map((r) => [r.pair_key, Number(r.score)]));
+  return ctx.affinityCache;
 }
 
 export interface LookbookEntry {
@@ -502,10 +586,10 @@ export interface LookbookEntry {
 }
 
 export function getAllLookbooks(): LookbookEntry[] {
-  const db = getDb();
-  if (lookbooksCache) return lookbooksCache;
-  const rows = db.prepare("SELECT * FROM lookbooks").all() as Record<string, unknown>[];
-  lookbooksCache = rows.map((r) => ({
+  const ctx = getTenantContext();
+  if (ctx.lookbooksCache) return ctx.lookbooksCache;
+  const rows = ctx.db.prepare("SELECT * FROM lookbooks").all() as Record<string, unknown>[];
+  ctx.lookbooksCache = rows.map((r) => ({
     id: String(r.id),
     signatureHash: r.signature_hash ? String(r.signature_hash) : null,
     semanticKey: String(r.semantic_key),
@@ -513,7 +597,7 @@ export function getAllLookbooks(): LookbookEntry[] {
     title: String(r.title),
     garmentIds: JSON.parse(String(r.garment_ids_json || "[]")),
   }));
-  return lookbooksCache;
+  return ctx.lookbooksCache;
 }
 
 export function saveLookbookEntry(entry: LookbookEntry): void {
@@ -555,9 +639,10 @@ export function appendLookbookToSeedCatalog(entry: LookbookEntry): void {
       list.push(entry);
     }
     raw.lookbooks = list;
+    const ctx = getTenantContext();
     fs.writeFileSync(seedPath, JSON.stringify(raw, null, 2), "utf8");
-    lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
-    invalidateDbCache();
+    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+    invalidateContextCaches(ctx);
   } catch (err) {
     logError({
       category: "db.lifecycle",
@@ -677,12 +762,12 @@ export function updateGarmentFields(
 }
 
 export function getAllArchivedCombinations(): ArchivedCombination[] {
-  const db = getDb();
-  if (archivedCache) return archivedCache;
-  const rows = db
+  const ctx = getTenantContext();
+  if (ctx.archivedCache) return ctx.archivedCache;
+  const rows = ctx.db
     .prepare("SELECT * FROM archived_combinations ORDER BY archived_at DESC")
     .all() as Record<string, unknown>[];
-  archivedCache = rows.map((r) => ({
+  ctx.archivedCache = rows.map((r) => ({
     signatureHash: String(r.signature_hash),
     twinSignature: String(r.twin_signature || ""),
     semanticKey: String(r.semantic_key || ""),
@@ -693,7 +778,7 @@ export function getAllArchivedCombinations(): ArchivedCombination[] {
     reason: String(r.reason || ""),
     archivedAt: String(r.archived_at || ""),
   }));
-  return archivedCache;
+  return ctx.archivedCache;
 }
 
 export function getArchivedCombinationFilter(): ArchivedFilter {

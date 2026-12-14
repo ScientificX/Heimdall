@@ -1,9 +1,12 @@
 import http from "node:http";
 import https from "node:https";
 import {
+  DEFAULT_CONFIG,
   getOpenSearchApiKey,
   getOpenSearchPassword,
+  isMultiUserInitialized,
   loadConfig,
+  loadGlobalConfig,
 } from "./config";
 import type {
   OpenSearchConfig,
@@ -60,7 +63,14 @@ export function resolveOpenSearchBaseUrl(rawUrl: string): string {
 }
 
 function resolveEffectiveOsConfig(override?: Partial<OpenSearchConfig>): OpenSearchConfig {
-  const base = loadConfig().logging.opensearch;
+  let base = DEFAULT_CONFIG.logging.opensearch;
+  try {
+    base = isMultiUserInitialized()
+      ? loadGlobalConfig().logging.opensearch
+      : loadConfig().logging.opensearch;
+  } catch {
+    base = DEFAULT_CONFIG.logging.opensearch;
+  }
   const merged = { ...base, ...(override || {}) };
   return {
     ...merged,
@@ -194,7 +204,7 @@ function buildBulkNdjson(entries: StructuredLogEntry[], prefix: string): string 
 function scheduleFlush(): void {
   const st = getSinkState();
   if (st.flushTimer) return;
-  const cfg = loadConfig().logging.opensearch;
+  const cfg = resolveEffectiveOsConfig();
   const delay = Math.max(500, cfg.flushIntervalMs || 3000);
   st.flushTimer = setTimeout(() => {
     st.flushTimer = null;
@@ -384,6 +394,8 @@ export async function ensureOpenSearchTemplate(override?: Partial<OpenSearchConf
           "@timestamp": { type: "date" },
           eventId: { type: "keyword" },
           traceId: { type: "keyword" },
+          userId: { type: "keyword" },
+          userSlug: { type: "keyword" },
           level: { type: "keyword" },
           service: { type: "keyword" },
           category: { type: "keyword" },
@@ -495,6 +507,7 @@ export async function queryOpenSearchLogs(params: {
   q?: string;
   date?: string;
   limit?: number;
+  userId?: string;
 }): Promise<{
   ok: boolean;
   entries: StructuredLogEntry[];
@@ -511,7 +524,13 @@ export async function queryOpenSearchLogs(params: {
   const limit = Math.min(300, Math.max(1, params.limit || 100));
   const must: Record<string, unknown>[] = [];
   const filter: Record<string, unknown>[] = [];
+  const userScopeFilter: Record<string, unknown>[] = params.userId
+    ? [{ term: { userId: params.userId } }]
+    : [];
 
+  if (params.userId) {
+    filter.push({ term: { userId: params.userId } });
+  }
   if (params.level) {
     filter.push({ term: { level: params.level } });
   }
@@ -557,6 +576,7 @@ export async function queryOpenSearchLogs(params: {
         filter: {
           bool: {
             filter: [
+              ...userScopeFilter,
               { term: { level: "error" } },
               { range: { "@timestamp": { gte: since24h } } },
             ],
@@ -567,6 +587,7 @@ export async function queryOpenSearchLogs(params: {
         filter: {
           bool: {
             filter: [
+              ...userScopeFilter,
               { term: { category: "imgen.gateway" } },
               { term: { event: "render.complete" } },
               { range: { "@timestamp": { gte: `${todayPrefix}T00:00:00.000Z` } } },
@@ -578,6 +599,7 @@ export async function queryOpenSearchLogs(params: {
         filter: {
           bool: {
             filter: [
+              ...userScopeFilter,
               { term: { category: "antigravity.bridge" } },
               { term: { event: "dispatch.success" } },
               { range: { "@timestamp": { gte: since24h } } },
@@ -589,6 +611,7 @@ export async function queryOpenSearchLogs(params: {
         filter: {
           bool: {
             filter: [
+              ...userScopeFilter,
               { term: { category: "imgen.gateway" } },
               { term: { event: "render.complete" } },
               { range: { "@timestamp": { gte: since24h } } },

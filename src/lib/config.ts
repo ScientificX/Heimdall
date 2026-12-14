@@ -1,11 +1,69 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { AppConfig, LaneTasteWeights, StyleLaneId, TasteProfileConfig } from "./types";
+import { getCurrentTenant } from "./tenant-context";
+import type {
+  AppConfig,
+  GlobalConfig,
+  LaneTasteWeights,
+  StyleLaneId,
+  TasteProfileConfig,
+} from "./types";
 import { DEFAULT_LANE_WEIGHTS, STYLE_LANE_IDS } from "./taste-lanes";
 
-export function getDataDir(): string {
-  return path.join(process.cwd(), "data");
+const USER_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+/** Returns the root `./data` directory (overridable via `HEIMDALL_DATA_DIR`). */
+export function getRootDataDir(): string {
+  return path.resolve(process.env.HEIMDALL_DATA_DIR || path.join(process.cwd(), "data"));
+}
+
+export function getSystemDir(): string {
+  return path.join(getRootDataDir(), "system");
+}
+
+export function getUsersRootDir(): string {
+  return path.join(getRootDataDir(), "users");
+}
+
+export function getMediaCacheRootDir(): string {
+  return path.join(getRootDataDir(), "cache", "media");
+}
+
+export function validateUserSlug(slug: string): string {
+  const clean = String(slug || "").trim().toLowerCase();
+  if (!USER_SLUG_RE.test(clean)) {
+    throw new Error(`Invalid user slug: ${slug}`);
+  }
+  return clean;
+}
+
+export function getUserDataDir(slug: string): string {
+  return path.join(getUsersRootDir(), validateUserSlug(slug));
+}
+
+export function isMultiUserInitialized(): boolean {
+  return fs.existsSync(path.join(getSystemDir(), "users.db"));
+}
+
+/**
+ * Resolves the active data directory for the current tenant (or legacy root when
+ * unmigrated). Fails closed in multi-user mode when no tenant context is active.
+ */
+export function getDataDir(tenantSlug?: string): string {
+  if (tenantSlug) {
+    if (tenantSlug === "__legacy__") return getRootDataDir();
+    return getUserDataDir(tenantSlug);
+  }
+  const active = getCurrentTenant();
+  if (active) {
+    if (active.slug === "__legacy__") return getRootDataDir();
+    return getUserDataDir(active.slug);
+  }
+  if (!isMultiUserInitialized()) {
+    return getRootDataDir();
+  }
+  throw new Error("Tenant context required in multi-user mode");
 }
 
 const CareBudgetSchema = z.object({
@@ -318,29 +376,223 @@ export const DEFAULT_CONFIG: AppConfig = {
   },
 };
 
-let cachedConfig: AppConfig | null = null;
-let cachedMtimeMs = 0;
+const CONFIG_CACHE_GLOBAL = "__heimdallConfigCache";
+const GLOBAL_CONFIG_CACHE_GLOBAL = "__heimdallGlobalConfigCache";
 
-export function getConfigPath(): string {
-  return path.join(getDataDir(), "config.json");
+function getConfigCacheMap(): Map<string, { cfg: AppConfig; mtimeMs: number }> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, { cfg: AppConfig; mtimeMs: number }> | undefined
+  >;
+  if (!g[CONFIG_CACHE_GLOBAL]) {
+    g[CONFIG_CACHE_GLOBAL] = new Map();
+  }
+  return g[CONFIG_CACHE_GLOBAL]!;
 }
 
-export function getSecretsPath(): string {
-  return path.join(getDataDir(), "secrets.local.json");
+export const GlobalConfigSchema = z.object({
+  version: z.number().default(1),
+  mediaStore: z
+    .object({
+      driver: z.enum(["r2", "local"]).default("r2"),
+      r2Bucket: z.string().default("heimdall"),
+      r2Endpoint: z.string().default(""),
+      r2Region: z.string().default("auto"),
+      ramCacheMaxMb: z.number().int().min(16).max(1024).default(128),
+    })
+    .default({
+      driver: "r2",
+      r2Bucket: "heimdall",
+      r2Endpoint: "",
+      r2Region: "auto",
+      ramCacheMaxMb: 128,
+    }),
+  auth: z
+    .object({
+      sessionTtlDays: z.number().int().min(1).max(365).default(30),
+      trustedHeader: z.string().default(""),
+      trustCloudflareAccess: z.boolean().default(false),
+      trustedHeaderUserMap: z.record(z.string(), z.string()).default({}),
+      loginRateLimitPer15Min: z.number().int().min(3).max(200).default(15),
+      inviteRateLimitPer15Min: z.number().int().min(3).max(200).default(15),
+      apiRateLimitPerMin: z.number().int().min(20).max(2000).default(240),
+    })
+    .default({
+      sessionTtlDays: 30,
+      trustedHeader: "",
+      trustCloudflareAccess: false,
+      trustedHeaderUserMap: {},
+      loginRateLimitPer15Min: 15,
+      inviteRateLimitPer15Min: 15,
+      apiRateLimitPerMin: 240,
+    }),
+  logging: LoggingConfigSchema.default(DEFAULT_CONFIG.logging),
+  integrations: z
+    .object({
+      dailyAutoRenderCapDefault: z.number().int().min(0).max(100).default(5),
+      imageGen: ImageGenConfigSchema.default(DEFAULT_CONFIG.integrations.imageGen),
+    })
+    .default({
+      dailyAutoRenderCapDefault: 5,
+      imageGen: DEFAULT_CONFIG.integrations.imageGen,
+    }),
+});
+
+export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
+  version: 1,
+  mediaStore: {
+    driver: "r2",
+    r2Bucket: "heimdall",
+    r2Endpoint: "",
+    r2Region: "auto",
+    ramCacheMaxMb: 128,
+  },
+  auth: {
+    sessionTtlDays: 30,
+    trustedHeader: "",
+    trustCloudflareAccess: false,
+    trustedHeaderUserMap: {},
+    loginRateLimitPer15Min: 15,
+    inviteRateLimitPer15Min: 15,
+    apiRateLimitPerMin: 240,
+  },
+  logging: DEFAULT_CONFIG.logging,
+  integrations: {
+    dailyAutoRenderCapDefault: 5,
+    imageGen: DEFAULT_CONFIG.integrations.imageGen,
+  },
+};
+
+export function getGlobalConfigPath(): string {
+  return path.join(getSystemDir(), "global_config.json");
 }
 
-export function loadConfig(): AppConfig {
-  const cfgPath = getConfigPath();
+export function loadGlobalConfig(): GlobalConfig {
+  const cfgPath = getGlobalConfigPath();
+  const g = globalThis as unknown as Record<
+    string,
+    { path: string; mtimeMs: number; cfg: GlobalConfig } | undefined
+  >;
+  try {
+    if (!fs.existsSync(cfgPath)) {
+      return DEFAULT_GLOBAL_CONFIG;
+    }
+    const stat = fs.statSync(cfgPath);
+    const cached = g[GLOBAL_CONFIG_CACHE_GLOBAL];
+    if (cached && cached.path === cfgPath && cached.mtimeMs === stat.mtimeMs) {
+      return cached.cfg;
+    }
+    const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    const parsed = GlobalConfigSchema.parse({
+      ...DEFAULT_GLOBAL_CONFIG,
+      ...raw,
+      mediaStore: { ...DEFAULT_GLOBAL_CONFIG.mediaStore, ...(raw.mediaStore || {}) },
+      auth: { ...DEFAULT_GLOBAL_CONFIG.auth, ...(raw.auth || {}) },
+      logging: {
+        ...DEFAULT_GLOBAL_CONFIG.logging,
+        ...(raw.logging || {}),
+        opensearch: {
+          ...DEFAULT_GLOBAL_CONFIG.logging.opensearch,
+          ...(raw.logging?.opensearch || {}),
+        },
+      },
+      integrations: {
+        ...DEFAULT_GLOBAL_CONFIG.integrations,
+        ...(raw.integrations || {}),
+        imageGen: {
+          ...DEFAULT_GLOBAL_CONFIG.integrations.imageGen,
+          ...(raw.integrations?.imageGen || {}),
+        },
+      },
+    });
+    g[GLOBAL_CONFIG_CACHE_GLOBAL] = { path: cfgPath, mtimeMs: stat.mtimeMs, cfg: parsed };
+    return parsed;
+  } catch {
+    return DEFAULT_GLOBAL_CONFIG;
+  }
+}
+
+export function saveGlobalConfig(partial: Partial<GlobalConfig>): GlobalConfig {
+  const current = loadGlobalConfig();
+  const merged = GlobalConfigSchema.parse({
+    ...current,
+    ...partial,
+    mediaStore: { ...current.mediaStore, ...(partial.mediaStore || {}) },
+    auth: { ...current.auth, ...(partial.auth || {}) },
+    logging: {
+      ...current.logging,
+      ...(partial.logging || {}),
+      opensearch: {
+        ...current.logging.opensearch,
+        ...(partial.logging?.opensearch || {}),
+      },
+    },
+    integrations: {
+      ...current.integrations,
+      ...(partial.integrations || {}),
+      imageGen: {
+        ...current.integrations.imageGen,
+        ...(partial.integrations?.imageGen || {}),
+      },
+    },
+  });
+  const cfgPath = getGlobalConfigPath();
+  fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+  fs.writeFileSync(cfgPath, JSON.stringify(merged, null, 2), "utf8");
+  const g = globalThis as unknown as Record<
+    string,
+    { path: string; mtimeMs: number; cfg: GlobalConfig } | undefined
+  >;
+  g[GLOBAL_CONFIG_CACHE_GLOBAL] = {
+    path: cfgPath,
+    mtimeMs: fs.statSync(cfgPath).mtimeMs,
+    cfg: merged,
+  };
+  return merged;
+}
+
+export function getConfigPath(tenantSlug?: string): string {
+  return path.join(getDataDir(tenantSlug), "config.json");
+}
+
+export function getSystemSecretsPath(): string {
+  const sysPath = path.join(getSystemDir(), "secrets.local.json");
+  if (isMultiUserInitialized() || fs.existsSync(sysPath)) {
+    return sysPath;
+  }
+  return path.join(getRootDataDir(), "secrets.local.json");
+}
+
+export function getUserSecretsPath(tenantSlug?: string): string {
+  if (tenantSlug && tenantSlug !== "__legacy__") {
+    return path.join(getUserDataDir(tenantSlug), "secrets.local.json");
+  }
+  const active = getCurrentTenant();
+  if (active && active.slug !== "__legacy__") {
+    return path.join(getUserDataDir(active.slug), "secrets.local.json");
+  }
+  return path.join(getRootDataDir(), "secrets.local.json");
+}
+
+export function getSecretsPath(tenantSlug?: string): string {
+  return getUserSecretsPath(tenantSlug);
+}
+
+export function loadConfig(tenantSlug?: string): AppConfig {
+  const cfgPath = getConfigPath(tenantSlug);
+  const cache = getConfigCacheMap();
   try {
     if (!fs.existsSync(cfgPath)) {
       fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
       fs.writeFileSync(cfgPath, JSON.stringify(DEFAULT_CONFIG, null, 2), "utf8");
-      cachedConfig = DEFAULT_CONFIG;
+      const stat = fs.statSync(cfgPath);
+      cache.set(cfgPath, { cfg: DEFAULT_CONFIG, mtimeMs: stat.mtimeMs });
       return DEFAULT_CONFIG;
     }
     const stat = fs.statSync(cfgPath);
-    if (cachedConfig && stat.mtimeMs === cachedMtimeMs) {
-      return cachedConfig;
+    const hit = cache.get(cfgPath);
+    if (hit && hit.mtimeMs === stat.mtimeMs) {
+      return hit.cfg;
     }
     const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
     const parsed = AppConfigSchema.parse({
@@ -369,16 +621,15 @@ export function loadConfig(): AppConfig {
       },
       tasteProfile: mergeTasteProfile(DEFAULT_CONFIG.tasteProfile, raw.tasteProfile),
     });
-    cachedConfig = parsed;
-    cachedMtimeMs = stat.mtimeMs;
+    cache.set(cfgPath, { cfg: parsed, mtimeMs: stat.mtimeMs });
     return parsed;
   } catch {
     return DEFAULT_CONFIG;
   }
 }
 
-export function saveConfig(partial: Partial<AppConfig>): AppConfig {
-  const current = loadConfig();
+export function saveConfig(partial: Partial<AppConfig>, tenantSlug?: string): AppConfig {
+  const current = loadConfig(tenantSlug);
   const merged = AppConfigSchema.parse({
     ...current,
     ...partial,
@@ -405,16 +656,17 @@ export function saveConfig(partial: Partial<AppConfig>): AppConfig {
     },
     tasteProfile: mergeTasteProfile(current.tasteProfile, partial.tasteProfile),
   });
-  const cfgPath = getConfigPath();
+  const cfgPath = getConfigPath(tenantSlug);
   fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
   fs.writeFileSync(cfgPath, JSON.stringify(merged, null, 2), "utf8");
-  cachedConfig = merged;
-  cachedMtimeMs = fs.statSync(cfgPath).mtimeMs;
+  getConfigCacheMap().set(cfgPath, {
+    cfg: merged,
+    mtimeMs: fs.statSync(cfgPath).mtimeMs,
+  });
   return merged;
 }
 
-function readSecretsFile(): Record<string, string> {
-  const secPath = getSecretsPath();
+function readJsonSecretsAt(secPath: string): Record<string, string> {
   try {
     if (fs.existsSync(secPath)) {
       const raw = JSON.parse(fs.readFileSync(secPath, "utf8"));
@@ -428,63 +680,172 @@ function readSecretsFile(): Record<string, string> {
   return {};
 }
 
-function writeSecretsFile(next: Record<string, string>): void {
-  const secPath = getSecretsPath();
+function writeJsonSecretsAt(secPath: string, next: Record<string, string>): void {
   fs.mkdirSync(path.dirname(secPath), { recursive: true });
-  fs.writeFileSync(secPath, JSON.stringify(next, null, 2), "utf8");
+  fs.writeFileSync(secPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
+  try {
+    fs.chmodSync(secPath, 0o600);
+  } catch {
+    // ignore chmod failure on non-posix fs
+  }
 }
 
-function readSecretField(key: string): string | null {
-  const raw = readSecretsFile();
+export function getSystemSecrets(): Record<string, string> {
+  return readJsonSecretsAt(getSystemSecretsPath());
+}
+
+export function getUserSecrets(tenantSlug?: string): Record<string, string> {
+  return readJsonSecretsAt(getUserSecretsPath(tenantSlug));
+}
+
+export function readSystemSecretField(key: string): string | null {
+  const raw = getSystemSecrets();
   if (typeof raw[key] === "string" && raw[key].trim()) {
     return raw[key].trim();
   }
   return null;
 }
 
-function writeSecretField(key: string, val: string): void {
-  const raw = readSecretsFile();
+export function saveSystemSecretField(key: string, val: string): void {
+  const secPath = getSystemSecretsPath();
+  const raw = readJsonSecretsAt(secPath);
   const trimmed = val.trim();
   if (trimmed) {
     raw[key] = trimmed;
   } else {
     delete raw[key];
   }
-  writeSecretsFile(raw);
+  writeJsonSecretsAt(secPath, raw);
+}
+
+export function readUserSecretField(key: string, tenantSlug?: string): string | null {
+  const raw = getUserSecrets(tenantSlug);
+  if (typeof raw[key] === "string" && raw[key].trim()) {
+    return raw[key].trim();
+  }
+  return null;
+}
+
+export function saveUserSecretField(key: string, val: string, tenantSlug?: string): void {
+  const secPath = getUserSecretsPath(tenantSlug);
+  const raw = readJsonSecretsAt(secPath);
+  const trimmed = val.trim();
+  if (trimmed) {
+    raw[key] = trimmed;
+  } else {
+    delete raw[key];
+  }
+  writeJsonSecretsAt(secPath, raw);
+}
+
+export function getEffectiveGeminiApiKey(tenantSlug?: string): {
+  key: string | null;
+  source: "byok" | "shared" | "none";
+} {
+  if (isMultiUserInitialized()) {
+    const byok = readUserSecretField("geminiApiKey", tenantSlug);
+    if (byok) return { key: byok, source: "byok" };
+  }
+  const shared = readSystemSecretField("geminiApiKey");
+  if (shared) return { key: shared, source: "shared" };
+  return { key: null, source: "none" };
+}
+
+export function getEffectiveCliProxyApiKey(tenantSlug?: string): {
+  key: string | null;
+  source: "byok" | "shared" | "none";
+} {
+  if (isMultiUserInitialized()) {
+    const byok = readUserSecretField("cliProxyApiKey", tenantSlug);
+    if (byok) return { key: byok, source: "byok" };
+  }
+  const shared = readSystemSecretField("cliProxyApiKey");
+  if (shared) return { key: shared, source: "shared" };
+  return { key: null, source: "none" };
 }
 
 export function getGeminiApiKey(): string | null {
-  return readSecretField("geminiApiKey");
+  return getEffectiveGeminiApiKey().key;
 }
 
-export function saveGeminiApiKey(apiKey: string): void {
-  writeSecretField("geminiApiKey", apiKey);
+export function saveGeminiApiKey(apiKey: string, scope: "user" | "system" = "user"): void {
+  if (scope === "system" || !isMultiUserInitialized()) {
+    saveSystemSecretField("geminiApiKey", apiKey);
+  } else {
+    saveUserSecretField("geminiApiKey", apiKey);
+  }
 }
 
 export function getCliProxyApiKey(): string | null {
-  return readSecretField("cliProxyApiKey");
+  return getEffectiveCliProxyApiKey().key;
 }
 
-export function saveCliProxyApiKey(apiKey: string): void {
-  writeSecretField("cliProxyApiKey", apiKey);
+export function saveCliProxyApiKey(apiKey: string, scope: "user" | "system" = "user"): void {
+  if (scope === "system" || !isMultiUserInitialized()) {
+    saveSystemSecretField("cliProxyApiKey", apiKey);
+  } else {
+    saveUserSecretField("cliProxyApiKey", apiKey);
+  }
 }
 
 export function getOpenSearchPassword(): string | null {
-  return readSecretField("opensearchPassword");
+  return readSystemSecretField("opensearchPassword");
 }
 
 export function saveOpenSearchPassword(password: string): void {
-  writeSecretField("opensearchPassword", password);
+  saveSystemSecretField("opensearchPassword", password);
 }
 
 export function getOpenSearchApiKey(): string | null {
-  return readSecretField("opensearchApiKey");
+  return readSystemSecretField("opensearchApiKey");
 }
 
 export function saveOpenSearchApiKey(apiKey: string): void {
-  writeSecretField("opensearchApiKey", apiKey);
+  saveSystemSecretField("opensearchApiKey", apiKey);
 }
 
 export function hasOpenSearchSecret(): boolean {
   return Boolean(getOpenSearchPassword() || getOpenSearchApiKey());
+}
+
+export interface R2Credentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  endpoint: string;
+  bucket: string;
+  region: string;
+}
+
+export function getR2Credentials(): R2Credentials | null {
+  const globalCfg = loadGlobalConfig();
+  const sys = getSystemSecrets();
+  const accessKeyId = (process.env.HEIMDALL_R2_ACCESS_KEY_ID || sys.r2AccessKeyId || "").trim();
+  const secretAccessKey = (
+    process.env.HEIMDALL_R2_SECRET_ACCESS_KEY ||
+    sys.r2SecretAccessKey ||
+    ""
+  ).trim();
+  const endpoint = (
+    process.env.HEIMDALL_R2_ENDPOINT ||
+    sys.r2Endpoint ||
+    globalCfg.mediaStore.r2Endpoint ||
+    ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const bucket = (
+    process.env.HEIMDALL_R2_BUCKET ||
+    sys.r2Bucket ||
+    globalCfg.mediaStore.r2Bucket ||
+    "heimdall"
+  ).trim();
+  const region = (
+    process.env.HEIMDALL_R2_REGION ||
+    globalCfg.mediaStore.r2Region ||
+    "auto"
+  ).trim();
+  if (!accessKeyId || !secretAccessKey || !endpoint || !bucket) {
+    return null;
+  }
+  return { accessKeyId, secretAccessKey, endpoint, bucket, region };
 }

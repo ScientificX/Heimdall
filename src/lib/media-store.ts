@@ -1,0 +1,631 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import {
+  getMediaCacheRootDir,
+  getR2Credentials,
+  getRootDataDir,
+  getUserDataDir,
+  isMultiUserInitialized,
+  loadGlobalConfig,
+  validateUserSlug,
+} from "./config";
+import type { MediaStoreDriver } from "./types";
+
+export class MediaPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MediaPathError";
+  }
+}
+
+export interface MediaObjectResult {
+  buffer: Buffer;
+  contentType: string;
+  etag: string;
+  cacheTier: "ram" | "disk" | "r2";
+}
+
+export interface MediaStore {
+  readonly driver: MediaStoreDriver;
+  getObject(userSlug: string, relPath: string): Promise<MediaObjectResult | null>;
+  putObject(
+    userSlug: string,
+    relPath: string,
+    body: Buffer,
+    contentType?: string
+  ): Promise<void>;
+  deleteObject(userSlug: string, relPath: string): Promise<void>;
+  exists(userSlug: string, relPath: string): Promise<boolean>;
+  listPrefix(userSlug: string, prefix: string): Promise<string[]>;
+  resolveLocalCachePath(userSlug: string, relPath: string): Promise<string | null>;
+  getCacheStats(): { entries: number; bytes: number; maxBytes: number };
+}
+
+interface RamCacheEntry {
+  buffer: Buffer;
+  contentType: string;
+  etag: string;
+  size: number;
+}
+
+const RAM_CACHE_GLOBAL = "__heimdallMediaRamLru";
+const STORE_SINGLETON_GLOBAL = "__heimdallMediaStoreSingleton";
+
+export function normalizeMediaRelPath(relPath: string): string {
+  const raw = String(relPath || "").trim();
+  if (!raw || raw.includes("\0") || raw.includes("\\") || raw.startsWith("/")) {
+    throw new MediaPathError("Invalid media path");
+  }
+  const parts = raw.split("/").filter((p) => p.length > 0);
+  if (parts.length === 0) {
+    throw new MediaPathError("Empty media path");
+  }
+  for (const part of parts) {
+    if (part === "." || part === ".." || part.includes("..")) {
+      throw new MediaPathError("Path traversal is forbidden");
+    }
+  }
+  return parts.join("/");
+}
+
+function normalizePrefixPath(prefix: string): string {
+  const raw = String(prefix || "").trim().replace(/^\/+|\/+$/g, "");
+  if (!raw) return "";
+  return normalizeMediaRelPath(raw);
+}
+
+export function inferContentType(relPath: string): string {
+  const ext = path.extname(relPath).toLowerCase();
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".svg") return "image/svg+xml";
+  return "application/octet-stream";
+}
+
+function computeWeakEtag(size: number, mtimeMs: number): string {
+  return `W/"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
+}
+
+export class ByteCappedLruCache {
+  private readonly map = new Map<string, RamCacheEntry>();
+  private totalBytes = 0;
+  private maxBytes: number;
+
+  constructor(maxBytes = 128 * 1024 * 1024) {
+    this.maxBytes = Math.max(1024 * 1024, maxBytes);
+  }
+
+  setMaxBytes(nextMaxBytes: number): void {
+    this.maxBytes = Math.max(1024 * 1024, nextMaxBytes);
+    this.evictToFit(0);
+  }
+
+  private evictToFit(incomingSize: number): void {
+    while (this.totalBytes + incomingSize > this.maxBytes && this.map.size > 0) {
+      const oldestKey = this.map.keys().next().value;
+      if (!oldestKey) break;
+      const old = this.map.get(oldestKey);
+      this.map.delete(oldestKey);
+      if (old) this.totalBytes -= old.size;
+    }
+  }
+
+  get(key: string): RamCacheEntry | null {
+    const item = this.map.get(key);
+    if (!item) return null;
+    // Refresh recency
+    this.map.delete(key);
+    this.map.set(key, item);
+    return item;
+  }
+
+  set(key: string, entry: Omit<RamCacheEntry, "size">): void {
+    const size = entry.buffer.byteLength;
+    if (size > this.maxBytes) {
+      return;
+    }
+    const prev = this.map.get(key);
+    if (prev) {
+      this.map.delete(key);
+      this.totalBytes -= prev.size;
+    }
+    this.evictToFit(size);
+    this.map.set(key, { ...entry, size });
+    this.totalBytes += size;
+  }
+
+  delete(key: string): void {
+    const prev = this.map.get(key);
+    if (prev) {
+      this.map.delete(key);
+      this.totalBytes -= prev.size;
+    }
+  }
+
+  clear(): void {
+    this.map.clear();
+    this.totalBytes = 0;
+  }
+
+  getStats(): { entries: number; bytes: number; maxBytes: number } {
+    return {
+      entries: this.map.size,
+      bytes: this.totalBytes,
+      maxBytes: this.maxBytes,
+    };
+  }
+}
+
+function getSharedRamCache(maxMb: number): ByteCappedLruCache {
+  const g = globalThis as unknown as Record<string, ByteCappedLruCache | undefined>;
+  const maxBytes = Math.max(16, maxMb) * 1024 * 1024;
+  if (!g[RAM_CACHE_GLOBAL]) {
+    g[RAM_CACHE_GLOBAL] = new ByteCappedLruCache(maxBytes);
+  } else {
+    g[RAM_CACHE_GLOBAL]!.setMaxBytes(maxBytes);
+  }
+  return g[RAM_CACHE_GLOBAL]!;
+}
+
+function resolveScopedPath(baseDir: string, normalizedRelPath: string): string {
+  const root = path.resolve(baseDir);
+  const full = path.resolve(root, ...normalizedRelPath.split("/"));
+  if (!full.startsWith(root + path.sep)) {
+    throw new MediaPathError("Forbidden media path traversal");
+  }
+  return full;
+}
+
+async function atomicWriteFile(filePath: string, data: Buffer): Promise<void> {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${crypto.randomBytes(4).toString("hex")}`;
+  await fsp.writeFile(tmp, data);
+  await fsp.rename(tmp, filePath);
+}
+
+function isS3NotFound(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return (
+    e.name === "NoSuchKey" ||
+    e.name === "NotFound" ||
+    e.Code === "NoSuchKey" ||
+    e.$metadata?.httpStatusCode === 404
+  );
+}
+
+function resolveUserDirForSlug(userSlug: string): string {
+  if (userSlug === "__legacy__") {
+    return getRootDataDir();
+  }
+  return getUserDataDir(userSlug);
+}
+
+export class LocalDiskMediaStore implements MediaStore {
+  readonly driver: MediaStoreDriver = "local";
+  private readonly cache: ByteCappedLruCache;
+
+  constructor(cache: ByteCappedLruCache) {
+    this.cache = cache;
+  }
+
+  private resolveTarget(userSlug: string, relPath: string): {
+    safeSlug: string;
+    normRel: string;
+    fullPath: string;
+    cacheKey: string;
+  } {
+    const safeSlug = userSlug === "__legacy__" ? "__legacy__" : validateUserSlug(userSlug);
+    const normRel = normalizeMediaRelPath(relPath);
+    const userRoot = resolveUserDirForSlug(safeSlug);
+    const fullPath = resolveScopedPath(userRoot, normRel);
+    return {
+      safeSlug,
+      normRel,
+      fullPath,
+      cacheKey: `${userRoot}::${normRel}`,
+    };
+  }
+
+  async getObject(userSlug: string, relPath: string): Promise<MediaObjectResult | null> {
+    const { fullPath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
+    let stat;
+    try {
+      stat = await fsp.stat(fullPath);
+      if (!stat.isFile()) return null;
+    } catch {
+      this.cache.delete(cacheKey);
+      return null;
+    }
+
+    const etag = computeWeakEtag(stat.size, stat.mtimeMs);
+    const ramHit = this.cache.get(cacheKey);
+    if (ramHit && ramHit.etag === etag) {
+      return {
+        buffer: ramHit.buffer,
+        contentType: ramHit.contentType,
+        etag: ramHit.etag,
+        cacheTier: "ram",
+      };
+    }
+
+    const buffer = await fsp.readFile(fullPath);
+    const contentType = inferContentType(normRel);
+    this.cache.set(cacheKey, { buffer, contentType, etag });
+    return { buffer, contentType, etag, cacheTier: "disk" };
+  }
+
+  async putObject(
+    userSlug: string,
+    relPath: string,
+    body: Buffer,
+    contentType?: string
+  ): Promise<void> {
+    const { fullPath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
+    await atomicWriteFile(fullPath, body);
+    const stat = await fsp.stat(fullPath);
+    const etag = computeWeakEtag(stat.size, stat.mtimeMs);
+    this.cache.set(cacheKey, {
+      buffer: body,
+      contentType: contentType || inferContentType(normRel),
+      etag,
+    });
+  }
+
+  async deleteObject(userSlug: string, relPath: string): Promise<void> {
+    const { fullPath, cacheKey } = this.resolveTarget(userSlug, relPath);
+    this.cache.delete(cacheKey);
+    try {
+      await fsp.unlink(fullPath);
+    } catch {
+      // ignore missing file
+    }
+  }
+
+  async exists(userSlug: string, relPath: string): Promise<boolean> {
+    const { fullPath } = this.resolveTarget(userSlug, relPath);
+    try {
+      const st = await fsp.stat(fullPath);
+      return st.isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  async listPrefix(userSlug: string, prefix: string): Promise<string[]> {
+    const safeSlug = userSlug === "__legacy__" ? "__legacy__" : validateUserSlug(userSlug);
+    const userRoot = resolveUserDirForSlug(safeSlug);
+    const normPrefix = normalizePrefixPath(prefix);
+    const startDir = normPrefix ? resolveScopedPath(userRoot, normPrefix) : path.resolve(userRoot);
+    if (!fs.existsSync(startDir)) return [];
+
+    const out: string[] = [];
+    const walk = async (dir: string) => {
+      const entries = await fsp.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          await walk(full);
+        } else if (e.isFile()) {
+          out.push(path.relative(userRoot, full).replace(/\\/g, "/"));
+        }
+      }
+    };
+    await walk(startDir);
+    return out.sort();
+  }
+
+  async resolveLocalCachePath(userSlug: string, relPath: string): Promise<string | null> {
+    const { fullPath } = this.resolveTarget(userSlug, relPath);
+    try {
+      const st = await fsp.stat(fullPath);
+      return st.isFile() ? fullPath : null;
+    } catch {
+      return null;
+    }
+  }
+
+  getCacheStats() {
+    return this.cache.getStats();
+  }
+}
+
+export class R2MediaStore implements MediaStore {
+  readonly driver: MediaStoreDriver = "r2";
+  private readonly s3: S3Client;
+  private readonly bucket: string;
+  private readonly cache: ByteCappedLruCache;
+
+  constructor(opts: {
+    endpoint: string;
+    region: string;
+    bucket: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    cache: ByteCappedLruCache;
+  }) {
+    this.bucket = opts.bucket;
+    this.cache = opts.cache;
+    this.s3 = new S3Client({
+      region: opts.region || "auto",
+      endpoint: opts.endpoint,
+      credentials: {
+        accessKeyId: opts.accessKeyId,
+        secretAccessKey: opts.secretAccessKey,
+      },
+    });
+  }
+
+  private resolveTarget(userSlug: string, relPath: string): {
+    safeSlug: string;
+    normRel: string;
+    r2Key: string;
+    diskCachePath: string;
+    userMirrorPath: string;
+    cacheKey: string;
+  } {
+    const safeSlug = validateUserSlug(userSlug);
+    const normRel = normalizeMediaRelPath(relPath);
+    const cacheRoot = path.join(getMediaCacheRootDir(), safeSlug);
+    const diskCachePath = resolveScopedPath(cacheRoot, normRel);
+    const userDir = getUserDataDir(safeSlug);
+    const userMirrorPath = resolveScopedPath(userDir, normRel);
+    return {
+      safeSlug,
+      normRel,
+      r2Key: `live/users/${safeSlug}/media/${normRel}`,
+      diskCachePath,
+      userMirrorPath,
+      cacheKey: `${this.bucket}:${safeSlug}:${normRel}`,
+    };
+  }
+
+  async getObject(userSlug: string, relPath: string): Promise<MediaObjectResult | null> {
+    const { r2Key, diskCachePath, userMirrorPath, cacheKey, normRel } = this.resolveTarget(
+      userSlug,
+      relPath
+    );
+
+    const ramHit = this.cache.get(cacheKey);
+    if (ramHit) {
+      return {
+        buffer: ramHit.buffer,
+        contentType: ramHit.contentType,
+        etag: ramHit.etag,
+        cacheTier: "ram",
+      };
+    }
+
+    // Tier-2 disk cache
+    try {
+      const st = await fsp.stat(diskCachePath);
+      if (st.isFile()) {
+        const buffer = await fsp.readFile(diskCachePath);
+        const contentType = inferContentType(normRel);
+        const etag = computeWeakEtag(st.size, st.mtimeMs);
+        this.cache.set(cacheKey, { buffer, contentType, etag });
+        return { buffer, contentType, etag, cacheTier: "disk" };
+      }
+    } catch {
+      // miss in disk cache
+    }
+
+    // Tier-3 private Cloudflare R2
+    try {
+      const res = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: r2Key }));
+      if (res.Body) {
+        const bytes = await res.Body.transformToByteArray();
+        const buffer = Buffer.from(bytes);
+        const contentType = res.ContentType || inferContentType(normRel);
+        await atomicWriteFile(diskCachePath, buffer);
+        const st = await fsp.stat(diskCachePath);
+        const etag = computeWeakEtag(st.size, st.mtimeMs);
+        this.cache.set(cacheKey, { buffer, contentType, etag });
+        return { buffer, contentType, etag, cacheTier: "r2" };
+      }
+    } catch (err) {
+      if (!isS3NotFound(err)) {
+        // Check local tenant directory fallback before surfacing error
+        try {
+          const st = await fsp.stat(userMirrorPath);
+          if (st.isFile()) {
+            const buffer = await fsp.readFile(userMirrorPath);
+            const contentType = inferContentType(normRel);
+            const etag = computeWeakEtag(st.size, st.mtimeMs);
+            this.cache.set(cacheKey, { buffer, contentType, etag });
+            return { buffer, contentType, etag, cacheTier: "disk" };
+          }
+        } catch {
+          // fall through
+        }
+        throw err;
+      }
+    }
+
+    // Safety fallback for local tenant drops not yet mirrored
+    try {
+      const st = await fsp.stat(userMirrorPath);
+      if (st.isFile()) {
+        const buffer = await fsp.readFile(userMirrorPath);
+        const contentType = inferContentType(normRel);
+        const etag = computeWeakEtag(st.size, st.mtimeMs);
+        await atomicWriteFile(diskCachePath, buffer);
+        this.cache.set(cacheKey, { buffer, contentType, etag });
+        return { buffer, contentType, etag, cacheTier: "disk" };
+      }
+    } catch {
+      // not found anywhere
+    }
+
+    return null;
+  }
+
+  async putObject(
+    userSlug: string,
+    relPath: string,
+    body: Buffer,
+    contentType?: string
+  ): Promise<void> {
+    const { r2Key, diskCachePath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
+    const resolvedType = contentType || inferContentType(normRel);
+
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: r2Key,
+        Body: body,
+        ContentType: resolvedType,
+        CacheControl: "private, max-age=604800",
+      })
+    );
+
+    await atomicWriteFile(diskCachePath, body);
+    const st = await fsp.stat(diskCachePath);
+    const etag = computeWeakEtag(st.size, st.mtimeMs);
+    this.cache.set(cacheKey, { buffer: body, contentType: resolvedType, etag });
+  }
+
+  async deleteObject(userSlug: string, relPath: string): Promise<void> {
+    const { r2Key, diskCachePath, cacheKey } = this.resolveTarget(userSlug, relPath);
+    this.cache.delete(cacheKey);
+    await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: r2Key }));
+    try {
+      await fsp.unlink(diskCachePath);
+    } catch {
+      // ignore missing cache file
+    }
+  }
+
+  async exists(userSlug: string, relPath: string): Promise<boolean> {
+    const { r2Key, diskCachePath, userMirrorPath, cacheKey } = this.resolveTarget(
+      userSlug,
+      relPath
+    );
+    if (this.cache.get(cacheKey)) return true;
+    try {
+      if ((await fsp.stat(diskCachePath)).isFile()) return true;
+    } catch {
+      // continue
+    }
+    try {
+      await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: r2Key }));
+      return true;
+    } catch {
+      try {
+        return (await fsp.stat(userMirrorPath)).isFile();
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  async listPrefix(userSlug: string, prefix: string): Promise<string[]> {
+    const safeSlug = validateUserSlug(userSlug);
+    const normPrefix = normalizePrefixPath(prefix);
+    const basePrefix = `live/users/${safeSlug}/media/`;
+    const fullPrefix = normPrefix ? `${basePrefix}${normPrefix}` : basePrefix;
+    const keys: string[] = [];
+    let token: string | undefined;
+
+    do {
+      const res = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: fullPrefix,
+          ContinuationToken: token,
+        })
+      );
+      for (const obj of res.Contents || []) {
+        if (obj.Key && obj.Key.startsWith(basePrefix)) {
+          keys.push(obj.Key.slice(basePrefix.length));
+        }
+      }
+      token = res.IsTruncated ? res.NextContinuationToken : undefined;
+    } while (token);
+
+    return keys.sort();
+  }
+
+  async resolveLocalCachePath(userSlug: string, relPath: string): Promise<string | null> {
+    const { diskCachePath, userMirrorPath } = this.resolveTarget(userSlug, relPath);
+    try {
+      if ((await fsp.stat(diskCachePath)).isFile()) {
+        return diskCachePath;
+      }
+    } catch {
+      // hydrate from R2 or local mirror
+    }
+    const obj = await this.getObject(userSlug, relPath);
+    if (!obj) return null;
+    try {
+      if ((await fsp.stat(diskCachePath)).isFile()) return diskCachePath;
+    } catch {
+      // fall through
+    }
+    try {
+      if ((await fsp.stat(userMirrorPath)).isFile()) return userMirrorPath;
+    } catch {
+      // fall through
+    }
+    return null;
+  }
+
+  getCacheStats() {
+    return this.cache.getStats();
+  }
+}
+
+export function resetMediaStoreForTests(): void {
+  const g = globalThis as unknown as Record<string, unknown>;
+  delete g[STORE_SINGLETON_GLOBAL];
+  const cache = g[RAM_CACHE_GLOBAL] as ByteCappedLruCache | undefined;
+  cache?.clear();
+}
+
+export function getMediaStore(): MediaStore {
+  const globalCfg = loadGlobalConfig();
+  const ramCache = getSharedRamCache(globalCfg.mediaStore.ramCacheMaxMb || 128);
+  const multiReady = isMultiUserInitialized();
+  const driver: MediaStoreDriver = !multiReady ? "local" : globalCfg.mediaStore.driver;
+
+  const g = globalThis as unknown as Record<
+    string,
+    { key: string; store: MediaStore } | undefined
+  >;
+
+  if (driver === "local") {
+    const cacheKey = `local:${globalCfg.mediaStore.ramCacheMaxMb}`;
+    const existing = g[STORE_SINGLETON_GLOBAL];
+    if (existing && existing.key === cacheKey) return existing.store;
+    const store = new LocalDiskMediaStore(ramCache);
+    g[STORE_SINGLETON_GLOBAL] = { key: cacheKey, store };
+    return store;
+  }
+
+  const creds = getR2Credentials();
+  if (!creds) {
+    throw new Error(
+      "R2MediaStore is active, but R2 credentials (r2AccessKeyId, r2SecretAccessKey, r2Endpoint) are missing in ./data/system/secrets.local.json"
+    );
+  }
+  const cacheKey = `r2:${creds.bucket}:${creds.endpoint}:${creds.accessKeyId}:${globalCfg.mediaStore.ramCacheMaxMb}`;
+  const existing = g[STORE_SINGLETON_GLOBAL];
+  if (existing && existing.key === cacheKey) return existing.store;
+  const store = new R2MediaStore({
+    ...creds,
+    cache: ramCache,
+  });
+  g[STORE_SINGLETON_GLOBAL] = { key: cacheKey, store };
+  return store;
+}

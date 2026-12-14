@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthUser } from "@/lib/auth";
+import { isMultiUserInitialized, loadGlobalConfig } from "@/lib/config";
 import { checkEnrichmentWorkerHealth } from "@/lib/enrichment-client";
 import {
   commitEnrichmentJob,
@@ -15,7 +16,12 @@ import { detectImageMagic, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
 import { runWithTenant } from "@/lib/tenant-context";
 import type { EnrichmentSegmentationMethod } from "@/lib/types";
 
-const MAX_ZIP_UPLOAD_BYTES = 150 * 1024 * 1024;
+function getMaxZipUploadBytes(): { bytes: number; mb: number } {
+  const mb = isMultiUserInitialized()
+    ? loadGlobalConfig().enrichment.maxZipMb || 95
+    : 95;
+  return { bytes: mb * 1024 * 1024, mb };
+}
 const MAX_BATCH_IMAGES = 60;
 
 function isZipMagic(buf: Buffer): boolean {
@@ -36,9 +42,11 @@ export async function GET(req: NextRequest) {
       checkEnrichmentWorkerHealth(),
       Promise.resolve(listEnrichmentJobs()),
     ]);
+    const maxZip = getMaxZipUploadBytes();
     return NextResponse.json({
       ok: true,
       workerHealth,
+      maxZipMb: maxZip.mb,
       jobs,
     });
   });
@@ -66,9 +74,14 @@ export async function POST(req: NextRequest) {
         const sync = form.get("sync") === "1" || form.get("sync") === "true";
 
         if (zipEntry && zipEntry.size > 0) {
-          if (zipEntry.size > MAX_ZIP_UPLOAD_BYTES) {
+          const maxZip = getMaxZipUploadBytes();
+          if (zipEntry.size > maxZip.bytes) {
             return NextResponse.json(
-              { ok: false, error: "ZIP archive exceeds 150 MB limit", traceId },
+              {
+                ok: false,
+                error: `ZIP archive exceeds ${maxZip.mb} MB limit (split into 2 batches if larger)`,
+                traceId,
+              },
               { status: 413 }
             );
           }

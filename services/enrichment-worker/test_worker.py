@@ -361,3 +361,18 @@ def test_slice_triptych_tier3_borderless_gutter(monkeypatch: pytest.MonkeyPatch)
     blank_body = blank_res.json()
     assert blank_body["allPanelsGeometryValid"] is True
     assert blank_body["allPanelsQaPassed"] is False
+
+
+def test_global_config_enrichment_hydration(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pipeline
+
+    monkeypatch.delenv("REMBG_MODEL", raising=False)
+    monkeypatch.delenv("ONNX_IDLE_UNLOAD_SEC", raising=False)
+    monkeypatch.setattr(
+        pipeline,
+        "_read_global_enrichment_config",
+        lambda: {"onnxModel": "u2net_cloth_seg", "onnxIdleUnloadSec": 120, "maxZipMb": 95},
+    )
+    mgr = OnnxSessionManager()
+    assert mgr.model_name == "u2net_cloth_seg"
+    assert mgr.idle_unload_sec == 120.0

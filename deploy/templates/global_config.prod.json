@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "mediaStore": {
+    "driver": "r2",
+    "r2Bucket": "heimdall",
+    "r2Endpoint": "",
+    "r2Region": "auto",
+    "ramCacheMaxMb": 128
+  },
+  "auth": {
+    "sessionTtlDays": 30,
+    "forceSecureCookies": true,
+    "trustedHeader": "",
+    "trustCloudflareAccess": false,
+    "trustedHeaderUserMap": {},
+    "loginRateLimitPer15Min": 15,
+    "inviteRateLimitPer15Min": 15,
+    "apiRateLimitPerMin": 240
+  },
+  "enrichment": {
+    "workerUrl": "http://enrichment-worker:8090",
+    "vlmModel": "gemini-2.5-flash",
+    "maxZipMb": 95,
+    "onnxModel": "isnet-general-use",
+    "onnxIdleUnloadSec": 120
+  },
+  "policies": {
+    "allowLiveLookbookGeneration": true,
+    "allowUserByok": true,
+    "allowUserModelSelection": false,
+    "allowedSharedModels": [
+      "gemini-3.1-flash-image",
+      "gemini-3-pro-image-preview",
+      "gemini-2.5-flash-image",
+      "gemini-3.1-flash-image-preview"
+    ],
+    "allowNightlyPreRender": false,
+    "allowCalendarAutoOccasion": true,
+    "allowMorningPushBriefing": true
+  },
+  "logging": {
+    "level": "info",
+    "retentionDays": 14,
+    "logStdout": true,
+    "captureClientErrors": true,
+    "opensearch": {
+      "enabled": false,
+      "url": "http://host.docker.internal:9200",
+      "indexPrefix": "heimdall-logs",
+      "authType": "none",
+      "username": "admin",
+      "allowInsecureTls": true,
+      "flushIntervalMs": 3000,
+      "batchSize": 25
+    }
+  },
+  "integrations": {
+    "dailyAutoRenderCapDefault": 5,
+    "imageGen": {
+      "provider": "cli_proxy_api",
+      "baseUrl": "http://host.docker.internal:8317",
+      "protocol": "gemini_v1beta",
+      "model": "gemini-3.1-flash-image",
+      "aspectRatio": "9:16",
+      "timeoutMs": 90000
+    }
+  }
+}

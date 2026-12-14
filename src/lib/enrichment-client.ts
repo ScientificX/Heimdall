@@ -1,3 +1,4 @@
+import { isMultiUserInitialized, loadGlobalConfig } from "./config";
 import type {
   ColorFamily,
   EnrichmentWorkerHealth,
@@ -91,8 +92,12 @@ export interface WorkerComposeRecipeResult {
 }
 
 export function getEnrichmentWorkerUrl(): string {
-  const configured = process.env.HEIMDALL_ENRICHMENT_WORKER_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, "");
+  const testOverride = process.env.HEIMDALL_ENRICHMENT_WORKER_URL?.trim();
+  if (testOverride) return testOverride.replace(/\/+$/, "");
+  if (isMultiUserInitialized()) {
+    const cfgUrl = loadGlobalConfig().enrichment.workerUrl?.trim();
+    if (cfgUrl) return cfgUrl.replace(/\/+$/, "");
+  }
   return process.env.DOCKER_CONTAINER === "1"
     ? "http://enrichment-worker:8090"
     : "http://127.0.0.1:8090";

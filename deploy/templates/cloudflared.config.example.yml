@@ -1,0 +1,18 @@
+# Copy to ./data/system/cloudflared/config.yml alongside ./data/system/cloudflared/credentials.json.
+# Because cloudflare/cloudflared runs as distroless nonroot (UID/GID 65532), set ownership on the VPS:
+#   chmod 700 ./data/system/cloudflared
+#   chmod 644 ./data/system/cloudflared/config.yml
+#   chmod 600 ./data/system/cloudflared/credentials.json
+#   sudo chown -R 65532:65532 ./data/system/cloudflared
+# Zero environment variables or .env files are required.
+
+tunnel: "<REPLACE_WITH_TUNNEL_UUID>"
+credentials-file: /etc/cloudflared/credentials.json
+
+ingress:
+  - hostname: heimdall.toesk.uk
+    service: http://heimdall:3000
+    originRequest:
+      connectTimeout: 10s
+      keepAliveTimeout: 90s
+  - service: http_status:404

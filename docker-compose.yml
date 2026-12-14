@@ -4,16 +4,16 @@ services:
     container_name: heimdall
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./data:/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       - NODE_ENV=production
-      - TZ=Europe/Dublin
       - DOCKER_CONTAINER=1
-      - HEIMDALL_ENRICHMENT_WORKER_URL=http://enrichment-worker:8090
+      - NO_PROXY=127.0.0.1,localhost,enrichment-worker,heimdall,host.docker.internal
+      - no_proxy=127.0.0.1,localhost,enrichment-worker,heimdall,host.docker.internal
     depends_on:
       enrichment-worker:
         condition: service_healthy
@@ -29,12 +29,11 @@ services:
     mem_limit: 2g
     volumes:
       - ./data/models:/app/models
+      - ./data/system:/app/config:ro
     environment:
       - OMP_NUM_THREADS=2
       - ORT_INTRA_OP_NUM_THREADS=2
       - ORT_INTER_OP_NUM_THREADS=1
-      - REMBG_MODEL=isnet-general-use
-      - ONNX_IDLE_UNLOAD_SEC=180
       - U2NET_HOME=/app/models
     healthcheck:
       test:

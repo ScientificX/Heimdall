@@ -433,6 +433,7 @@ export const GlobalConfigSchema = z.object({
   auth: z
     .object({
       sessionTtlDays: z.number().int().min(1).max(365).default(30),
+      forceSecureCookies: z.boolean().default(false),
       trustedHeader: z.string().default(""),
       trustCloudflareAccess: z.boolean().default(false),
       trustedHeaderUserMap: z.record(z.string(), z.string()).default({}),
@@ -442,12 +443,28 @@ export const GlobalConfigSchema = z.object({
     })
     .default({
       sessionTtlDays: 30,
+      forceSecureCookies: false,
       trustedHeader: "",
       trustCloudflareAccess: false,
       trustedHeaderUserMap: {},
       loginRateLimitPer15Min: 15,
       inviteRateLimitPer15Min: 15,
       apiRateLimitPerMin: 240,
+    }),
+  enrichment: z
+    .object({
+      workerUrl: z.string().default(""),
+      vlmModel: z.string().default("gemini-2.5-flash"),
+      maxZipMb: z.number().int().min(10).max(200).default(95),
+      onnxModel: z.string().default("isnet-general-use"),
+      onnxIdleUnloadSec: z.number().int().min(15).max(3600).default(180),
+    })
+    .default({
+      workerUrl: "",
+      vlmModel: "gemini-2.5-flash",
+      maxZipMb: 95,
+      onnxModel: "isnet-general-use",
+      onnxIdleUnloadSec: 180,
     }),
   policies: GlobalFeaturePolicySchema.default({
     allowLiveLookbookGeneration: true,
@@ -481,12 +498,20 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
   },
   auth: {
     sessionTtlDays: 30,
+    forceSecureCookies: false,
     trustedHeader: "",
     trustCloudflareAccess: false,
     trustedHeaderUserMap: {},
     loginRateLimitPer15Min: 15,
     inviteRateLimitPer15Min: 15,
     apiRateLimitPerMin: 240,
+  },
+  enrichment: {
+    workerUrl: "",
+    vlmModel: "gemini-2.5-flash",
+    maxZipMb: 95,
+    onnxModel: "isnet-general-use",
+    onnxIdleUnloadSec: 180,
   },
   policies: {
     allowLiveLookbookGeneration: true,
@@ -529,6 +554,7 @@ export function loadGlobalConfig(): GlobalConfig {
       ...raw,
       mediaStore: { ...DEFAULT_GLOBAL_CONFIG.mediaStore, ...(raw.mediaStore || {}) },
       auth: { ...DEFAULT_GLOBAL_CONFIG.auth, ...(raw.auth || {}) },
+      enrichment: { ...DEFAULT_GLOBAL_CONFIG.enrichment, ...(raw.enrichment || {}) },
       policies: { ...DEFAULT_GLOBAL_CONFIG.policies, ...(raw.policies || {}) },
       logging: {
         ...DEFAULT_GLOBAL_CONFIG.logging,
@@ -561,6 +587,7 @@ export function saveGlobalConfig(partial: Partial<GlobalConfig>): GlobalConfig {
     ...partial,
     mediaStore: { ...current.mediaStore, ...(partial.mediaStore || {}) },
     auth: { ...current.auth, ...(partial.auth || {}) },
+    enrichment: { ...current.enrichment, ...(partial.enrichment || {}) },
     policies: { ...current.policies, ...(partial.policies || {}) },
     logging: {
       ...current.logging,

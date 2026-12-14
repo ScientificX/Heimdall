@@ -126,7 +126,11 @@ function resolveVlmSettings(
   cfg: AppConfig,
   tenant: AuthUser | null | undefined
 ): EffectiveVlmSettings {
-  const defaultModel = process.env.HEIMDALL_VLM_TAGGER_MODEL?.trim() || "gemini-2.5-flash";
+  const globalVlmModel = isMultiUserInitialized()
+    ? loadGlobalConfig().enrichment.vlmModel?.trim()
+    : "";
+  const defaultModel =
+    process.env.HEIMDALL_VLM_TAGGER_MODEL?.trim() || globalVlmModel || "gemini-2.5-flash";
 
   if (!isMultiUserInitialized()) {
     const gemKey = getGeminiApiKey();
@@ -177,7 +181,7 @@ function resolveVlmSettings(
   const sysGemini = readSystemSecretField("geminiApiKey");
   const sysProxy = readSystemSecretField("cliProxyApiKey");
 
-  if (globalCfg.integrations.imageGen.provider === "cli_proxy_api" && sysProxy) {
+  if (globalCfg.integrations.imageGen.provider === "cli_proxy_api" && (sysProxy || !sysGemini)) {
     return {
       provider: "cli_proxy_api",
       baseUrl: globalCfg.integrations.imageGen.baseUrl,

@@ -1,0 +1,53 @@
+# Production overlay for a 4 GB RAM Linux VPS behind Cloudflare Tunnel (zero .env files).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# All runtime configuration & secrets live in structured files under ./data/system/:
+#   - ./data/system/global_config.json
+#   - ./data/system/secrets.local.json          (chmod 600)
+#   - ./data/system/cloudflared/config.yml      (chown 65532:65532, chmod 644)
+#   - ./data/system/cloudflared/credentials.json (chown 65532:65532, chmod 600)
+
+services:
+  heimdall:
+    mem_limit: 1024m
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    networks:
+      - default
+      - heimdall_internal
+      - heimdall_edge
+
+  enrichment-worker:
+    mem_limit: 1792m
+    cpu_shares: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: heimdall-cloudflared
+    restart: unless-stopped
+    mem_limit: 192m
+    command: tunnel --config /etc/cloudflared/config.yml --no-autoupdate run
+    volumes:
+      - ./data/system/cloudflared:/etc/cloudflared:ro
+    depends_on:
+      - heimdall
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    networks:
+      - heimdall_edge
+
+networks:
+  heimdall_edge:
+    driver: bridge

@@ -440,12 +440,21 @@ export interface GlobalMediaStoreConfig {
 
 export interface GlobalAuthConfig {
   sessionTtlDays: number;
+  forceSecureCookies: boolean;
   trustedHeader: string;
   trustCloudflareAccess: boolean;
   trustedHeaderUserMap: Record<string, string>;
   loginRateLimitPer15Min: number;
   inviteRateLimitPer15Min: number;
   apiRateLimitPerMin: number;
+}
+
+export interface GlobalEnrichmentConfig {
+  workerUrl: string;
+  vlmModel: string;
+  maxZipMb: number;
+  onnxModel: string;
+  onnxIdleUnloadSec: number;
 }
 
 export interface GlobalFeaturePolicyConfig {
@@ -462,6 +471,7 @@ export interface GlobalConfig {
   version: number;
   mediaStore: GlobalMediaStoreConfig;
   auth: GlobalAuthConfig;
+  enrichment: GlobalEnrichmentConfig;
   policies: GlobalFeaturePolicyConfig;
   logging: LoggingConfig;
   integrations: {

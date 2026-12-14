@@ -163,6 +163,12 @@ export function OnboardingEnrichmentView({
     const arr = Array.from(fileList);
     const zip = arr.find((f) => f.name.toLowerCase().endsWith(".zip"));
     if (zip) {
+      if (zip.size > 95 * 1024 * 1024) {
+        setSelectedZip(null);
+        setSelectedFiles([]);
+        setError("ZIP archive exceeds the 95 MB upload limit. Split large photo batches into 2 ZIPs.");
+        return;
+      }
       setSelectedZip(zip);
       setSelectedFiles([]);
     } else {

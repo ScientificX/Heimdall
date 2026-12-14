@@ -397,6 +397,7 @@ export function getClientIp(req: Request): string {
 }
 
 export function isSecureRequest(req: Request): boolean {
+  if (isMultiUserInitialized() && loadGlobalConfig().auth.forceSecureCookies) return true;
   if (process.env.FORCE_SECURE_COOKIES === "1") return true;
   const xfProto = req.headers.get("x-forwarded-proto");
   if (xfProto) {

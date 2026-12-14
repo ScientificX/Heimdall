@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import gc
 import io
+import json
 import math
 import os
 from pathlib import Path, PurePosixPath
@@ -24,7 +25,7 @@ from sklearn.cluster import KMeans
 
 Image.MAX_IMAGE_PIXELS = 45_000_000
 
-MAX_ZIP_BYTES = 150 * 1024 * 1024
+MAX_ZIP_BYTES = 95 * 1024 * 1024
 MAX_ZIP_ENTRY_BYTES = 15 * 1024 * 1024
 MAX_ZIP_UNCOMPRESSED_BYTES = 300 * 1024 * 1024
 MAX_BATCH_ITEMS = 60
@@ -38,16 +39,45 @@ CELL_WIDTH = 540
 CELL_HEIGHT = 680
 
 
+def _read_global_enrichment_config() -> dict[str, Any]:
+    """Read shared enrichment config from mounted /app/config/global_config.json (or local repo data)."""
+    candidates = [
+        Path("/app/config/global_config.json"),
+        Path(__file__).resolve().parents[2] / "data" / "system" / "global_config.json",
+    ]
+    for p in candidates:
+        try:
+            if p.is_file():
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                enr = raw.get("enrichment")
+                if isinstance(enr, dict):
+                    return enr
+        except Exception:
+            continue
+    return {}
+
+
 class OnnxSessionManager:
     """Thread-safe lazy ONNX session loader with automatic idle eviction for CPU hosts."""
 
     def __init__(self, model_name: Optional[str] = None, idle_unload_sec: Optional[float] = None):
-        self.model_name = model_name or os.getenv("REMBG_MODEL", "isnet-general-use")
-        self.idle_unload_sec = (
-            float(idle_unload_sec)
-            if idle_unload_sec is not None
-            else float(os.getenv("ONNX_IDLE_UNLOAD_SEC", "180"))
+        cfg = _read_global_enrichment_config()
+        cfg_model = str(cfg.get("onnxModel") or "").strip()
+        cfg_unload = cfg.get("onnxIdleUnloadSec")
+        self.model_name = (
+            model_name
+            or os.getenv("REMBG_MODEL")
+            or cfg_model
+            or "isnet-general-use"
         )
+        if idle_unload_sec is not None:
+            self.idle_unload_sec = float(idle_unload_sec)
+        elif os.getenv("ONNX_IDLE_UNLOAD_SEC"):
+            self.idle_unload_sec = float(os.getenv("ONNX_IDLE_UNLOAD_SEC", "180"))
+        elif isinstance(cfg_unload, (int, float)) and cfg_unload > 0:
+            self.idle_unload_sec = float(cfg_unload)
+        else:
+            self.idle_unload_sec = 180.0
         self._lock = threading.Lock()
         self._session: Any = None
         self._last_used_mono: Optional[float] = None
@@ -206,8 +236,14 @@ def normalize_image_bytes(
 
 def extract_zip_images(zip_bytes: bytes, max_items: int = MAX_BATCH_ITEMS) -> list[tuple[str, bytes]]:
     """Safely extract valid image files from an uploaded ZIP archive with strict ZIP-bomb bounds."""
-    if len(zip_bytes) > MAX_ZIP_BYTES:
-        raise ValueError(f"ZIP archive exceeds {MAX_ZIP_BYTES // (1024 * 1024)} MB limit")
+    cfg_max_mb = _read_global_enrichment_config().get("maxZipMb")
+    effective_max_zip = (
+        int(cfg_max_mb) * 1024 * 1024
+        if isinstance(cfg_max_mb, (int, float)) and 10 <= cfg_max_mb <= 200
+        else MAX_ZIP_BYTES
+    )
+    if len(zip_bytes) > effective_max_zip:
+        raise ValueError(f"ZIP archive exceeds {effective_max_zip // (1024 * 1024)} MB limit")
 
     extracted: list[tuple[str, bytes]] = []
     total_uncompressed = 0

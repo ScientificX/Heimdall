@@ -41,60 +41,101 @@ flowchart LR
 
 | Component | Target Path(s) | Design & Behavior |
 | :--- | :--- | :--- |
-| **Python Enrichment Worker Sidecar** | `services/enrichment-worker/` *(new)*, `docker-compose.yml` | Containerized FastAPI service on internal Docker network (`http://enrichment-worker:8090`, no host port exposed). Implements `/normalize-batch`, `/segment-and-oklch`, and `/slice-triptych` using Pillow, NumPy, SciPy, scikit-learn, and `rembg` ONNX models (`u2net_cloth_seg` / `isnet-general-use`, CPU-safe with optional GPU ONNX Runtime; pure-Python OKLab border-seeded matte fallback when ONNX is disabled). |
+| **Python Enrichment Worker Sidecar** | `services/enrichment-worker/` *(new)*, `docker-compose.yml` | Containerized FastAPI service on internal Docker network (`http://enrichment-worker:8090`, no host port exposed). Implements `/normalize-batch`, `/segment-and-oklch`, and `/slice-triptych` using Pillow, NumPy, SciPy, scikit-learn, and `rembg` ONNX models (`u2net_cloth_seg` / `isnet-general-use`, CPU-safe with optional GPU ONNX Runtime; pure-Python OKLab border-seeded matte fallback when ONNX is disabled). Unloads the ONNX model after an idle timeout and runs under Docker CPU share limits so bulk upload bursts never impact live Next.js ranking performance. |
 | **VLM Garment Tagger** | `src/lib/garment-tagger.ts` *(new)* | Calls Gemini Direct SDK (`gemini-2.5-flash`) or configured CLIProxyAPI endpoint with a Zod-verified JSON schema matching `Garment` + `rotation_needed_cw`, `is_duplicate_of`, and `is_multi_item_photo`. Batches bulk uploads via `3×3` contact sheets and supports single-item auto-tagging on `POST /api/upload`. |
-| **Enrichment Job Orchestrator** | `src/lib/enrichment-jobs.ts` *(new)*, `src/app/api/enrichment/route.ts` *(new)* | Manages persistent resumable job states (`queued -> normalizing -> tagging -> segmenting -> awaiting_review -> committed | failed`) inside per-user `enrichment_jobs.json`, enforcing upload size/magic-byte validation (`<= 15 MB` per image, ZIP bomb bounds) and logging correlated `traceId` steps. |
-| **Upgraded Single-Item Upload** | `src/app/api/upload/route.ts` | Replaces static `hexFallback` / `segmented = 0` inserts with server-side worker cutout segmentation + 3-cluster OKLab K-Means swatches (plus optional VLM pre-fill), elevating user uploads to the same fidelity as the seeded catalog. |
+| **Enrichment Job Orchestrator** | `src/lib/enrichment-jobs.ts` *(new)*, `src/app/api/enrichment/route.ts` *(new)* | Manages persistent resumable job states (`queued -> normalizing -> tagging -> segmenting -> awaiting_review -> committed | failed`) inside per-user `enrichment_jobs.json`, enforcing upload size/magic-byte validation (`<= 15 MB` per image, ZIP bomb bounds), writing cards and `800×960` cutouts through `MediaStore` (`R2MediaStore` -> `r2:heimdall/live/users/{slug}/media/...`), and logging correlated `traceId` steps. |
+| **Upgraded Single-Item Upload** | `src/app/api/upload/route.ts` | Replaces static `hexFallback` / `segmented = 0` inserts with server-side worker cutout segmentation + 3-cluster OKLab K-Means swatches (plus optional VLM pre-fill), persisting card and cutout assets via `MediaStore` (`R2MediaStore` default) and elevating user uploads to the same fidelity as the seeded catalog. |
 | **Onboarding & Review Grid UI** | `src/components/OnboardingEnrichmentView.tsx` *(new)*, `src/components/ClosetAndSimulator.tsx` | Drag-and-drop ZIP/multi-photo uploader showing real-time stage progress and a **Review & Confirm** grid: side-by-side original card vs. `800×960` transparent cutout, clickable `90°` rotation button, duplicate suppress toggle, swatch dots, and editable metadata before SQLite commit. |
-| **Starter Lookbook Triptych Baker** | `src/lib/triptych-baker.ts` *(new)* | After closet commit + `profile_ref.jpg` + `userProfile` persona save, selects 12–18 high-versatility outfits across active `DayMode`s, packs 3 outfits per `16:9` gateway prompt, dispatches to the sidecar's `/slice-triptych` divider detector, writes `lookbooks/*.webp`, and inserts records into `lookbooks` + `seed_catalog.json`. |
+| **Starter Lookbook Triptych Baker** | `src/lib/triptych-baker.ts` *(new)* | After closet commit + `profile_ref.jpg` + `userProfile` persona save, selects 12–18 high-versatility outfits across active `DayMode`s, packs 3 outfits per `16:9` gateway prompt, dispatches to the sidecar's `/slice-triptych` divider detector, writes `lookbooks/*.webp` via `MediaStore` (`R2MediaStore` -> `r2:heimdall/live/users/{slug}/media/lookbooks/`), and inserts records into `lookbooks` + `seed_catalog.json`. |
 
 ---
 
 ## 2. Multi-User Self-Hosted Architecture
 
-### 2.1 Recommended Isolation Model: Directory-per-User Tenancy
+### 2.1 Recommended Isolation Model: Directory-per-User Tenancy + Private R2 MediaStore
 
-Instead of retrofitting a `user_id` column into every SQL query across `src/lib/db.ts` (which risks accidental cross-tenant data leakage and single-DB SQLite write lock contention), Heimdall adopts **directory-per-user isolation** anchored by a lightweight shared system directory:
+Instead of retrofitting a `user_id` column into every SQL query across `src/lib/db.ts` (which risks accidental cross-tenant data leakage and single-DB SQLite write lock contention), Heimdall adopts **directory-per-user isolation** for local SQLite WAL databases and runtime JSON state, paired with a **private Cloudflare R2 object store (`heimdall`)** for media assets and atomic DB backups:
 
 ```text
-./data/
+./data/                                  # Local runtime disk (DBs in WAL mode, state, two-tier cache, local secrets)
 ├── system/
-│   ├── users.db                  # users, sessions, invite_tokens, daily_render_usage
-│   ├── global_config.json        # shared gateway URLs, OpenSearch endpoint, invite policy, quotas
-│   └── secrets.local.json        # server-level API keys, session HMAC secret, OpenSearch auth
+│   ├── users.db                         # users, sessions, invite_tokens, daily_render_usage
+│   ├── global_config.json               # shared gateway URLs, mediaStore driver ("r2" default), OpenSearch endpoint, quotas
+│   └── secrets.local.json               # LOCAL ONLY: R2 S3 credentials, session HMAC secret, shared API keys, OpenSearch auth
+├── cache/
+│   └── media/{userSlug}/...             # Tier-2 local disk cache for R2MediaStore (<1 ms local/reference reads)
 └── users/
-    ├── owner/                    # Existing single-user ./data/* migrated cleanly with zero data loss
-    │   ├── wardrobe.db           # Isolated 7-table SQLite WAL DB
-    │   ├── config.json           # User location, commute hours, persona, flags, per-lane weights
-    │   ├── secrets.local.json    # Optional user BYOK overrides (Gemini / CLIProxy key)
+    ├── magio/                           # Owner tenant ("Magio", role: "admin" — migrated verbatim from v1.5)
+    │   ├── wardrobe.db                  # Isolated 7-table SQLite WAL DB
+    │   ├── config.json                  # User location, commute hours, Magio userProfile, flags, per-lane weights
+    │   ├── secrets.local.json           # LOCAL ONLY: Optional user BYOK overrides (Gemini / CLIProxy key)
     │   ├── seed_catalog.json
     │   ├── bake_queue.json
     │   ├── antigravity_jobs.json
     │   ├── enrichment_jobs.json
-    │   ├── reference/profile_ref.jpg
-    │   ├── garments/{cards,cutouts}/
+    │   ├── reference/profile_ref.jpg    # Also mirrored in R2 live/users/magio/media/reference/ & cached locally
+    │   ├── garments/{cards,cutouts}/    # Local fallback / cached media mirrors
     │   └── lookbooks/
-    └── guest_user/               # Completely isolated second user area
+    └── <userSlug>/                      # Completely isolated invited user area
         └── ...
 ```
 
+#### Cloudflare R2 Storage & Backup Architecture (`r2:heimdall`)
+
+- **Strict Bucket Privacy:** Bucket **`heimdall`** is strictly **private** (no public `r2.dev` URL or public bucket policy). All media is served exclusively through session-authenticated `GET /api/media/[...slug]`.
+- **Secrets Policy:** Never upload `secrets.local.json` to plaintext R2 (keep it local / in a password manager). In multi-tenant mode, `./data/system/secrets.local.json` holds server secrets (R2 S3 credentials, session HMAC secret, shared API keys) and `./data/users/{slug}/secrets.local.json` holds optional BYOK overrides.
+- **`MediaStore` Abstraction (`src/lib/media-store.ts`):** Exposes `getObject`, `putObject`, `deleteObject`, `exists`, `listPrefix`, and `resolveLocalCachePath` (used by `lookbook-gen.ts` and admin-only `antigravity-bridge.ts` to pass local file paths for reference images):
+  - **`R2MediaStore` (default):** Uses `@aws-sdk/client-s3` against private bucket `heimdall` (`live/users/${userSlug}/media/...`) backed by a two-tier local cache (**128 MB byte-capped in-memory LRU** + local disk cache under `./data/cache/media/`) so warm reads stay `<1 ms` with identical `ETag`/`304` mobile caching.
+  - **`LocalDiskMediaStore`:** Fallback driver (`mediaStore.driver = "local"`) for offline or local-only environments.
+- **SQLite Residency & Snapshots:** SQLite databases (`users.db`, `wardrobe.db`) remain on local disk in WAL mode for sub-millisecond transactional queries and receive periodic/on-demand `VACUUM INTO` backups to R2 (`live/` and `backups/daily/`).
+
+```text
+r2:heimdall/
+├── snapshots/
+│   └── pre-multitenant-v1.5-38e6b04/         # Immutable pre-refactor baseline (paired w/ commit 38e6b04)
+│       ├── manifest.json + SHA256SUMS
+│       ├── wardrobe.db                       # Atomic VACUUM INTO snapshot (no -wal/-shm)
+│       ├── config.json, seed_catalog.json, bake_queue.json, antigravity_jobs.json
+│       ├── reference/profile_ref.jpg
+│       ├── garments/{cards,cutouts}/*.webp
+│       └── lookbooks/*.webp
+├── live/
+│   ├── system/
+│   │   ├── users.db                          # Periodic atomic VACUUM INTO backup
+│   │   └── global_config.json
+│   └── users/
+│       ├── magio/                            # Owner tenant (migrated from v1.5)
+│       │   ├── db/wardrobe.db
+│       │   ├── state/{config.json,seed_catalog.json,bake_queue.json,antigravity_jobs.json,enrichment_jobs.json}
+│       │   └── media/{reference/,garments/cards/,garments/cutouts/,lookbooks/}
+│       └── <userSlug>/                       # Strictly isolated prefix per invited user
+│           ├── db/wardrobe.db
+│           ├── state/...
+│           └── media/...
+└── backups/
+    └── daily/YYYY-MM-DD/                     # Rolling atomic DB + state snapshots (30–90d lifecycle rule)
+```
+
 **Architectural Benefits:**
-- **Strict Tenant Isolation**: Personal selfies (`profile_ref.jpg`), full-body lookbooks, wear logs, and taste weights cannot cross user directory boundaries even under query bugs.
+- **Strict Tenant Isolation**: Personal selfies (`profile_ref.jpg`), full-body lookbooks, wear logs, and taste weights cannot cross user directory or R2 prefix boundaries even under query bugs.
 - **Zero Cross-User SQLite Contention**: One user's heavy closet import or calibration reset never stalls another user's `/api/state` ranking.
-- **Trivial Backup & Deletion**: Exporting or deleting an account is a self-contained copy or removal of `./data/users/{userSlug}/`.
+- **Zero Behavior Deviation for `Magio`**: Your existing `133` garments, `141` lookbooks, wear logs, `profile_ref.jpg`, and likeness prompt migrate verbatim into `./data/users/magio/` and `r2:heimdall/live/users/magio/`.
+- **Trivial Backup & Deletion**: Exporting or deleting an account is a self-contained copy or removal of `./data/users/{userSlug}/` and `r2:heimdall/live/users/{userSlug}/`.
 
 ```mermaid
 flowchart TB
-  userA["User A (Phone / Desktop)"] --> mw["Next.js Middleware (Session Cookie -> Verified userId)"]
-  userB["User B (Phone / Desktop)"] --> mw
+  magio["Magio (Admin / Owner)"] --> mw["Next.js Middleware (Session Cookie -> Verified userId)"]
+  userB["Invited User B"] --> mw
 
   mw --> routes["App & API Routes (/api/state, /actions, /media, /enrichment, /upload, /admin)"]
   routes --> tenantMgr["Tenant Context Manager (LRU DB & Config Pool keyed by userId)"]
+  routes --> mediaStore["MediaStore (R2MediaStore Default + 128 MB RAM LRU + ./data/cache/media)"]
 
   tenantMgr --> sysDB["./data/system/users.db & global_config.json"]
-  tenantMgr --> dirA["./data/users/userA/*"]
-  tenantMgr --> dirB["./data/users/userB/*"]
-  routes --> worker["Enrichment Sidecar (ONNX Cutout + OKLCH + Triptych Slicer)"]
+  tenantMgr --> dirMagio["./data/users/magio/* (wardrobe.db + config)"]
+  tenantMgr --> dirB["./data/users/<userSlug>/*"]
+  mediaStore <--> r2[("Private R2 r2:heimdall/live/users/{slug}/media/*")]
+  routes --> worker["Enrichment Sidecar (ONNX Cutout + OKLab + Triptych Slicer)"]
   routes --> imgen["Shared or BYOK VLM / Imgen Gateway (Per-User Daily Quota)"]
   routes -. "userId-tagged telemetry" .-> os["Shared OpenSearch"]
 ```
@@ -104,7 +145,7 @@ flowchart TB
 ### 2.2 Authentication, Invites & Access Boundaries
 
 - **Account Store (`./data/system/users.db`)**:
-  - `users`: `id TEXT PK`, `slug TEXT UNIQUE`, `display_name TEXT`, `password_hash TEXT`, `role TEXT` (`"admin" | "member"`), `daily_render_quota INTEGER`, `status TEXT` (`"active" | "disabled"`), `created_at TEXT`.
+  - `users`: `id TEXT PK`, `slug TEXT UNIQUE`, `display_name TEXT`, `password_hash TEXT`, `role TEXT` (`"admin" | "member"` — `Magio` is seeded as `role: "admin"`, `slug: "magio"`), `daily_render_quota INTEGER`, `status TEXT` (`"active" | "disabled"`), `created_at TEXT`.
   - `sessions`: `token_hash TEXT PK`, `user_id TEXT`, `expires_at TEXT`, `user_agent TEXT`, `created_at TEXT`.
   - `invites`: `id TEXT PK`, `code_hash TEXT UNIQUE`, `created_by TEXT`, `daily_render_quota INTEGER`, `expires_at TEXT`, `redeemed_by TEXT`, `redeemed_at TEXT`.
   - `render_usage`: `user_id TEXT`, `usage_date TEXT`, `count INTEGER`, `PRIMARY KEY (user_id, usage_date)` (server-side quota accounting even when lookbook rows are deleted or re-rolled).
@@ -113,7 +154,7 @@ flowchart TB
   - Session tokens are random 32-byte URL-safe strings stored SHA-256 hashed in `sessions` and delivered via `HttpOnly; SameSite=Lax; Path=/` cookies (`Secure` set automatically behind TLS/X-Forwarded-Proto).
   - Optional trusted-header SSO support (`global_config.auth.trustedHeader`) for Tailscale / Authelia / Authentik deployments when explicitly enabled.
   - **Invite-Only Onboarding (`/invite/[code]`, `/login`, `/admin`)**: Admins generate single-use time-bounded invite links with pre-assigned daily imgen quotas; no unauthenticated public sign-up is open by default.
-  - **Authenticated Media Boundary (`GET /api/media/[...slug]`)**: Enforces valid session (`401` otherwise), resolves paths strictly inside `getUserDataDir(user.id)` (`403` on traversal), keys in-memory `MEDIA_CACHE` by `${user.id}:${resolvedPath}`, and switches response headers to `Cache-Control: private, max-age=604800` so shared proxies never cache private selfies or lookbooks.
+  - **Authenticated Media Boundary (`GET /api/media/[...slug]`)**: Enforces valid session (`401` otherwise), resolves paths strictly inside the authenticated user's scope (`403` on traversal), reads via `MediaStore` (`R2MediaStore` default with **128 MB byte-capped in-memory LRU** + `./data/cache/media/` disk tier, or `LocalDiskMediaStore`), keys cache entries by `${user.slug}:${relativePath}`, and returns `Cache-Control: private, max-age=604800` with `ETag`/`304` support so shared proxies never cache private selfies or lookbooks.
 
 ---
 
@@ -121,43 +162,55 @@ flowchart TB
 
 | Module | Current Global Singleton Coupling | Multi-Tenant Target Design |
 | :--- | :--- | :--- |
-| **`src/lib/config.ts`** | Single `getDataDir()`, `cachedConfig`, `cachedMtimeMs` | Separate `loadGlobalConfig()` / `loadSystemSecrets()` vs. `loadUserConfig(userId)` (`Map<userId, { cfg, mtimeMs }>`). Add `userProfile` schema (`displayName`, `stylePack`, `heightCm`, `buildDescription`, `appearanceNotes`, `backdropSetting`). |
+| **`src/lib/config.ts`** | Single `getDataDir()`, `cachedConfig`, `cachedMtimeMs` | Separate `loadGlobalConfig()` / `loadSystemSecrets()` vs. `loadUserConfig(userId)` (`Map<userId, { cfg, mtimeMs }>`). Add `userProfile` schema (`displayName`, `stylePack`, `heightCm`, `buildDescription`, `appearanceNotes`, `backdropSetting`) and `mediaStore` config (`driver: "r2" \| "local"`, `r2Bucket: "heimdall"`). |
 | **`src/lib/db.ts`** | Single `dbInstance`, `dbRevision`, `garmentsCache`, `lookbooksCache`, `affinityCache`, `archivedCache` | Introduce `TenantDbPool` (`Map<userId, TenantDbContext>`, LRU cap e.g. `16` open SQLite connections with idle close). Pass explicit `userId` into every DB helper. |
+| **`src/lib/engine.ts`** | Single-slot `cachedLbRef` / `cachedLbIndex` global (`engine.ts:119-120`) | Replace with `WeakMap<LookbookEntry[], LookbookIndex>` so concurrent tenants (`Magio` + invited users) never evict or thrash each other's lookbook index. |
+| **`src/lib/media-store.ts`, `/api/media/*`, `/api/upload`** | Direct `./data/` reads/writes and fixed 360-entry `MEDIA_CACHE` | Route all reads/writes through `MediaStore` (`R2MediaStore` default backed by `r2:heimdall` + 128 MB byte-capped LRU + `./data/cache/media/` disk tier, or `LocalDiskMediaStore`). Key all cache entries by `${user.slug}:${relPath}`. |
 | **`src/app/api/state/route.ts` & `actions/route.ts`** | Module-global `todaySolveCache`, `cachedWeekPlan`, `cachedAnalyticsReport` | Derive `user` strictly from verified session cookie (never body/query param); prefix all cache keys with `${user.id}|`; bound cache sizes. |
 | **`src/lib/weather.ts`** | Single global `weatherCache` object | Key `weatherCache` as a `Map<"${lat},${lon},${officeTempC}", { ts, days }>` so users in different cities never invalidate each other. |
-| **`src/lib/bake-queue.ts`, `lookbook-gen.ts`, `antigravity-bridge.ts`** | Hardcoded physical appearance (`"curly afro hair, moustache, ~170 cm"`), `"Dublin Georgian street-style"`, global `./data/bake_queue.json`, Antigravity workspace prompt assumptions | Construct lookbook prompts dynamically from `userConfig.userProfile` + `userConfig.location.city` + `${userDir}/reference/profile_ref.jpg`; store queues/jobs inside `${userDir}/`; restrict Antigravity Bridge to `role === "admin"` when `ANTIGRAVITY_LS_ADDRESS` is present, while normal users use Live Gateway (`CLIProxyAPI` / Gemini / BYOK) governed by per-user daily quotas. |
+| **`src/lib/bake-queue.ts`, `lookbook-gen.ts`, `antigravity-bridge.ts`** | Hardcoded physical appearance (`"curly afro hair, moustache, ~170 cm"`), `"Dublin Georgian street-style"`, global `./data/bake_queue.json`, direct `./data/` paths, Antigravity workspace prompt assumptions | Construct lookbook prompts dynamically from `userConfig.userProfile` + `userConfig.location.city`, resolve local reference image paths via `MediaStore.resolveLocalCachePath()`, write generated lookbooks via `MediaStore.putObject()`, store queues/jobs inside `${userDir}/`, and restrict Antigravity Bridge strictly to `role === "admin"` (`Magio`) while invited members use Live Gateway (`CLIProxyAPI` / Gemini / BYOK) governed by per-user daily quotas. |
 | **`src/lib/logger.ts` & `opensearch-sink.ts`** | Shared `./data/logs/heimdall-*.jsonl` with no `userId` dimension; all logs visible in Settings | Add `userId` keyword field to `StructuredLogEntry` and `heimdall-logs-template`; restrict system-wide log browsing/OpenSearch admin ops to `role === "admin"`, and scope member log views to `entry.userId === user.id`. |
 
 ---
 
-### 2.4 De-Hardcoding Personal Wardrobe Assumptions in Engine & UI
+### 2.4 De-Hardcoding Personal Wardrobe Assumptions & Zero-Deviation Parity Safeguards
 
-An audit of `src/lib/engine.ts`, `src/lib/taste-calibrator.ts`, `src/components/`, and `src/app/` identified personal IDs and city assumptions that must become dynamic/attribute-driven so any new user's wardrobe scores accurately:
+An audit of `src/lib/engine.ts`, `src/lib/taste-calibrator.ts`, `src/components/`, and `src/app/` identified personal IDs, asset URLs, and city assumptions that must become dynamic/attribute-driven **without altering `Magio`'s baseline scores or rankings by even 0.01 pt**:
 
-1. **Dynamic Visual Twins (`VISUAL_TWIN_GROUPS`)**: Replace static IDs (`ct_white_twill_classic`, `zip_094`, `ct_black_pique_polo`, etc.) with automatic similarity grouping (`(category, subcategory, colorFamily, pattern)` with `oklchDeltaE < 0.045`), plus optional per-garment `twinGroup` field in `garments` for user overrides.
-2. **Attribute-Based Evening Outer Gate (`EVENING_BLOCKED_OUTER_IDS`)**: Replace `zip_068`/`zip_034`/`zip_065`/`zip_066` checks with attribute predicates: `category === "outerwear" && formality <= 2 && ["windbreaker", "puffer", "track_jacket", "anorak"].includes(subcategory)`.
-3. **Hero Colour & Cut Harmonies**: Generalize ID-specific bonuses/blocks (`zip_039`, `zip_064`, `chat_camel_houndstooth_coat`, `zip_070`, `zip_037`, `zip_012`, `zip_058`, `zip_063`, `zip_075`, `zip_069`) into colour-family/pattern/OKLCH rules (e.g., `burgundy_plum` tailored layer + `white` base + `navy` trousers; houndstooth outer/blazer + `green` or neutral high-contrast top; `slim_tapered` hem vs. boots check already uses attributes).
-4. **Dynamic Trip Anchors & Closet Gap Benchmarks**:
-   - In `packTripCapsule()`, pick the highest-versatility rain-safe footwear and overcoat (`avgTemp <= 12°C`) dynamically from the user's catalog instead of `shoe_black_chelsea` / `chat_charcoal_coat`.
+1. **Pre- & Post-Refactor Top-75 Parity Harness (Mandatory Gate):** Before changing any scoring or rule code in Phase 1, capture a deterministic JSON snapshot of `Magio`'s Top-75 outfits (hashes, exact scores, factor breakdowns, and `lookbookImage` matches) across all 5 `DayMode`s. Assert **exact 0-diff parity** after Phase 1 refactoring.
+2. **Explicit `twinGroup` + OKLCH Auto-Grouping (`VISUAL_TWIN_GROUPS`):** Add an explicit `twin_group` column to `garments` (seeded with `Magio`'s 3 existing `VISUAL_TWIN_GROUPS` from `engine.ts:75-79` and `taste-calibrator.ts:95-97`), supplemented by conservative `(category, subcategory, colorFamily, pattern)` + `oklchDeltaE < 0.045` grouping for new garments. This prevents false merges caused by photo lighting variance while preserving 100% identical lookbook matching and archive twin suppression.
+3. **Explicit `suitGroup` for Matched Suiting (`zip_037` + `zip_023`):** Add an explicit `suit_group` column on `garments` (seeded so `zip_037` navy blazer and `zip_023` navy suit trousers share a suit group) instead of hardcoding IDs at `engine.ts:369`, ensuring mismatched navy trousers remain vetoed while the matched suit stays paired.
+4. **Attribute-Based Evening Outer Gate (`zip_034`, `zip_065`, `zip_066`, `zip_068` vs. `zip_058`):** Replace the ID blocklist (`engine.ts:290-293` and `taste-calibrator.ts:324`) using `fit_silhouette === "relaxed_casual"` / fabric predicates (`fleece` / `nylon_poly` casual relaxed pieces) rather than naive `subcategory` checks — ensuring `zip_058` (`casual_jacket`, `formality = 2`, `regular_tailored`, `cotton_twill`) stays allowed in evening mode.
+5. **Hero Colour & Cut Harmonies + Dynamic Trip Anchors & Closet Gap Benchmarks:**
+   - Generalize ID-specific bonuses/blocks (`zip_039`, `zip_064`, `chat_camel_houndstooth_coat`, `zip_070`, `zip_037`, `zip_012`, `zip_058`, `zip_063`, `zip_075`, `zip_069`) into colour-family/pattern/OKLCH/silhouette predicates verified against the Top-75 parity snapshot.
+   - In `packTripCapsule()`, pick the highest-versatility rain-safe footwear and overcoat (`avgTemp <= 12°C`) dynamically from the user's catalog instead of `shoe_black_chelsea` / `chat_charcoal_coat` (scoring cleanly so `Magio`'s top picks match).
    - In `analyzeClosetUtilizationAndOrphans()`, synthesize missing neutral bridge trousers (`grey wool`, `cream_stone chino`, `brown wool/twill`) dynamically when the user lacks clean owned items in those palettes rather than referencing `wish_mid_grey_flannel`.
-5. **UI & Route Copy Generalization**: Rename `mark_ct_delivered` -> `mark_incoming_delivered` (keeping backwards-compatible alias during migration), render `config.location.city` dynamically in weather headings, and avoid hardcoded filesystem paths in [QueuesHubView.tsx](file:///Users/qdanov/development/heimdall/src/components/QueuesHubView.tsx) and [ControlPlaneView.tsx](file:///Users/qdanov/development/heimdall/src/components/ControlPlaneView.tsx).
+6. **Shared Static Placeholder Assets in `public/`:** Move simulator/orphan gap fallback images (`wish_mid_grey_flannel.webp`, `ct_white_twill_classic.webp` currently referenced at `engine.ts:1111-1112, 1423-1424` and `ClosetAndSimulator.tsx:89-140`) into shared static assets under `public/placeholders/` so new users with empty closets never trigger `404`s on `/api/media/*`.
+7. **UI & Route Copy Generalization:** Rename `mark_ct_delivered` -> `mark_incoming_delivered` (keeping backwards-compatible alias during migration), render `config.location.city` dynamically in weather headings, and avoid hardcoded filesystem paths in [QueuesHubView.tsx](file:///Users/qdanov/development/heimdall/src/components/QueuesHubView.tsx) and [ControlPlaneView.tsx](file:///Users/qdanov/development/heimdall/src/components/ControlPlaneView.tsx).
 
 ---
 
 ## 3. Phased Delivery & Migration Plan
 
-| Phase | Scope | Key Deliverables & Exit Verification |
+| Stage / Phase | Scope | Key Deliverables & Exit Verification |
 | :---: | :--- | :--- |
-| **Phase 1: Engine & Persona Generalization** | De-hardcode personal IDs, location text, and prompt likeness strings | `userProfile` Zod config, attribute-based twin/outer/hero rules, `mark_incoming_delivered`. Regression check confirms top-5 rankings on existing catalog match baseline. |
-| **Phase 2: Multi-User Tenancy, Auth & Data Migration** | Build `users.db`, session middleware, `TenantDbPool`, Admin invites, and migrate existing data | Idempotent `scripts/migrate-to-multiuser.mjs` moves `./data/*` into `./data/users/{ownerSlug}/` after creating a pre-flight backup. Security tests confirm User B receives `401`/`403`/`404` on User A `/api/media/*` and `/api/state`. |
-| **Phase 3: Cross-Platform Enrichment Worker & Upload Upgrade** | Containerized Python worker (`rembg` + OKLab + sheets) + VLM tagger + Review UI | Upload ZIP of sample garments + run single-item upload; verify `800×960` transparent WebPs (`segmented = 1`), 3-cluster OKLCH swatches, rotation/duplicate flags, and clean Linux Docker execution (`docker compose up --build`). |
-| **Phase 4: Starter Triptych Baker & Quotas** | 3-up starter lookbook baker, divider slicing, and per-user daily render caps | Invited User B completes onboarding, generates 3–6 starter triptychs within daily quota, runs Per-Lane Taste Calibration in isolation, and verifies owner closet remains completely untouched. |
+| **Stage 0: Pre-Refactor R2 Backup & Plan Doc Sync** *(First)* | Lock in immutable `v1.5` backup to private Cloudflare R2 (`r2:heimdall`) and align docs | Create `scripts/backup-to-r2.sh` (`VACUUM INTO` + integrity check + `manifest.json` + `SHA256SUMS` + secret guard + `rclone sync/check`) and `scripts/restore-from-r2.sh`; verify `--stage-only`; upload baseline to `r2:heimdall/snapshots/pre-multitenant-v1.5-38e6b04/`. |
+| **Phase 1: Engine & Persona Generalization + Parity Harness** | De-hardcode personal IDs, placeholder images, location text, and prompt likeness strings | Pre/post Top-75 parity test across all 5 `DayMode`s on `Magio` asserting **exact 0-diff parity**; `twinGroup` & `suitGroup` columns, `fit_silhouette`/`fabric` evening gate preserving `zip_058`, `WeakMap` lookbook index, `public/placeholders/`, `userProfile` Zod config, and `mark_incoming_delivered`. |
+| **Phase 2: `MediaStore` (R2 Default), Tenancy, Auth & `Magio` Migration** | Build `MediaStore` (`R2MediaStore` default), `users.db`, session middleware, `TenantDbPool`, `/admin`, and migrate `Magio` | Implement `src/lib/media-store.ts` (`R2MediaStore` over `r2:heimdall` + 128 MB LRU + `./data/cache/media/`, plus `LocalDiskMediaStore` fallback). Run idempotent `scripts/migrate-to-multiuser.mjs` migrating `./data/*` into `Magio` (`./data/users/magio/`, `role: "admin"`), syncing 431 media files to `r2:heimdall/live/users/magio/media/`, and backing up DBs to `r2:heimdall/live/` without touching `snapshots/pre-multitenant-v1.5-38e6b04/`. Verify User B gets `401`/`403`/`404` on `Magio`'s `/api/media/*` and `/api/state`. |
+| **Phase 3: Cross-Platform Enrichment Worker & Upload Upgrade** | Containerized Python worker (`rembg` + OKLab + sheets) + VLM tagger + Review UI | Upload ZIP of sample garments + run single-item upload writing directly to `MediaStore` (`R2MediaStore`); verify `800×960` transparent WebPs (`segmented = 1`), 3-cluster OKLCH swatches, rotation/duplicate flags, idle ONNX model unload + CPU share cap, and clean Linux Docker execution (`docker compose up --build`). |
+| **Phase 4: Starter Triptych Baker & Quotas** | 3-up starter lookbook baker, divider slicing, and per-user daily render caps | Invited User B completes onboarding, generates 3–6 starter triptychs (`9:16` WebPs saved straight to `R2MediaStore` under `live/users/{slug}/media/lookbooks/`) within daily quota, runs Per-Lane Taste Calibration in isolation, and verifies `Magio`'s closet remains completely untouched. |
 
 ---
 
-## 4. Design Decisions to Confirm Before Implementation
+## 4. Decisions: Locked-In vs. Remaining Before Phase 2/3
 
-Before writing implementation code for Phases 1–4, confirm these four configuration choices:
+### Locked-In Decisions (Active as of Stage 0)
+- **Owner Tenant:** Display name **`Magio`**, slug **`magio`** (`./data/users/magio/`, `role: "admin"`), migrating the complete `v1.5` baseline verbatim with zero ranking/behavior deviation.
+- **Cloudflare R2 Bucket:** Strictly **private** bucket named **`heimdall`** (no public `r2.dev` URL; all media served only through session-authenticated `/api/media/[...slug]`).
+- **Secrets Policy:** Never upload `secrets.local.json` to plaintext R2; keep server secrets in local `./data/system/secrets.local.json` and optional user BYOK overrides in `./data/users/{slug}/secrets.local.json`.
+- **Media Storage Architecture:** `MediaStore` interface (`src/lib/media-store.ts`) defaulted to **`R2MediaStore`** backed by a two-tier local cache (`128 MB` RAM LRU + `./data/cache/media/` disk tier), with `LocalDiskMediaStore` fallback; SQLite DBs remain local in WAL mode with `VACUUM INTO` backups to R2.
+
+### Remaining Decisions to Confirm Before Phase 2/3 (Do Not Block Stage 0)
 
 1. **Wardrobe Taxonomy Pack for Additional Users**: Menswear categories/vetoes only initially, or add a selectable `stylePack` (`menswear` | `womenswear` | `unisex` covering dresses, skirts, jumpsuits, heels/flats, bags)?
 2. **Server Network Exposure**: Tailscale / LAN-only (`http://...` with optional TLS via `tailscale serve`), or public internet exposure behind Caddy / Nginx / Cloudflare Tunnel (`HTTPS`, rate-limiting, `Secure` cookies)?

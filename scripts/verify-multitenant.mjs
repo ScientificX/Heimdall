@@ -387,6 +387,202 @@ async function main() {
     assert.equal(leakedEntries.length, 0, "Alice's /api/logs must contain zero Magio entries");
     console.log("[PASS] Cross-tenant DB, media, traversal, admin RBAC & log isolation");
 
+    // E2. Tenant likeness reference photo upload, cross-tenant isolation & delete
+    const validPng = Buffer.from(
+      "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+      "hex"
+    );
+    const badPhotoForm = new FormData();
+    badPhotoForm.append("file", new Blob([Buffer.from("not-an-image-payload-12345")]), "bad.jpg");
+    const badPhotoRes = await fetch(`${baseUrl}/api/profile/photo`, {
+      method: "POST",
+      headers: { Cookie: aliceCookie },
+      body: badPhotoForm,
+    });
+    assert.equal(badPhotoRes.status, 400, "Invalid likeness photo magic bytes must return 400");
+
+    const goodPhotoForm = new FormData();
+    goodPhotoForm.append("file", new Blob([validPng], { type: "image/png" }), "selfie.png");
+    const goodPhotoRes = await fetch(`${baseUrl}/api/profile/photo`, {
+      method: "POST",
+      headers: { Cookie: aliceCookie },
+      body: goodPhotoForm,
+    });
+    assert.equal(goodPhotoRes.status, 200, "Valid likeness PNG upload must return 200");
+    const goodPhotoJson = await goodPhotoRes.json();
+    assert.equal(goodPhotoJson.relPath, "reference/profile_ref.png");
+
+    const aliceOwnRefRes = await fetch(`${baseUrl}${goodPhotoJson.profileRefUrl}`, {
+      headers: { Cookie: aliceCookie },
+    });
+    assert.equal(aliceOwnRefRes.status, 200, "Alice can fetch her uploaded likeness photo");
+
+    const magioReadAlicePngRes = await fetch(`${baseUrl}${goodPhotoJson.profileRefUrl}`, {
+      headers: { Cookie: magioCookie },
+    });
+    assert.equal(
+      magioReadAlicePngRes.status,
+      404,
+      "Magio must not receive Alice's reference/profile_ref.png"
+    );
+    const magioOriginalRefRes = await fetch(`${baseUrl}/api/media/reference/profile_ref.jpg`, {
+      headers: { Cookie: magioCookie },
+    });
+    assert.equal(magioOriginalRefRes.status, 200, "Magio's own profile_ref.jpg must remain intact");
+
+    const delPhotoRes = await fetch(`${baseUrl}/api/profile/photo`, {
+      method: "DELETE",
+      headers: { Cookie: aliceCookie },
+    });
+    assert.equal(delPhotoRes.status, 200, "DELETE /api/profile/photo must return 200");
+    const aliceAfterDelRes = await fetch(`${baseUrl}${goodPhotoJson.profileRefUrl}`, {
+      headers: { Cookie: aliceCookie },
+    });
+    assert.equal(aliceAfterDelRes.status, 404, "Deleted likeness photo must return 404");
+    console.log("[PASS] Tenant likeness photo upload, magic-byte validation, isolation & delete");
+
+    // E3. SSRF / shared-key probe blocking & admin policy cascade
+    assert.equal(
+      aliceState.config?.integrations?.imageGen?.baseUrl,
+      "",
+      "Non-admin /api/state must strip internal imageGen.baseUrl"
+    );
+    assert.equal(
+      aliceState.config?.logging?.opensearch?.url,
+      "",
+      "Non-admin /api/state must strip internal opensearch.url"
+    );
+
+    const aliceUpdateIntegRes = await fetch(`${baseUrl}/api/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+      body: JSON.stringify({
+        action: "update_config",
+        configPatch: {
+          userProfile: { referencePhotoPath: "../magio/reference/profile_ref.jpg" },
+          integrations: {
+            directImgenMode: "antigravity_direct",
+            imageGen: {
+              provider: "cli_proxy_api",
+              baseUrl: "http://169.254.169.254/latest",
+              protocol: "openai_chat",
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(aliceUpdateIntegRes.status, 200);
+    const aliceUpdJson = await aliceUpdateIntegRes.json();
+    assert.notEqual(
+      aliceUpdJson.config?.userProfile?.referencePhotoPath,
+      "../magio/reference/profile_ref.jpg",
+      "update_config must strip referencePhotoPath"
+    );
+    assert.notEqual(
+      aliceUpdJson.config?.integrations?.directImgenMode,
+      "antigravity_direct",
+      "update_config must coerce non-admin antigravity_direct"
+    );
+    assert.notEqual(
+      aliceUpdJson.config?.integrations?.imageGen?.baseUrl,
+      "http://169.254.169.254/latest",
+      "update_config must strip non-admin imageGen.baseUrl"
+    );
+    assert.notEqual(
+      aliceUpdJson.config?.integrations?.imageGen?.provider,
+      "cli_proxy_api",
+      "update_config must strip non-admin imageGen.provider"
+    );
+
+    const aliceSaveProxyKeyRes = await fetch(`${baseUrl}/api/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+      body: JSON.stringify({ action: "save_api_key", keyType: "cli_proxy", apiKey: "secret" }),
+    });
+    assert.equal(aliceSaveProxyKeyRes.status, 403, "Non-admin cli_proxy BYOK key must return 403");
+
+    const aliceSsrfProbeRes = await fetch(`${baseUrl}/api/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+      body: JSON.stringify({
+        action: "probe_image_gateway",
+        override: { provider: "cli_proxy_api", baseUrl: "http://169.254.169.254/" },
+      }),
+    });
+    assert.equal(aliceSsrfProbeRes.status, 403, "Non-admin custom gateway probe must return 403");
+
+    const aliceNoByokProbeRes = await fetch(`${baseUrl}/api/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+      body: JSON.stringify({ action: "probe_image_gateway" }),
+    });
+    assert.equal(aliceNoByokProbeRes.status, 400, "Probe without personal BYOK Gemini key must return 400");
+
+    // Admin policy cascade: disable live shared generation & change shared model
+    const adminPolicyRes = await fetch(`${baseUrl}/api/admin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: magioCookie },
+      body: JSON.stringify({
+        action: "update_global_policies",
+        policies: { allowLiveLookbookGeneration: false },
+      }),
+    });
+    assert.equal(adminPolicyRes.status, 200);
+
+    const adminModelRes = await fetch(`${baseUrl}/api/admin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: magioCookie },
+      body: JSON.stringify({
+        action: "update_global_image_gen",
+        imageGen: { model: "gemini-2.5-flash-image" },
+      }),
+    });
+    assert.equal(adminModelRes.status, 200);
+
+    const alicePolicyStateRes = await fetch(`${baseUrl}/api/state?mode=office_smart&includeWeek=0`, {
+      headers: { Cookie: aliceCookie },
+    });
+    assert.equal(alicePolicyStateRes.status, 200);
+    const alicePolicyState = await alicePolicyStateRes.json();
+    assert.equal(alicePolicyState.instancePolicy?.allowLiveLookbookGeneration, false);
+    assert.equal(alicePolicyState.instancePolicy?.sharedModel, "gemini-2.5-flash-image");
+
+    // Upload minimal shirt/trousers/footwear for Alice to verify direct_render_outfit honors admin policy
+    const uploadPiece = async (name, category, subcategory) => {
+      const f = new FormData();
+      f.append("file", new Blob([validPng], { type: "image/png" }), `${category}.png`);
+      f.append("name", name);
+      f.append("category", category);
+      f.append("subcategory", subcategory);
+      const r = await fetch(`${baseUrl}/api/upload`, {
+        method: "POST",
+        headers: { Cookie: aliceCookie },
+        body: f,
+      });
+      assert.equal(r.status, 200);
+      return (await r.json()).id;
+    };
+    const shirtId = await uploadPiece("Alice White Shirt", "shirt", "dress_shirt");
+    const trouserId = await uploadPiece("Alice Navy Trousers", "trousers", "wool_trousers");
+    const shoeId = await uploadPiece("Alice Loafers", "footwear", "loafers");
+
+    const blockedRenderRes = await fetch(`${baseUrl}/api/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+      body: JSON.stringify({
+        action: "direct_render_outfit",
+        dayMode: "office_smart",
+        slotIds: { baseTop: shirtId, trousers: trouserId, footwear: shoeId },
+      }),
+    });
+    const blockedRenderJson = await blockedRenderRes.json();
+    assert.equal(blockedRenderJson.ok, false);
+    assert.ok(
+      String(blockedRenderJson.reason || "").includes("administrator"),
+      `Expected admin policy block reason, got: ${blockedRenderJson.reason}`
+    );
+    console.log("[PASS] SSRF/key-probe hardening & admin policy cascade verification");
+
     // F. Rate limit enforcement behind CF-Connecting-IP (15 allowed, 16th -> 429)
     let got429 = false;
     for (let i = 1; i <= 16; i++) {

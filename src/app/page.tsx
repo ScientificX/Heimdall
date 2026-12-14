@@ -34,8 +34,8 @@ import type {
   DayMode,
   FormalityCombinationAudit,
   Garment,
+  InstancePolicySummary,
   LaundryState,
-  OpenSearchSinkStats,
   ScoredOutfit,
 } from "@/lib/types";
 
@@ -49,11 +49,11 @@ const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string;
 
 interface AppStatePayload {
   currentUser?: CurrentUserPayload;
+  instancePolicy?: InstancePolicySummary;
+  profileRefUrl?: string | null;
   config: AppConfig;
   hasGeminiKey: boolean;
   hasCliProxyKey: boolean;
-  hasOpenSearchSecret?: boolean;
-  openSearchSinkStats?: OpenSearchSinkStats;
   antigravityBridge?: AntigravityBridgeStatus;
   antigravityJobs?: AntigravityBakeJob[];
   activeBakingHashes?: string[];
@@ -88,7 +88,6 @@ export default function HomePage() {
   const [toast, setToast] = useState<ToastPayload | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [state, setState] = useState<AppStatePayload | null>(null);
-  const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
   const [calibratorState, setCalibratorState] = useState<{
     open: boolean;
     initialLane?: CalibrationLaneId;
@@ -712,13 +711,11 @@ export default function HomePage() {
     } else if (res.ok) {
       notify("New full-body lookbook cached!");
     } else {
+      const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
       notify(res.reason || res.error || "Render failed", {
-        actionLabel: res.traceId ? "Inspect Trace" : undefined,
-        onAction: res.traceId
-          ? () => {
-              setInspectTraceId(res.traceId);
-              navigate({ tab: "config" }, { scrollTop: true });
-            }
+        actionLabel: canInspect ? "Inspect Trace" : undefined,
+        onAction: canInspect
+          ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
           : undefined,
       });
     }
@@ -745,13 +742,11 @@ export default function HomePage() {
     } else if (res.ok) {
       notify("New 1:1 full-body lookbook cached!");
     } else {
+      const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
       notify(res.reason || res.error || "Render failed", {
-        actionLabel: res.traceId ? "Inspect Trace" : undefined,
-        onAction: res.traceId
-          ? () => {
-              setInspectTraceId(res.traceId);
-              navigate({ tab: "config" }, { scrollTop: true });
-            }
+        actionLabel: canInspect ? "Inspect Trace" : undefined,
+        onAction: canInspect
+          ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
           : undefined,
       });
     }
@@ -763,13 +758,11 @@ export default function HomePage() {
       const count = Array.isArray(res.job.signatureHashes) ? res.job.signatureHashes.length : 1;
       notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`);
     } else {
+      const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
       notify(res.reason || res.error || "Could not flush bake queue to Antigravity.", {
-        actionLabel: res.traceId ? "Inspect Trace" : undefined,
-        onAction: res.traceId
-          ? () => {
-              setInspectTraceId(res.traceId);
-              navigate({ tab: "config" }, { scrollTop: true });
-            }
+        actionLabel: canInspect ? "Inspect Trace" : undefined,
+        onAction: canInspect
+          ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
           : undefined,
       });
     }
@@ -1869,15 +1862,13 @@ export default function HomePage() {
         {tab === "config" && (
           <ControlPlaneView
             currentUser={state.currentUser}
+            instancePolicy={state.instancePolicy}
+            profileRefUrl={state.profileRefUrl}
+            onProfilePhotoChanged={fetchFullState}
             config={config}
             theme={theme}
             onToggleTheme={toggleTheme}
             hasGeminiKey={state.hasGeminiKey}
-            hasCliProxyKey={state.hasCliProxyKey}
-            hasOpenSearchSecret={state.hasOpenSearchSecret}
-            openSearchSinkStats={state.openSearchSinkStats}
-            initialTraceId={inspectTraceId}
-            onClearInitialTraceId={() => setInspectTraceId(null)}
             todayLiveRendersCount={state.todayLiveRendersCount || 0}
             bakeQueue={state.bakeQueue || []}
             archivedCombinations={archivedCombinations}

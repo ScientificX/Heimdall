@@ -5,6 +5,7 @@ import { getCurrentTenant } from "./tenant-context";
 import type {
   AppConfig,
   GlobalConfig,
+  InstancePolicySummary,
   LaneTasteWeights,
   StyleLaneId,
   TasteProfileConfig,
@@ -194,6 +195,7 @@ const UserProfileConfigSchema = z.object({
     .default("preserve exact facial likeness, curly afro hair, moustache, and ~170 cm build"),
   buildSummary: z.string().default("~170 cm build"),
   backdropSetting: z.string().default("Dublin Georgian street-style"),
+  referencePhotoPath: z.string().default(""),
 });
 
 export const AppConfigSchema = z.object({
@@ -205,6 +207,7 @@ export const AppConfigSchema = z.object({
     appearanceNotes: "preserve exact facial likeness, curly afro hair, moustache, and ~170 cm build",
     buildSummary: "~170 cm build",
     backdropSetting: "Dublin Georgian street-style",
+    referencePhotoPath: "",
   }),
   features: z.object({
     liveLookbookGeneration: z.boolean().default(false),
@@ -290,6 +293,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     appearanceNotes: "preserve exact facial likeness, curly afro hair, moustache, and ~170 cm build",
     buildSummary: "~170 cm build",
     backdropSetting: "Dublin Georgian street-style",
+    referencePhotoPath: "",
   },
   features: {
     liveLookbookGeneration: false,
@@ -390,6 +394,23 @@ function getConfigCacheMap(): Map<string, { cfg: AppConfig; mtimeMs: number }> {
   return g[CONFIG_CACHE_GLOBAL]!;
 }
 
+export const DEFAULT_ALLOWED_SHARED_MODELS = [
+  "gemini-3.1-flash-image",
+  "gemini-3-pro-image-preview",
+  "gemini-2.5-flash-image",
+  "gemini-3.1-flash-image-preview",
+];
+
+const GlobalFeaturePolicySchema = z.object({
+  allowLiveLookbookGeneration: z.boolean().default(true),
+  allowUserByok: z.boolean().default(true),
+  allowUserModelSelection: z.boolean().default(false),
+  allowedSharedModels: z.array(z.string()).default(DEFAULT_ALLOWED_SHARED_MODELS),
+  allowNightlyPreRender: z.boolean().default(false),
+  allowCalendarAutoOccasion: z.boolean().default(true),
+  allowMorningPushBriefing: z.boolean().default(true),
+});
+
 export const GlobalConfigSchema = z.object({
   version: z.number().default(1),
   mediaStore: z
@@ -426,6 +447,15 @@ export const GlobalConfigSchema = z.object({
       inviteRateLimitPer15Min: 15,
       apiRateLimitPerMin: 240,
     }),
+  policies: GlobalFeaturePolicySchema.default({
+    allowLiveLookbookGeneration: true,
+    allowUserByok: true,
+    allowUserModelSelection: false,
+    allowedSharedModels: DEFAULT_ALLOWED_SHARED_MODELS,
+    allowNightlyPreRender: false,
+    allowCalendarAutoOccasion: true,
+    allowMorningPushBriefing: true,
+  }),
   logging: LoggingConfigSchema.default(DEFAULT_CONFIG.logging),
   integrations: z
     .object({
@@ -455,6 +485,15 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
     loginRateLimitPer15Min: 15,
     inviteRateLimitPer15Min: 15,
     apiRateLimitPerMin: 240,
+  },
+  policies: {
+    allowLiveLookbookGeneration: true,
+    allowUserByok: true,
+    allowUserModelSelection: false,
+    allowedSharedModels: DEFAULT_ALLOWED_SHARED_MODELS,
+    allowNightlyPreRender: false,
+    allowCalendarAutoOccasion: true,
+    allowMorningPushBriefing: true,
   },
   logging: DEFAULT_CONFIG.logging,
   integrations: {
@@ -488,6 +527,7 @@ export function loadGlobalConfig(): GlobalConfig {
       ...raw,
       mediaStore: { ...DEFAULT_GLOBAL_CONFIG.mediaStore, ...(raw.mediaStore || {}) },
       auth: { ...DEFAULT_GLOBAL_CONFIG.auth, ...(raw.auth || {}) },
+      policies: { ...DEFAULT_GLOBAL_CONFIG.policies, ...(raw.policies || {}) },
       logging: {
         ...DEFAULT_GLOBAL_CONFIG.logging,
         ...(raw.logging || {}),
@@ -519,6 +559,7 @@ export function saveGlobalConfig(partial: Partial<GlobalConfig>): GlobalConfig {
     ...partial,
     mediaStore: { ...current.mediaStore, ...(partial.mediaStore || {}) },
     auth: { ...current.auth, ...(partial.auth || {}) },
+    policies: { ...current.policies, ...(partial.policies || {}) },
     logging: {
       ...current.logging,
       ...(partial.logging || {}),
@@ -848,4 +889,34 @@ export function getR2Credentials(): R2Credentials | null {
     return null;
   }
   return { accessKeyId, secretAccessKey, endpoint, bucket, region };
+}
+
+export function resolveUserProfileRefRelPath(cfg: AppConfig): string {
+  const rel = cfg.userProfile?.referencePhotoPath?.trim();
+  if (!rel || rel.startsWith("/") || rel.includes("..") || rel.includes("\\")) {
+    return "reference/profile_ref.jpg";
+  }
+  return rel;
+}
+
+export function buildInstancePolicySummary(): InstancePolicySummary {
+  const globalCfg = loadGlobalConfig();
+  const sys = getSystemSecrets();
+  const sharedProvider = globalCfg.integrations.imageGen.provider;
+  const hasSharedGatewayKey =
+    sharedProvider === "gemini_direct"
+      ? Boolean(sys.geminiApiKey?.trim())
+      : Boolean(sys.cliProxyApiKey?.trim());
+  return {
+    allowLiveLookbookGeneration: globalCfg.policies.allowLiveLookbookGeneration,
+    allowUserByok: globalCfg.policies.allowUserByok,
+    allowUserModelSelection: globalCfg.policies.allowUserModelSelection,
+    allowedSharedModels: [...globalCfg.policies.allowedSharedModels],
+    allowNightlyPreRender: globalCfg.policies.allowNightlyPreRender,
+    allowCalendarAutoOccasion: globalCfg.policies.allowCalendarAutoOccasion,
+    allowMorningPushBriefing: globalCfg.policies.allowMorningPushBriefing,
+    sharedProvider,
+    sharedModel: globalCfg.integrations.imageGen.model,
+    hasSharedGatewayKey,
+  };
 }

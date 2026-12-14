@@ -60,10 +60,17 @@ export default function InviteRedeemPage() {
 
   const [showByok, setShowByok] = useState(false);
   const [byokGeminiKey, setByokGeminiKey] = useState("");
-  const [byokCliProxyKey, setByokCliProxyKey] = useState("");
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+    };
+  }, [photoPreviewUrl]);
 
   useEffect(() => {
     let active = true;
@@ -158,13 +165,29 @@ export default function InviteRedeemPage() {
             timezone: timezone.trim(),
           },
           byokGeminiKey: byokGeminiKey.trim() || undefined,
-          byokCliProxyKey: byokCliProxyKey.trim() || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status !== 201 || !data?.ok) {
         setError(data?.error || `Failed to create account (HTTP ${res.status})`);
         return;
+      }
+      if (photoFile) {
+        const fd = new FormData();
+        fd.append("file", photoFile);
+        const upRes = await fetch("/api/profile/photo", {
+          method: "POST",
+          body: fd,
+        });
+        if (!upRes.ok) {
+          const upJson = await upRes.json().catch(() => ({}));
+          setError(
+            `Account created, but reference photo upload failed: ${
+              upJson?.error || `HTTP ${upRes.status}`
+            }. You can retry in Settings.`
+          );
+          return;
+        }
       }
       window.location.assign("/");
     } catch {
@@ -412,6 +435,44 @@ export default function InviteRedeemPage() {
                 </div>
               </div>
 
+              {/* Optional Likeness Reference Photo */}
+              <div className="pt-2 border-t border-[var(--border-grid)] space-y-2">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  OPTIONAL: LIKENESS REFERENCE PHOTO (FOR FULL-BODY LOOKBOOK GENERATION)
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="w-16 h-20 border border-[var(--border-strong)] bg-[var(--bg-void)] shrink-0 overflow-hidden flex items-center justify-center">
+                    {photoPreviewUrl ? (
+                      <img
+                        src={photoPreviewUrl}
+                        alt="Reference preview"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-[9px] text-[var(--ink-muted)] text-center px-1">
+                        NO PHOTO
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-[200px] space-y-1.5">
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        if (photoPreviewUrl) URL.revokeObjectURL(photoPreviewUrl);
+                        setPhotoFile(f);
+                        setPhotoPreviewUrl(f ? URL.createObjectURL(f) : null);
+                      }}
+                      className="block w-full text-[11px] text-[var(--ink-secondary)] file:mr-2 file:border file:border-[var(--border-strong)] file:bg-[var(--bg-void)] file:px-2.5 file:py-1 file:text-[10px] file:font-semibold file:uppercase file:text-[var(--ink-primary)]"
+                    />
+                    <p className="text-[10px] text-[var(--ink-muted)]">
+                      JPEG, PNG, or WebP up to 15 MB. Private to your tenant.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
               {/* Optional Collapsible BYOK */}
               <div className="pt-2 border-t border-[var(--border-grid)] space-y-2">
                 <button
@@ -419,34 +480,20 @@ export default function InviteRedeemPage() {
                   onClick={() => setShowByok((prev) => !prev)}
                   className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)] hover:text-[var(--signal-primary-ink)]"
                 >
-                  {showByok ? "▼" : "▶"} OPTIONAL: BRING YOUR OWN API KEYS (BYPASSES DAILY QUOTA)
+                  {showByok ? "▼" : "▶"} OPTIONAL: BRING YOUR OWN GEMINI API KEY (BYPASSES DAILY QUOTA)
                 </button>
                 {showByok && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    <div>
-                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
-                        PERSONAL GEMINI API KEY
-                      </label>
-                      <input
-                        type="password"
-                        value={byokGeminiKey}
-                        onChange={(e) => setByokGeminiKey(e.target.value)}
-                        placeholder="Optional AIza..."
-                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
-                        PERSONAL CLIPROXY KEY
-                      </label>
-                      <input
-                        type="password"
-                        value={byokCliProxyKey}
-                        onChange={(e) => setByokCliProxyKey(e.target.value)}
-                        placeholder="Optional CLIProxyAPI key"
-                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
-                      />
-                    </div>
+                  <div className="pt-1">
+                    <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                      PERSONAL OFFICIAL GEMINI API KEY
+                    </label>
+                    <input
+                      type="password"
+                      value={byokGeminiKey}
+                      onChange={(e) => setByokGeminiKey(e.target.value)}
+                      placeholder="Optional AIza... key"
+                      className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                    />
                   </div>
                 )}
               </div>

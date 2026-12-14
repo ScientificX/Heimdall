@@ -5,18 +5,120 @@ import { getTodayRenderUsage, incrementRenderUsage } from "./auth";
 import { removeBakeQueueItem } from "./bake-queue";
 import {
   getCliProxyApiKey,
-  getEffectiveCliProxyApiKey,
-  getEffectiveGeminiApiKey,
   getGeminiApiKey,
   isMultiUserInitialized,
   loadConfig,
+  loadGlobalConfig,
+  readSystemSecretField,
+  readUserSecretField,
+  resolveUserProfileRefRelPath,
 } from "./config";
 import { appendLookbookToSeedCatalog, getTodayLiveRendersCount, saveLookbookEntry } from "./db";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import { logInfo, logWarn } from "./logger";
 import { getMediaStore, normalizeMediaRelPath } from "./media-store";
 import { getCurrentTenant } from "./tenant-context";
-import type { ImageGenProtocol, ImageGenProvider, OutfitSlots } from "./types";
+import type {
+  AppConfig,
+  AuthUser,
+  ImageGenProtocol,
+  ImageGenProvider,
+  OutfitSlots,
+} from "./types";
+
+interface EffectiveRenderSettings {
+  blockedReason?: string;
+  provider: ImageGenProvider;
+  baseUrl: string;
+  protocol: ImageGenProtocol;
+  model: string;
+  aspectRatio: string;
+  timeoutMs: number;
+  keySource: "byok" | "shared" | "none";
+  apiKey: string | null;
+}
+
+export function resolveEffectiveRenderSettings(
+  cfg: AppConfig,
+  tenant: AuthUser | null | undefined
+): EffectiveRenderSettings {
+  if (!isMultiUserInitialized()) {
+    const imgCfg = cfg.integrations.imageGen;
+    const provider = imgCfg.provider;
+    const apiKey = provider === "gemini_direct" ? getGeminiApiKey() : getCliProxyApiKey();
+    return {
+      provider,
+      baseUrl: imgCfg.baseUrl,
+      protocol: imgCfg.protocol,
+      model: imgCfg.model || "gemini-3-pro-image-preview",
+      aspectRatio: imgCfg.aspectRatio || "9:16",
+      timeoutMs: imgCfg.timeoutMs || 90000,
+      keySource: apiKey ? "shared" : "none",
+      apiKey,
+    };
+  }
+
+  const globalCfg = loadGlobalConfig();
+  const policies = globalCfg.policies;
+  const globalImg = globalCfg.integrations.imageGen;
+  const tenantSlug = tenant?.slug;
+  const isAdmin = tenant?.role === "admin";
+  const byokGemini = readUserSecretField("geminiApiKey", tenantSlug);
+
+  // Personal Gemini BYOK path (available when instance policy allows BYOK)
+  if (policies.allowUserByok && byokGemini) {
+    return {
+      provider: "gemini_direct",
+      baseUrl: globalImg.baseUrl,
+      protocol: globalImg.protocol,
+      model: cfg.integrations.imageGen.model || globalImg.model || "gemini-3-pro-image-preview",
+      aspectRatio: globalImg.aspectRatio || "9:16",
+      timeoutMs: globalImg.timeoutMs || 90000,
+      keySource: "byok",
+      apiKey: byokGemini,
+    };
+  }
+
+  // Shared server gateway path: controlled authoritatively by global_config + instance policies
+  if (!policies.allowLiveLookbookGeneration) {
+    return {
+      blockedReason: "Live lookbook generation is disabled by the instance administrator.",
+      provider: globalImg.provider,
+      baseUrl: globalImg.baseUrl,
+      protocol: globalImg.protocol,
+      model: globalImg.model || "gemini-3-pro-image-preview",
+      aspectRatio: globalImg.aspectRatio || "9:16",
+      timeoutMs: globalImg.timeoutMs || 90000,
+      keySource: "none",
+      apiKey: null,
+    };
+  }
+
+  const sharedProvider = globalImg.provider;
+  const sharedKey =
+    sharedProvider === "gemini_direct"
+      ? readSystemSecretField("geminiApiKey")
+      : readSystemSecretField("cliProxyApiKey");
+
+  const requestedModel = cfg.integrations.imageGen.model;
+  const model =
+    !isAdmin &&
+    policies.allowUserModelSelection &&
+    policies.allowedSharedModels.includes(requestedModel)
+      ? requestedModel
+      : globalImg.model || "gemini-3-pro-image-preview";
+
+  return {
+    provider: sharedProvider,
+    baseUrl: globalImg.baseUrl,
+    protocol: globalImg.protocol,
+    model,
+    aspectRatio: globalImg.aspectRatio || "9:16",
+    timeoutMs: globalImg.timeoutMs || 90000,
+    keySource: sharedKey || sharedProvider === "cli_proxy_api" ? "shared" : "none",
+    apiKey: sharedKey,
+  };
+}
 
 async function resolveLocalMediaFile(apiMediaUrl: string): Promise<string | null> {
   const prefix = "/api/media/";
@@ -162,7 +264,11 @@ export async function probeImageGateway(
     baseUrl?: string;
     protocol?: ImageGenProtocol;
   },
-  traceId?: string
+  traceId?: string,
+  opts?: {
+    onlyByokGemini?: boolean;
+    useGlobalConfig?: boolean;
+  }
 ): Promise<{
   ok: boolean;
   provider: ImageGenProvider;
@@ -174,14 +280,23 @@ export async function probeImageGateway(
   error?: string;
 }> {
   const cfg = loadConfig();
-  const provider = override?.provider || cfg.integrations.imageGen.provider;
+  const baseImgCfg = opts?.useGlobalConfig
+    ? loadGlobalConfig().integrations.imageGen
+    : cfg.integrations.imageGen;
+  const provider: ImageGenProvider = opts?.onlyByokGemini
+    ? "gemini_direct"
+    : override?.provider || baseImgCfg.provider;
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
 
   try {
     if (provider === "gemini_direct") {
-      const apiKey = getGeminiApiKey();
+      const apiKey = opts?.onlyByokGemini
+        ? readUserSecretField("geminiApiKey")
+        : opts?.useGlobalConfig
+          ? readSystemSecretField("geminiApiKey")
+          : getGeminiApiKey();
       const endpoint = "https://generativelanguage.googleapis.com/v1beta/models";
       if (!apiKey) {
         logWarn({
@@ -200,7 +315,11 @@ export async function probeImageGateway(
           latencyMs: Date.now() - started,
           models: [],
           imageModels: [],
-          error: "No Gemini API key stored in ./data/secrets.local.json.",
+          error: opts?.onlyByokGemini
+            ? "No personal Gemini BYOK API key stored for your account."
+            : opts?.useGlobalConfig
+              ? "No shared Gemini API key stored in ./data/system/secrets.local.json."
+              : "No Gemini API key stored in secrets.local.json.",
         };
       }
       const res = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
@@ -259,9 +378,11 @@ export async function probeImageGateway(
       };
     }
 
-    // cli_proxy_api gateway probe
-    const baseUrl = resolveGatewayBaseUrl(override?.baseUrl || cfg.integrations.imageGen.baseUrl);
-    const proxyKey = getCliProxyApiKey();
+    // cli_proxy_api gateway probe (admin / legacy only)
+    const baseUrl = resolveGatewayBaseUrl(override?.baseUrl || baseImgCfg.baseUrl);
+    const proxyKey = opts?.useGlobalConfig
+      ? readSystemSecretField("cliProxyApiKey")
+      : getCliProxyApiKey();
     const headers: Record<string, string> = {};
     if (proxyKey) {
       headers.Authorization = `Bearer ${proxyKey}`;
@@ -345,7 +466,7 @@ export async function probeImageGateway(
         : "Connection failed";
     const endpoint =
       provider === "cli_proxy_api"
-        ? resolveGatewayBaseUrl(override?.baseUrl || cfg.integrations.imageGen.baseUrl)
+        ? resolveGatewayBaseUrl(override?.baseUrl || baseImgCfg.baseUrl)
         : "https://generativelanguage.googleapis.com/v1beta/models";
     logWarn({
       traceId,
@@ -378,27 +499,30 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
   if (!cfg.features.liveLookbookGeneration) {
     return {
       ready: false,
-      reason: "Live lookbook generation is disabled in config.json.",
+      reason: "Live lookbook generation is disabled in your Settings.",
     };
   }
   const tenant = getCurrentTenant();
-  const provider = cfg.integrations.imageGen.provider;
-  const keySource =
-    provider === "gemini_direct"
-      ? getEffectiveGeminiApiKey().source
-      : getEffectiveCliProxyApiKey().source === "byok"
-        ? "byok"
-        : "shared";
+  const settings = resolveEffectiveRenderSettings(cfg, tenant);
+  if (settings.blockedReason) {
+    return {
+      ready: false,
+      reason: settings.blockedReason,
+    };
+  }
 
-  if (isMultiUserInitialized() && tenant && keySource !== "byok") {
+  if (isMultiUserInitialized() && tenant && settings.keySource !== "byok") {
     const usage = getTodayRenderUsage(tenant.id);
-    if (usage.sharedCount >= tenant.dailyRenderQuota) {
+    const selfCap = cfg.integrations.dailyAutoRenderCap;
+    const effectiveCap =
+      selfCap > 0 ? Math.min(selfCap, tenant.dailyRenderQuota) : tenant.dailyRenderQuota;
+    if (usage.sharedCount >= effectiveCap) {
       return {
         ready: false,
-        reason: `Daily shared render quota reached (${usage.sharedCount}/${tenant.dailyRenderQuota}). Add a personal BYOK API key in Settings or wait until tomorrow.`,
+        reason: `Daily shared render limit reached (${usage.sharedCount}/${effectiveCap}). Add a personal Gemini BYOK key in Settings or wait until tomorrow.`,
       };
     }
-  } else {
+  } else if (!isMultiUserInitialized()) {
     const dailyCap = cfg.integrations.dailyAutoRenderCap;
     const usedToday = getTodayLiveRendersCount();
     if (dailyCap > 0 && usedToday >= dailyCap) {
@@ -409,16 +533,16 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
     }
   }
 
-  if (provider === "gemini_direct") {
-    if (!getGeminiApiKey()) {
+  if (settings.provider === "gemini_direct") {
+    if (!settings.apiKey) {
       return {
         ready: false,
-        reason: "No Gemini API key configured (add shared key or personal BYOK key).",
+        reason: "No Gemini API key configured (add a shared key in Admin or personal Gemini BYOK key in Settings).",
       };
     }
     return { ready: true };
   }
-  if (!cfg.integrations.imageGen.baseUrl?.trim()) {
+  if (!settings.baseUrl?.trim()) {
     return {
       ready: false,
       reason: "No CLIProxyAPI base URL configured.",
@@ -429,7 +553,7 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
 
 /**
  * Config-flagged live full-body lookbook generator supporting Official Gemini API and CLIProxyAPI.
- * Strictly gated by `config.json -> features.liveLookbookGeneration === true` and `dailyAutoRenderCap`.
+ * Uses authoritative admin global config for shared gateway renders and personal Gemini BYOK when present.
  */
 export async function generateLiveLookbookIfEnabled(
   slots: OutfitSlots,
@@ -445,7 +569,7 @@ export async function generateLiveLookbookIfEnabled(
   const hash = computeOutfitHash(slots);
   const cfg = loadConfig();
   if (!cfg.features.liveLookbookGeneration) {
-    const reason = "Live lookbook generation is disabled in config.json (features.liveLookbookGeneration = false).";
+    const reason = "Live lookbook generation is disabled in Settings (features.liveLookbookGeneration = false).";
     logWarn({
       traceId,
       category: "imgen.gateway",
@@ -459,23 +583,32 @@ export async function generateLiveLookbookIfEnabled(
 
   const tenant = getCurrentTenant();
   const activeSlug = tenant?.slug || "__legacy__";
-  const imgCfg = cfg.integrations.imageGen;
-  const provider = imgCfg.provider;
-  const model = imgCfg.model || "gemini-3-pro-image-preview";
-  const aspectRatio = imgCfg.aspectRatio || "9:16";
-  const timeoutMs = imgCfg.timeoutMs || 90000;
+  const settings = resolveEffectiveRenderSettings(cfg, tenant);
+  if (settings.blockedReason) {
+    logWarn({
+      traceId,
+      category: "imgen.gateway",
+      event: "render.blocked",
+      ok: false,
+      signatureHash: hash,
+      error: settings.blockedReason,
+    });
+    return { ok: false, reason: settings.blockedReason };
+  }
 
-  const keySource =
-    provider === "gemini_direct"
-      ? getEffectiveGeminiApiKey().source
-      : getEffectiveCliProxyApiKey().source === "byok"
-        ? "byok"
-        : "shared";
+  const provider = settings.provider;
+  const model = settings.model;
+  const aspectRatio = settings.aspectRatio;
+  const timeoutMs = settings.timeoutMs;
+  const keySource = settings.keySource;
 
   if (isMultiUserInitialized() && tenant && keySource !== "byok") {
     const usage = getTodayRenderUsage(tenant.id);
-    if (usage.sharedCount >= tenant.dailyRenderQuota) {
-      const reason = `Daily shared render quota reached (${usage.sharedCount}/${tenant.dailyRenderQuota}). Add a personal BYOK key in Settings to keep rendering.`;
+    const selfCap = cfg.integrations.dailyAutoRenderCap;
+    const effectiveCap =
+      selfCap > 0 ? Math.min(selfCap, tenant.dailyRenderQuota) : tenant.dailyRenderQuota;
+    if (usage.sharedCount >= effectiveCap) {
+      const reason = `Daily shared render limit reached (${usage.sharedCount}/${effectiveCap}). Add a personal Gemini BYOK key in Settings to keep rendering.`;
       logWarn({
         traceId,
         category: "imgen.gateway",
@@ -483,30 +616,34 @@ export async function generateLiveLookbookIfEnabled(
         ok: false,
         signatureHash: hash,
         error: reason,
-        meta: { usedToday: usage.sharedCount, dailyQuota: tenant.dailyRenderQuota },
+        meta: { usedToday: usage.sharedCount, dailyQuota: tenant.dailyRenderQuota, effectiveCap },
+      });
+      return { ok: false, reason };
+    }
+  } else if (!isMultiUserInitialized()) {
+    const dailyCap = cfg.integrations.dailyAutoRenderCap;
+    const usedToday = getTodayLiveRendersCount();
+    if (dailyCap > 0 && usedToday >= dailyCap) {
+      const reason = `Daily live render cap reached (${usedToday}/${dailyCap}). Increase integrations.dailyAutoRenderCap in config.json.`;
+      logWarn({
+        traceId,
+        category: "imgen.gateway",
+        event: "render.blocked",
+        ok: false,
+        signatureHash: hash,
+        error: reason,
+        meta: { usedToday, dailyCap },
       });
       return { ok: false, reason };
     }
   }
 
-  const dailyCap = cfg.integrations.dailyAutoRenderCap;
-  const usedToday = getTodayLiveRendersCount();
-  if (dailyCap > 0 && usedToday >= dailyCap && keySource !== "byok") {
-    const reason = `Daily live render cap reached (${usedToday}/${dailyCap}). Increase integrations.dailyAutoRenderCap in config.json or add a BYOK key.`;
-    logWarn({
-      traceId,
-      category: "imgen.gateway",
-      event: "render.blocked",
-      ok: false,
-      signatureHash: hash,
-      error: reason,
-      meta: { usedToday, dailyCap },
-    });
-    return { ok: false, reason };
-  }
-
   const store = getMediaStore();
-  const refSelfie = await store.resolveLocalCachePath(activeSlug, "reference/profile_ref.jpg");
+  const refRel = resolveUserProfileRefRelPath(cfg);
+  let refSelfie = await store.resolveLocalCachePath(activeSlug, refRel);
+  if (!refSelfie && refRel !== "reference/profile_ref.jpg") {
+    refSelfie = await store.resolveLocalCachePath(activeSlug, "reference/profile_ref.jpg");
+  }
   const refImages: { mimeType: string; data: string }[] = [];
 
   if (refSelfie && fs.existsSync(refSelfie)) {
@@ -538,7 +675,7 @@ export async function generateLiveLookbookIfEnabled(
     meta: {
       provider,
       model,
-      protocol: imgCfg.protocol,
+      protocol: settings.protocol,
       refCount: refImages.length,
       refPayloadKb,
     },
@@ -566,7 +703,7 @@ export async function generateLiveLookbookIfEnabled(
   let extracted: { data: string; mimeType: string } | null = null;
 
   if (provider === "gemini_direct") {
-    const apiKey = getGeminiApiKey();
+    const apiKey = settings.apiKey;
     if (!apiKey) {
       logWarn({
         traceId,
@@ -613,8 +750,8 @@ export async function generateLiveLookbookIfEnabled(
     }
   } else {
     // CLIProxyAPI local gateway transport
-    const baseUrl = resolveGatewayBaseUrl(imgCfg.baseUrl);
-    const proxyKey = getCliProxyApiKey();
+    const baseUrl = resolveGatewayBaseUrl(settings.baseUrl);
+    const proxyKey = settings.apiKey;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
@@ -630,7 +767,7 @@ export async function generateLiveLookbookIfEnabled(
       let endpoint: string;
       let reqBody: Record<string, unknown>;
 
-      if (imgCfg.protocol === "openai_chat") {
+      if (settings.protocol === "openai_chat") {
         endpoint = `${baseUrl}/v1/chat/completions`;
         reqBody = {
           model,

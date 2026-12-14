@@ -2,39 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuthUser } from "@/lib/auth";
 import { getDb, invalidateDbCache } from "@/lib/db";
 import { createTraceId, logError, logInfo } from "@/lib/logger";
-import { getMediaStore } from "@/lib/media-store";
+import { detectImageMagic, getMediaStore, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
 import { runWithTenant } from "@/lib/tenant-context";
-
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
-
-function detectImageMagic(buf: Buffer): { ext: "jpg" | "png" | "webp"; mime: string } | null {
-  if (buf.length < 12) return null;
-  // JPEG: FF D8 FF
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { ext: "jpg", mime: "image/jpeg" };
-  }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return { ext: "png", mime: "image/png" };
-  }
-  // WebP: RIFF....WEBP
-  if (
-    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
-    buf.subarray(8, 12).toString("ascii") === "WEBP"
-  ) {
-    return { ext: "webp", mime: "image/webp" };
-  }
-  return null;
-}
 
 export async function POST(req: NextRequest) {
   const auth = requireAuthUser(req);
@@ -61,7 +30,7 @@ export async function POST(req: NextRequest) {
       if (!file) {
         return NextResponse.json({ ok: false, error: "Photo file is required" }, { status: 400 });
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
+      if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
         return NextResponse.json(
           { ok: false, error: "Image exceeds 15 MB upload limit" },
           { status: 413 }
@@ -69,7 +38,7 @@ export async function POST(req: NextRequest) {
       }
 
       const buf = Buffer.from(await file.arrayBuffer());
-      if (buf.length > MAX_UPLOAD_BYTES) {
+      if (buf.length > MAX_IMAGE_UPLOAD_BYTES) {
         return NextResponse.json(
           { ok: false, error: "Image exceeds 15 MB upload limit" },
           { status: 413 }

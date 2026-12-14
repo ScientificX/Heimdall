@@ -3,11 +3,14 @@ import { getAntigravityBridgeStatus, syncAntigravityJobs } from "@/lib/antigravi
 import { buildCurrentUserPayload, requireAuthUser } from "@/lib/auth";
 import { getBakeQueue } from "@/lib/bake-queue";
 import {
+  buildInstancePolicySummary,
   getEffectiveCliProxyApiKey,
   getEffectiveGeminiApiKey,
   hasOpenSearchSecret,
   loadConfig,
+  resolveUserProfileRefRelPath,
 } from "@/lib/config";
+import { getMediaStore } from "@/lib/media-store";
 import {
   getAllArchivedCombinations,
   getAllGarments,
@@ -174,6 +177,43 @@ export async function GET(req: NextRequest) {
       archivedCombinations
     );
 
+    const instancePolicy = buildInstancePolicySummary();
+    const refRel = resolveUserProfileRefRelPath(config);
+    let profileRefUrl: string | null = null;
+    try {
+      const store = getMediaStore();
+      if (await store.exists(auth.user.slug, refRel)) {
+        profileRefUrl = `/api/media/${refRel}`;
+      } else if (
+        refRel !== "reference/profile_ref.jpg" &&
+        (await store.exists(auth.user.slug, "reference/profile_ref.jpg"))
+      ) {
+        profileRefUrl = "/api/media/reference/profile_ref.jpg";
+      }
+    } catch {
+      profileRefUrl = null;
+    }
+
+    const clientConfig = isAdmin
+      ? config
+      : {
+          ...config,
+          integrations: {
+            ...config.integrations,
+            imageGen: {
+              ...config.integrations.imageGen,
+              baseUrl: "",
+            },
+          },
+          logging: {
+            ...config.logging,
+            opensearch: {
+              ...config.logging.opensearch,
+              url: "",
+            },
+          },
+        };
+
     const durationMs = Date.now() - started;
     logEvent({
       level: durationMs > 250 ? "warn" : "debug",
@@ -188,7 +228,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         currentUser: buildCurrentUserPayload(auth.user),
-        config,
+        instancePolicy,
+        profileRefUrl,
+        config: clientConfig,
         hasGeminiKey: Boolean(getEffectiveGeminiApiKey(auth.user.slug).key),
         hasCliProxyKey: Boolean(getEffectiveCliProxyApiKey(auth.user.slug).key),
         hasOpenSearchSecret: isAdmin ? hasOpenSearchSecret() : false,

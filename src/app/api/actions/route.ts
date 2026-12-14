@@ -15,7 +15,17 @@ import {
   queueOutfitForBake,
   removeBakeQueueItem,
 } from "@/lib/bake-queue";
-import { getDataDir, loadConfig, saveCliProxyApiKey, saveConfig, saveGeminiApiKey } from "@/lib/config";
+import {
+  getDataDir,
+  isMultiUserInitialized,
+  loadConfig,
+  loadGlobalConfig,
+  readUserSecretField,
+  saveCliProxyApiKey,
+  saveConfig,
+  saveGeminiApiKey,
+  saveGlobalConfig,
+} from "@/lib/config";
 import {
   adjustPairwiseAffinity,
   appendLookbookToSeedCatalog,
@@ -207,11 +217,58 @@ export async function POST(req: NextRequest) {
 
     if (action === "update_config") {
       const rawPatch = (body.configPatch || {}) as Record<string, unknown>;
-      const patch = { ...rawPatch };
+      const patch: Record<string, unknown> = { ...rawPatch };
+
+      // referencePhotoPath is exclusively managed by /api/profile/photo
+      if (patch.userProfile && typeof patch.userProfile === "object") {
+        const cleanProfile = { ...(patch.userProfile as Record<string, unknown>) };
+        delete cleanProfile.referencePhotoPath;
+        patch.userProfile = cleanProfile;
+      }
+
       if (auth.user.role !== "admin") {
         delete patch.logging;
+        if (patch.integrations && typeof patch.integrations === "object") {
+          const curCfg = loadConfig();
+          const globalCfg = isMultiUserInitialized() ? loadGlobalConfig() : null;
+          const cleanInteg = { ...(patch.integrations as Record<string, unknown>) };
+          if (cleanInteg.directImgenMode === "antigravity_direct") {
+            cleanInteg.directImgenMode = "live_gateway";
+          }
+          if (cleanInteg.imageGen && typeof cleanInteg.imageGen === "object") {
+            const reqImg = cleanInteg.imageGen as Record<string, unknown>;
+            const nextImg: Record<string, unknown> = {
+              ...curCfg.integrations.imageGen,
+              provider: "gemini_direct",
+              baseUrl: "",
+              protocol: "gemini_v1beta",
+            };
+            if (typeof reqImg.model === "string" && reqImg.model.trim()) {
+              const requestedModel = reqImg.model.trim();
+              const hasByok = Boolean(readUserSecretField("geminiApiKey", auth.user.slug));
+              const allowedByPolicy =
+                !globalCfg ||
+                (globalCfg.policies.allowUserModelSelection &&
+                  globalCfg.policies.allowedSharedModels.includes(requestedModel));
+              if (hasByok || allowedByPolicy) {
+                nextImg.model = requestedModel;
+              }
+            }
+            cleanInteg.imageGen = nextImg;
+          }
+          patch.integrations = cleanInteg;
+        }
       }
+
       const updated = saveConfig(patch);
+      if (
+        auth.user.role === "admin" &&
+        isMultiUserInitialized() &&
+        patch.logging &&
+        typeof patch.logging === "object"
+      ) {
+        saveGlobalConfig({ logging: updated.logging });
+      }
       logInfo({
         traceId,
         category: "wardrobe.mutations",
@@ -225,6 +282,23 @@ export async function POST(req: NextRequest) {
 
     if (action === "save_api_key") {
       const keyType = body.keyType === "cli_proxy" ? "cli_proxy" : "gemini";
+      const multi = isMultiUserInitialized();
+      if (auth.user.role !== "admin" && multi) {
+        if (!loadGlobalConfig().policies.allowUserByok) {
+          return jsonTraced(
+            { ok: false, error: "Personal BYOK keys are disabled by the administrator.", traceId },
+            traceId,
+            403
+          );
+        }
+        if (keyType === "cli_proxy") {
+          return jsonTraced(
+            { ok: false, error: "Personal BYOK supports Official Gemini API keys only.", traceId },
+            traceId,
+            403
+          );
+        }
+      }
       const scope: "user" | "system" =
         body.scope === "system" && auth.user.role === "admin" ? "system" : "user";
       const hasValue = Boolean(String(body.apiKey || "").trim());
@@ -245,7 +319,30 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "probe_image_gateway") {
-      const probe = await probeImageGateway(body.override, traceId);
+      if (auth.user.role !== "admin") {
+        if (isMultiUserInitialized() && !loadGlobalConfig().policies.allowUserByok) {
+          return jsonTraced(
+            { ok: false, error: "Personal BYOK keys are disabled by the administrator.", traceId },
+            traceId,
+            403
+          );
+        }
+        if (
+          body.override?.provider === "cli_proxy_api" ||
+          (typeof body.override?.baseUrl === "string" && body.override.baseUrl.trim() !== "")
+        ) {
+          return jsonTraced(
+            { ok: false, error: "Custom gateway endpoints are restricted to administrators.", traceId },
+            traceId,
+            403
+          );
+        }
+        const probe = await probeImageGateway(undefined, traceId, { onlyByokGemini: true });
+        return jsonTraced({ ...probe, traceId }, traceId, probe.ok ? 200 : 400);
+      }
+      const probe = await probeImageGateway(body.override, traceId, {
+        useGlobalConfig: isMultiUserInitialized(),
+      });
       return jsonTraced({ ...probe, traceId }, traceId);
     }
 

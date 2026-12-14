@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { ArchivedQueuePanel } from "@/components/ArchivedQueuePanel";
-import { LogViewerPanel } from "@/components/LogViewerPanel";
 import {
   bucketToCalibrationLane,
   CALIBRATION_LANE_META,
@@ -24,7 +24,7 @@ import type {
   Garment,
   ImageGenProtocol,
   ImageGenProvider,
-  OpenSearchSinkStats,
+  InstancePolicySummary,
   StyleLaneId,
   StylePackId,
   TasteProfileConfig,
@@ -43,15 +43,13 @@ export interface GatewayProbeResult {
 
 interface ControlPlaneViewProps {
   currentUser?: CurrentUserPayload;
+  instancePolicy?: InstancePolicySummary;
+  profileRefUrl?: string | null;
+  onProfilePhotoChanged?: () => Promise<void>;
   config: AppConfig;
   theme?: "dark" | "light";
   onToggleTheme?: () => void;
   hasGeminiKey: boolean;
-  hasCliProxyKey: boolean;
-  hasOpenSearchSecret?: boolean;
-  openSearchSinkStats?: OpenSearchSinkStats;
-  initialTraceId?: string | null;
-  onClearInitialTraceId?: () => void;
   todayLiveRendersCount: number;
   bakeQueue: BakeQueueItem[];
   archivedCombinations: ArchivedCombination[];
@@ -112,8 +110,8 @@ function buildFlagDescriptions(cityShort: string): {
     },
     {
       key: "wishlistPreview",
-      title: "Preview With Wishlist Straight-Leg Trousers",
-      desc: "Unlock mid-grey flannels, cavalry twill, and stone chinos in recommendations.",
+      title: "Preview With Wishlist Pieces",
+      desc: "Unlock wishlist garments in daily outfit recommendations.",
     },
     {
       key: "commuteSliceWeather",
@@ -155,17 +153,23 @@ const MODEL_PRESETS = [
   "gemini-3.1-flash-image-preview",
 ];
 
+const LOCATION_PRESETS = [
+  { id: "dublin", city: "Dublin, Ireland", lat: 53.3498, lon: -6.2603, timezone: "Europe/Dublin" },
+  { id: "london", city: "London, UK", lat: 51.5072, lon: -0.1276, timezone: "Europe/London" },
+  { id: "new_york", city: "New York, USA", lat: 40.7128, lon: -74.006, timezone: "America/New_York" },
+  { id: "paris", city: "Paris, France", lat: 48.8566, lon: 2.3522, timezone: "Europe/Paris" },
+  { id: "tokyo", city: "Tokyo, Japan", lat: 35.6762, lon: 139.6503, timezone: "Asia/Tokyo" },
+] as const;
+
 export function ControlPlaneView({
   currentUser,
+  instancePolicy,
+  profileRefUrl = null,
+  onProfilePhotoChanged,
   config,
   theme = "dark",
   onToggleTheme,
   hasGeminiKey,
-  hasCliProxyKey,
-  hasOpenSearchSecret = false,
-  openSearchSinkStats,
-  initialTraceId,
-  onClearInitialTraceId,
   todayLiveRendersCount,
   bakeQueue,
   archivedCombinations,
@@ -194,12 +198,13 @@ export function ControlPlaneView({
   const flagDescriptions = buildFlagDescriptions(cityShort);
   const isAdmin = !currentUser || currentUser.role === "admin";
   const isMultiUser = Boolean(currentUser && currentUser.slug !== "__legacy__");
+  const hasPersonalGemini = Boolean(
+    currentUser?.hasByokGeminiKey && instancePolicy?.allowUserByok !== false
+  );
+  const canEditModel = !isMultiUser || hasPersonalGemini || Boolean(instancePolicy?.allowUserModelSelection);
 
-  const [keyScope, setKeyScope] = useState<"user" | "system">("user");
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
-  const [proxyKeyInput, setProxyKeyInput] = useState("");
   const [savedGeminiMsg, setSavedGeminiMsg] = useState(false);
-  const [savedProxyMsg, setSavedProxyMsg] = useState(false);
 
   const [profileDisplayName, setProfileDisplayName] = useState(config.userProfile.displayName);
   const [profileStylePack, setProfileStylePack] = useState<StylePackId>(config.userProfile.stylePack);
@@ -210,6 +215,18 @@ export function ControlPlaneView({
   const [savingProfile, setSavingProfile] = useState(false);
   const [savedProfileMsg, setSavedProfileMsg] = useState(false);
 
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoVersion, setPhotoVersion] = useState(1);
+  const [photoMsg, setPhotoMsg] = useState<string | null>(null);
+  const [photoErr, setPhotoErr] = useState<string | null>(null);
+
+  const [cityInput, setCityInput] = useState(config.location.city);
+  const [latInput, setLatInput] = useState(String(config.location.lat));
+  const [lonInput, setLonInput] = useState(String(config.location.lon));
+  const [timezoneInput, setTimezoneInput] = useState(config.location.timezone);
+  const [savedLocationMsg, setSavedLocationMsg] = useState(false);
+
   const [curPassword, setCurPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmNewPassword, setConfirmNewPassword] = useState("");
@@ -217,7 +234,6 @@ export function ControlPlaneView({
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwErr, setPwErr] = useState<string | null>(null);
 
-  const [baseUrlInput, setBaseUrlInput] = useState(imgCfg.baseUrl);
   const [modelInput, setModelInput] = useState(imgCfg.model);
   const [capInput, setCapInput] = useState(String(config.integrations.dailyAutoRenderCap));
 
@@ -230,16 +246,19 @@ export function ControlPlaneView({
   const [resettingCal, setResettingCal] = useState(false);
 
   useEffect(() => {
-    setBaseUrlInput(imgCfg.baseUrl);
-  }, [imgCfg.baseUrl]);
-
-  useEffect(() => {
     setModelInput(imgCfg.model);
   }, [imgCfg.model]);
 
   useEffect(() => {
     setCapInput(String(config.integrations.dailyAutoRenderCap));
   }, [config.integrations.dailyAutoRenderCap]);
+
+  useEffect(() => {
+    setCityInput(config.location.city);
+    setLatInput(String(config.location.lat));
+    setLonInput(String(config.location.lon));
+    setTimezoneInput(config.location.timezone);
+  }, [config.location.city, config.location.lat, config.location.lon, config.location.timezone]);
 
   useEffect(() => {
     setProfileDisplayName(config.userProfile.displayName);
@@ -318,14 +337,57 @@ export function ControlPlaneView({
     });
   }
 
+  async function handleUploadProfilePhoto(file: File | null) {
+    if (!file) return;
+    setPhotoErr(null);
+    setPhotoMsg(null);
+    setPhotoUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/profile/photo", {
+        method: "POST",
+        body: fd,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        setPhotoErr(json?.error || `Upload failed (HTTP ${res.status})`);
+        return;
+      }
+      setPhotoVersion((v) => v + 1);
+      setPhotoMsg("Likeness photo updated.");
+      await onProfilePhotoChanged?.();
+    } catch {
+      setPhotoErr("Network error uploading likeness photo.");
+    } finally {
+      setPhotoUploading(false);
+      if (photoInputRef.current) photoInputRef.current.value = "";
+    }
+  }
+
+  async function handleRemoveProfilePhoto() {
+    setPhotoErr(null);
+    setPhotoMsg(null);
+    setPhotoUploading(true);
+    try {
+      const res = await fetch("/api/profile/photo", { method: "DELETE" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        setPhotoErr(json?.error || "Failed to remove likeness photo.");
+        return;
+      }
+      setPhotoVersion((v) => v + 1);
+      setPhotoMsg("Likeness photo removed.");
+      await onProfilePhotoChanged?.();
+    } finally {
+      setPhotoUploading(false);
+    }
+  }
+
   async function runProbe() {
     setProbing(true);
     try {
-      const res = await onProbeGateway({
-        provider: imgCfg.provider,
-        baseUrl: baseUrlInput,
-        protocol: imgCfg.protocol,
-      });
+      const res = await onProbeGateway(isMultiUser ? undefined : { provider: "gemini_direct" });
       setProbeResult(res);
     } finally {
       setProbing(false);
@@ -451,6 +513,72 @@ export function ControlPlaneView({
                     />
                   </div>
                 </div>
+
+                {/* Likeness Reference Photo Uploader */}
+                <div className="pt-3 border-t border-[var(--border-grid)] flex flex-wrap items-center gap-4">
+                  <div className="w-20 h-24 border border-[var(--border-strong)] bg-[var(--bg-void)] shrink-0 overflow-hidden flex items-center justify-center">
+                    {profileRefUrl ? (
+                      <img
+                        src={`${profileRefUrl}?v=${photoVersion}`}
+                        alt="Likeness reference"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-[9px] text-[var(--ink-muted)] text-center px-1 uppercase">
+                        NO PHOTO
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-[200px] space-y-2">
+                    <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      LIKENESS REFERENCE PHOTO (FOR LOOKBOOK GENERATION)
+                    </div>
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      STORED PRIVATELY PER USER (JPEG/PNG/WEBP, MAX 15 MB).
+                    </p>
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => handleUploadProfilePhoto(e.target.files?.[0] || null)}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={photoUploading}
+                        onClick={() => photoInputRef.current?.click()}
+                        className="action-cell action-cell--volt px-3 py-1.5 text-[11px]"
+                      >
+                        {photoUploading
+                          ? "[UPLOADING...]"
+                          : profileRefUrl
+                            ? "REPLACE PHOTO"
+                            : "UPLOAD PHOTO"}
+                      </button>
+                      {profileRefUrl && (
+                        <button
+                          type="button"
+                          disabled={photoUploading}
+                          onClick={handleRemoveProfilePhoto}
+                          className="action-cell action-cell--crimson px-3 py-1.5 text-[11px]"
+                        >
+                          REMOVE
+                        </button>
+                      )}
+                      {photoMsg && (
+                        <span className="text-[11px] text-[var(--signal-primary-ink)]">
+                          {photoMsg}
+                        </span>
+                      )}
+                      {photoErr && (
+                        <span className="text-[11px] text-[var(--signal-crimson)]">
+                          {photoErr}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </form>
 
               {/* Change Password */}
@@ -512,22 +640,24 @@ export function ControlPlaneView({
       <section className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
           <div className="cap-strip">
-            <span>SYS.CONFIG // FEATURE FLAG MATRIX</span>
-            <span>[./DATA/CONFIG.JSON]</span>
+            <span>USER.FLAGS // PERSONAL PREFERENCES</span>
+            {isAdmin && isMultiUser ? (
+              <Link href="/admin?tab=gateway" className="hover:underline text-[var(--signal-primary-ink)]">
+                [ADMIN POLICIES PORTAL -&gt;]
+              </Link>
+            ) : (
+              <span>[WORKSPACE CONFIG]</span>
+            )}
           </div>
 
           <div className="p-4 sm:p-5 border-b border-[var(--border-grid)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
               <h2 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
-                Control Plane &amp; Runtime Flags
+                Personal Wardrobe Preferences &amp; Opt-Ins
               </h2>
               <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
-                ZERO <code className="bg-[var(--bg-void)] px-1 border border-[var(--border-grid)]">.env</code>{" "}
-                FLAGS — EVERY SWITCH HOT-RELOADS INTO{" "}
-                <code className="bg-[var(--bg-void)] px-1 border border-[var(--border-grid)]">
-                  ./data/config.json
-                </code>{" "}
-                WITHOUT CONTAINER RESTART.
+                EVERY SWITCH HOT-RELOADS INTO YOUR ISOLATED WORKSPACE PROFILE.
+                {isMultiUser && " INSTANCE-WIDE LIMITS & SHARED KEYS ARE MANAGED BY ADMIN."}
               </p>
             </div>
             {onToggleTheme && (
@@ -548,6 +678,32 @@ export function ControlPlaneView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-[1px] bg-[var(--border-grid)]">
             {flagDescriptions.map((f, idx) => {
               const active = config.features[f.key];
+              let adminLockedReason: string | null = null;
+              if (isMultiUser && instancePolicy) {
+                if (
+                  f.key === "liveLookbookGeneration" &&
+                  !instancePolicy.allowLiveLookbookGeneration &&
+                  !hasPersonalGemini
+                ) {
+                  adminLockedReason = "ADMIN DISABLED SHARED RENDERING (ADD GEMINI BYOK OR CONTACT ADMIN)";
+                } else if (
+                  f.key === "nightlyPreRender" &&
+                  !instancePolicy.allowNightlyPreRender &&
+                  !hasPersonalGemini
+                ) {
+                  adminLockedReason = "DISABLED BY INSTANCE ADMIN POLICY";
+                } else if (
+                  f.key === "calendarAutoOccasion" &&
+                  !instancePolicy.allowCalendarAutoOccasion
+                ) {
+                  adminLockedReason = "DISABLED BY INSTANCE ADMIN POLICY";
+                } else if (
+                  f.key === "morningPushBriefing" &&
+                  !instancePolicy.allowMorningPushBriefing
+                ) {
+                  adminLockedReason = "DISABLED BY INSTANCE ADMIN POLICY";
+                }
+              }
               return (
                 <div
                   key={f.key}
@@ -563,22 +719,28 @@ export function ControlPlaneView({
                     <p className="text-[11px] text-[var(--ink-secondary)] mt-1 leading-relaxed">
                       {f.desc}
                     </p>
+                    {adminLockedReason && (
+                      <p className="text-[10px] text-[var(--signal-orange)] font-semibold mt-1 uppercase">
+                        [POLICY] {adminLockedReason}
+                      </p>
+                    )}
                   </div>
 
                   <button
                     type="button"
+                    disabled={Boolean(adminLockedReason)}
                     onClick={() =>
                       onUpdateConfig({
                         features: { ...config.features, [f.key]: !active },
                       })
                     }
-                    className={`px-3 py-1.5 border text-[11px] font-bold uppercase tracking-[0.08em] shrink-0 ${
-                      active
+                    className={`px-3 py-1.5 border text-[11px] font-bold uppercase tracking-[0.08em] shrink-0 disabled:opacity-45 ${
+                      active && !adminLockedReason
                         ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
                         : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:border-[var(--signal-primary-ink)] hover:text-[var(--signal-primary-ink)]"
                     }`}
                   >
-                    {active ? "[ON]" : "[OFF]"}
+                    {adminLockedReason ? "[ADMIN OFF]" : active ? "[ON]" : "[OFF]"}
                   </button>
                 </div>
               );
@@ -587,167 +749,124 @@ export function ControlPlaneView({
         </div>
       </section>
 
-      {/* 2. Live Image Gateway Studio + Offline Bake Queue & Thermal */}
+      {/* 2. Personal Lookbook Rendering (BYOK / Shared Quota) + Location/Thermal & Admin Bake Queue */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {/* Live Image Gateway Studio */}
         <section className="swiss-grid">
           <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
             <div className="cap-strip cap-strip--cyan">
-              <span>SYS.IMGEN // LIVE GATEWAY STUDIO</span>
+              <span>USER.IMGEN // LOOKBOOK RENDERING &amp; PERSONAL BYOK</span>
               <span className="tabular-nums">
-                [{todayLiveRendersCount}/{config.integrations.dailyAutoRenderCap} TODAY]
+                {isMultiUser && currentUser
+                  ? hasPersonalGemini
+                    ? `[BYOK · ${currentUser.todayByokRenders} TODAY]`
+                    : `[SHARED ${currentUser.todaySharedRenders}/${currentUser.dailyRenderQuota}]`
+                  : `[${todayLiveRendersCount}/${config.integrations.dailyAutoRenderCap} TODAY]`}
               </span>
             </div>
 
             <div className="p-4 sm:p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h3 className="font-editorial text-xl sm:text-2xl text-[var(--ink-primary)] leading-none">
-                    Live Image Generation Gateway
-                  </h3>
-                  <p className="text-[11px] text-[var(--ink-secondary)] mt-1">
-                    SECRETS LOCAL IN <code className="text-[var(--ink-primary)]">./data/secrets.local.json</code>
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={probing}
-                  onClick={runProbe}
-                  className="action-cell action-cell--volt py-1.5 px-3 text-[11px]"
-                >
-                  {probing ? "[PROBING...]" : "TEST CONNECTION ->"}
-                </button>
-              </div>
-
-              {/* Provider Switcher */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
-                {(
-                  [
-                    { id: "gemini_direct", label: "OFFICIAL GEMINI API", sub: "AI.GOOGLE.DEV (SAFE)" },
-                    { id: "cli_proxy_api", label: "CLIPROXYAPI GATEWAY", sub: "127.0.0.1:8317" },
-                  ] as const
-                ).map((opt) => {
-                  const active = imgCfg.provider === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => patchImageGen({ provider: opt.id })}
-                      className={`p-2.5 text-left ${
-                        active
-                          ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                          : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
+              {/* Billing & Gateway Status Banner */}
+              <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-3 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold uppercase text-[var(--signal-primary-ink)]">
+                    {hasPersonalGemini
+                      ? "■ USING YOUR PERSONAL GEMINI BYOK KEY (QUOTA-EXEMPT)"
+                      : instancePolicy?.allowLiveLookbookGeneration === false
+                        ? "□ SHARED GENERATION DISABLED BY ADMIN"
+                        : `■ USING SHARED SERVER GATEWAY (${
+                            instancePolicy?.sharedProvider === "cli_proxy_api"
+                              ? "SHARED PROXY"
+                              : "OFFICIAL GEMINI"
+                          })`}
+                  </span>
+                  {isAdmin && isMultiUser && (
+                    <Link
+                      href="/admin?tab=gateway"
+                      className="action-cell px-2.5 py-1 text-[10px]"
                     >
-                      <div className="text-xs font-bold uppercase tracking-[0.06em]">{opt.label}</div>
-                      <div className="text-[10px] opacity-75">{opt.sub}</div>
-                    </button>
-                  );
-                })}
+                      CONFIGURE SHARED GATEWAY -&gt;
+                    </Link>
+                  )}
+                </div>
+                {isMultiUser && instancePolicy && !hasPersonalGemini && (
+                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                    SHARED DEFAULT MODEL:{" "}
+                    <strong className="text-[var(--ink-primary)]">{instancePolicy.sharedModel}</strong> ·{" "}
+                    SHARED CREDENTIAL:{" "}
+                    <strong className="text-[var(--ink-primary)]">
+                      {instancePolicy.hasSharedGatewayKey ? "[CONFIGURED]" : "[NONE / ADMIN PENDING]"}
+                    </strong>
+                  </div>
+                )}
               </div>
 
-              {imgCfg.provider === "cli_proxy_api" && (
-                <div className="border border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] p-3 text-[11px] text-[var(--signal-orange)]">
-                  WARNING // UNOFFICIAL CONSUMER OAUTH PROXIES CARRY ACCOUNT RISK. KEEP{" "}
-                  <strong>DAILY CAP</strong> LOW OR USE $0 <strong>ANTIGRAVITY BAKE QUEUE</strong>.
-                </div>
-              )}
-
-              {/* Gateway Parameters */}
+              {/* Model & Personal Cap */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                {imgCfg.provider === "cli_proxy_api" && (
-                  <>
-                    <div>
-                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                        GATEWAY BASE URL
-                      </label>
+                <div>
+                  <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    {hasPersonalGemini ? "YOUR BYOK GEMINI MODEL ID" : "ACTIVE IMAGE MODEL"}
+                  </label>
+                  {canEditModel ? (
+                    <>
                       <div className="flex gap-1.5 mt-1">
                         <input
-                          value={baseUrlInput}
-                          onChange={(e) => setBaseUrlInput(e.target.value)}
+                          value={modelInput}
+                          disabled={!hasPersonalGemini && isMultiUser}
+                          onChange={(e) => setModelInput(e.target.value)}
                           onBlur={() => {
-                            if (baseUrlInput.trim() !== imgCfg.baseUrl) {
-                              patchImageGen({ baseUrl: baseUrlInput.trim() });
+                            if (modelInput.trim() && modelInput.trim() !== imgCfg.model) {
+                              patchImageGen({ model: modelInput.trim() });
                             }
                           }}
-                          placeholder="http://127.0.0.1:8317"
-                          className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
+                          placeholder="gemini-3-pro-image-preview"
+                          className="telemetry-input flex-1 px-2.5 py-1.5 text-xs disabled:opacity-60"
                         />
-                        <button
-                          type="button"
-                          onClick={() => patchImageGen({ baseUrl: baseUrlInput.trim() })}
-                          className="action-cell py-1.5 px-2.5 text-[11px]"
-                        >
-                          SAVE
-                        </button>
+                        {hasPersonalGemini && (
+                          <button
+                            type="button"
+                            onClick={() => modelInput.trim() && patchImageGen({ model: modelInput.trim() })}
+                            className="action-cell py-1.5 px-2.5 text-[11px]"
+                          >
+                            APPLY
+                          </button>
+                        )}
                       </div>
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {(hasPersonalGemini || !isMultiUser
+                          ? MODEL_PRESETS
+                          : instancePolicy?.allowedSharedModels || []
+                        ).map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              setModelInput(preset);
+                              patchImageGen({ model: preset });
+                            }}
+                            className={`px-2 py-0.5 border text-[10px] ${
+                              imgCfg.model === preset
+                                ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
+                                : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="mt-1 border border-[var(--border-grid)] bg-[var(--bg-void)] px-2.5 py-2 text-xs text-[var(--ink-primary)]">
+                      {instancePolicy?.sharedModel || imgCfg.model}{" "}
+                      <span className="text-[10px] text-[var(--ink-muted)]">(ADMIN-LOCKED)</span>
                     </div>
-
-                    <div>
-                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                        GATEWAY PROTOCOL
-                      </label>
-                      <select
-                        value={imgCfg.protocol}
-                        onChange={(e) => patchImageGen({ protocol: e.target.value as ImageGenProtocol })}
-                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
-                      >
-                        <option value="gemini_v1beta">GEMINI NATIVE (/V1BETA GENERATECONTENT)</option>
-                        <option value="openai_chat">OPENAI CHAT FALLBACK (/V1/CHAT/COMPLETIONS)</option>
-                      </select>
-                    </div>
-                  </>
-                )}
-
-                <div>
-                  <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                    IMAGE MODEL ID
-                  </label>
-                  <div className="flex gap-1.5 mt-1">
-                    <input
-                      value={modelInput}
-                      onChange={(e) => setModelInput(e.target.value)}
-                      onBlur={() => {
-                        if (modelInput.trim() && modelInput.trim() !== imgCfg.model) {
-                          patchImageGen({ model: modelInput.trim() });
-                        }
-                      }}
-                      placeholder="gemini-3-pro-image-preview"
-                      className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => modelInput.trim() && patchImageGen({ model: modelInput.trim() })}
-                      className="action-cell py-1.5 px-2.5 text-[11px]"
-                    >
-                      APPLY
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1 mt-1.5">
-                    {MODEL_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => {
-                          setModelInput(preset);
-                          patchImageGen({ model: preset });
-                        }}
-                        className={`px-2 py-0.5 border text-[10px] ${
-                          imgCfg.model === preset
-                            ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
-                            : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
+                  )}
                 </div>
 
                 <div>
                   <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                    DAILY AUTO-RENDER CAP (0 = UNLIMITED)
+                    {isMultiUser && currentUser
+                      ? `PERSONAL SHARED SELF-CAP (0 = ADMIN QUOTA ${currentUser.dailyRenderQuota}/DAY)`
+                      : "DAILY AUTO-RENDER CAP (0 = UNLIMITED)"}
                   </label>
                   <div className="flex items-center gap-2 mt-1">
                     <input
@@ -768,20 +887,29 @@ export function ControlPlaneView({
                     />
                     <span className="text-[11px] uppercase text-[var(--ink-secondary)] tabular-nums">
                       USED:{" "}
-                      <strong className="text-[var(--ink-primary)]">{todayLiveRendersCount}</strong> /{" "}
-                      {config.integrations.dailyAutoRenderCap}
+                      <strong className="text-[var(--ink-primary)]">
+                        {isMultiUser && currentUser
+                          ? currentUser.todaySharedRenders
+                          : todayLiveRendersCount}
+                      </strong>{" "}
+                      /{" "}
+                      {isMultiUser && currentUser
+                        ? config.integrations.dailyAutoRenderCap > 0
+                          ? Math.min(config.integrations.dailyAutoRenderCap, currentUser.dailyRenderQuota)
+                          : currentUser.dailyRenderQuota
+                        : config.integrations.dailyAutoRenderCap}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Direct-to-Imgen Routing Mode */}
-              <div className="pt-3 border-t border-[var(--border-grid)] space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                    DIRECT-TO-IMGEN ROUTING (RENDER NOW BUTTON)
-                  </span>
-                  {isAdmin && (
+              {/* Admin-only Direct-to-Imgen Routing Mode */}
+              {isAdmin && (
+                <div className="pt-3 border-t border-[var(--border-grid)] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      ADMIN ROUTING (RENDER NOW BUTTON)
+                    </span>
                     <span
                       className={`border px-2 py-0.5 text-[10px] font-semibold uppercase ${
                         antigravityBridge.connected
@@ -791,124 +919,91 @@ export function ControlPlaneView({
                     >
                       {antigravityBridge.connected ? "■ BRIDGE ONLINE" : "□ BRIDGE OFFLINE"}
                     </span>
-                  )}
-                </div>
+                  </div>
 
-                <div
-                  className={`grid grid-cols-1 ${
-                    isAdmin ? "sm:grid-cols-3" : "sm:grid-cols-2"
-                  } gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]`}
-                >
-                  {(
-                    [
-                      { id: "auto", label: "AUTO", sub: "GATEWAY -> QUEUE" },
-                      { id: "live_gateway", label: "GATEWAY", sub: "CLIPROXY / GEMINI" },
-                      ...(isAdmin
-                        ? ([
-                            {
-                              id: "antigravity_direct",
-                              label: "ANTIGRAVITY",
-                              sub: "$0 DIRECT SPAWN",
-                            },
-                          ] as const)
-                        : []),
-                    ] as const
-                  ).map((opt) => {
-                    const active = (config.integrations.directImgenMode || "auto") === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig({
-                            integrations: {
-                              ...config.integrations,
-                              directImgenMode: opt.id as DirectImgenMode,
-                            },
-                          })
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                    {(
+                      [
+                        { id: "auto", label: "AUTO", sub: "GATEWAY -> AGY" },
+                        { id: "live_gateway", label: "GATEWAY", sub: "SHARED / BYOK" },
+                        { id: "antigravity_direct", label: "ANTIGRAVITY", sub: "$0 DIRECT SPAWN" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (config.integrations.directImgenMode || "auto") === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateConfig({
+                              integrations: {
+                                ...config.integrations,
+                                directImgenMode: opt.id as DirectImgenMode,
+                              },
+                            })
+                          }
+                          className={`p-2 text-left min-w-0 ${
+                            active
+                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                              : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <div className="text-[11px] font-bold truncate">{opt.label}</div>
+                          <div className="text-[9px] opacity-75 truncate">{opt.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Personal BYOK Official Gemini Key */}
+              {(instancePolicy?.allowUserByok !== false || isAdmin) && (
+                <div className="space-y-2.5 pt-3 border-t border-[var(--border-grid)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      PERSONAL OFFICIAL GEMINI API KEY (BYOK):{" "}
+                      <strong
+                        className={
+                          hasPersonalGemini || (!isMultiUser && hasGeminiKey)
+                            ? "text-[var(--signal-primary-ink)]"
+                            : "text-[var(--ink-muted)]"
                         }
-                        className={`p-2 text-left min-w-0 ${
-                          active
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                            : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                        }`}
                       >
-                        <div className="text-[11px] font-bold truncate">{opt.label}</div>
-                        <div className="text-[9px] opacity-75 truncate">{opt.sub}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                        {isMultiUser && currentUser
+                          ? currentUser.hasByokGeminiKey
+                            ? "[BYOK STORED]"
+                            : currentUser.hasSharedGeminiKey
+                              ? "[USING SHARED SERVER]"
+                              : "[UNSET]"
+                          : hasGeminiKey
+                            ? "[STORED]"
+                            : "[UNSET]"}
+                      </strong>
+                    </div>
 
-              {/* Separate Vault Keys */}
-              <div className="space-y-2.5 pt-3 border-t border-[var(--border-grid)]">
-                {isMultiUser && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase">
-                    <span className="text-[var(--ink-secondary)]">
-                      BYOK OVERRIDES SHARED QUOTA · SHARED QUOTA:{" "}
-                      {currentUser?.todaySharedRenders ?? 0}/{currentUser?.dailyRenderQuota ?? 5} TODAY
-                    </span>
-                    {isAdmin && (
-                      <div className="inline-flex border border-[var(--border-strong)] bg-[var(--bg-void)]">
-                        <button
-                          type="button"
-                          onClick={() => setKeyScope("user")}
-                          className={`px-2 py-0.5 text-[10px] font-semibold ${
-                            keyScope === "user"
-                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                              : "text-[var(--ink-secondary)]"
-                          }`}
-                        >
-                          PERSONAL BYOK
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setKeyScope("system")}
-                          className={`px-2 py-0.5 text-[10px] font-semibold ${
-                            keyScope === "system"
-                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                              : "text-[var(--ink-secondary)]"
-                          }`}
-                        >
-                          SERVER SHARED
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div>
-                  <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)] mb-1">
-                    OFFICIAL GEMINI API KEY:{" "}
-                    <strong
-                      className={
-                        hasGeminiKey ? "text-[var(--signal-primary-ink)]" : "text-[var(--ink-muted)]"
-                      }
+                    <button
+                      type="button"
+                      disabled={probing}
+                      onClick={runProbe}
+                      className="action-cell py-1 px-2.5 text-[10px]"
                     >
-                      {isMultiUser && currentUser
-                        ? currentUser.hasByokGeminiKey
-                          ? "[BYOK STORED]"
-                          : currentUser.hasSharedGeminiKey
-                            ? "[SHARED ACTIVE]"
-                            : "[UNSET]"
-                        : hasGeminiKey
-                          ? "[STORED]"
-                          : "[UNSET]"}
-                    </strong>
+                      {probing ? "[TESTING...]" : "TEST MY GEMINI KEY ->"}
+                    </button>
                   </div>
+
                   <div className="flex gap-1.5">
                     <input
                       type="password"
                       value={geminiKeyInput}
                       onChange={(e) => setGeminiKeyInput(e.target.value)}
-                      placeholder="Paste AIza... key (leave blank + SAVE to clear)"
+                      placeholder="Paste personal AIza... key (optional; bypasses shared daily quota)"
                       className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
                     />
                     <button
                       type="button"
                       onClick={async () => {
-                        await onSaveApiKey(geminiKeyInput, "gemini", isAdmin ? keyScope : "user");
+                        await onSaveApiKey(geminiKeyInput, "gemini", "user");
                         setGeminiKeyInput("");
                         setSavedGeminiMsg(true);
                         setTimeout(() => setSavedGeminiMsg(false), 2200);
@@ -917,51 +1012,21 @@ export function ControlPlaneView({
                     >
                       {savedGeminiMsg ? "[SAVED]" : "SAVE"}
                     </button>
+                    {currentUser?.hasByokGeminiKey && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onSaveApiKey("", "gemini", "user");
+                          setProbeResult(null);
+                        }}
+                        className="action-cell action-cell--crimson px-2.5 py-1.5 text-xs"
+                      >
+                        CLEAR
+                      </button>
+                    )}
                   </div>
                 </div>
-
-                <div>
-                  <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)] mb-1">
-                    CLIPROXYAPI CLIENT KEY:{" "}
-                    <strong
-                      className={
-                        hasCliProxyKey ? "text-[var(--signal-primary-ink)]" : "text-[var(--ink-muted)]"
-                      }
-                    >
-                      {isMultiUser && currentUser
-                        ? currentUser.hasByokCliProxyKey
-                          ? "[BYOK STORED]"
-                          : currentUser.hasSharedCliProxyKey
-                            ? "[SHARED ACTIVE]"
-                            : "[NONE / OPEN]"
-                        : hasCliProxyKey
-                          ? "[STORED]"
-                          : "[NONE / OPEN]"}
-                    </strong>
-                  </div>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="password"
-                      value={proxyKeyInput}
-                      onChange={(e) => setProxyKeyInput(e.target.value)}
-                      placeholder="Optional api-key from CLIProxyAPI config.yaml"
-                      className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await onSaveApiKey(proxyKeyInput, "cli_proxy", isAdmin ? keyScope : "user");
-                        setProxyKeyInput("");
-                        setSavedProxyMsg(true);
-                        setTimeout(() => setSavedProxyMsg(false), 2200);
-                      }}
-                      className="action-cell action-cell--volt px-3 py-1.5 text-xs"
-                    >
-                      {savedProxyMsg ? "[SAVED]" : "SAVE"}
-                    </button>
-                  </div>
-                </div>
-              </div>
+              )}
 
               {probeResult && (
                 <div
@@ -977,13 +1042,13 @@ export function ControlPlaneView({
                     <span>
                       {probeResult.ok
                         ? `CONNECTED (${probeResult.latencyMs}MS) · ${probeResult.models.length} MODELS`
-                        : "GATEWAY CONNECTION FAILED"}
+                        : "BYOK GEMINI CHECK FAILED"}
                     </span>
                     <span className="text-[10px] opacity-80 truncate">{probeResult.endpoint}</span>
                   </div>
                   {probeResult.error && <p className="text-[11px]">{probeResult.error}</p>}
                   {probeResult.warning && <p className="text-[11px]">{probeResult.warning}</p>}
-                  {probeResult.imageModels.length > 0 && (
+                  {probeResult.imageModels.length > 0 && canEditModel && (
                     <div className="flex flex-wrap gap-1 pt-1">
                       {probeResult.imageModels.map((m) => (
                         <button
@@ -1006,151 +1071,242 @@ export function ControlPlaneView({
           </div>
         </section>
 
-        {/* Right Column: Offline Antigravity Bake Queue + Thermal Calibration */}
+        {/* Right Column: Location/Thermal + (Admin Only) Offline Antigravity Bake Queue */}
         <div className="space-y-4 min-w-0">
-          <section className="swiss-grid">
-            <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-              <div className="cap-strip">
-                <span>ANTIGRAVITY OFFLINE BAKE QUEUE ({bakeQueue.length})</span>
-                <span>{antigravityBridge.connected ? "■ ONLINE" : "□ OFFLINE"}</span>
-              </div>
-
-              <div className="p-4 sm:p-5 space-y-3">
-                <p className="text-[11px] text-[var(--ink-secondary)]">
-                  STAGED IN{" "}
-                  <code className="bg-[var(--bg-void)] px-1 border border-[var(--border-grid)] text-[var(--ink-primary)]">
-                    ./data/bake_queue.json
-                  </code>{" "}
-                  — ZERO API COST.
-                </p>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {onOpenQueuesHub && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenQueuesHub("bake")}
-                      className="action-cell py-1.5 px-2.5 text-[11px]"
-                    >
-                      OPEN QUEUES HUB -&gt;
-                    </button>
-                  )}
-                  {bakeQueue.length > 0 && (
-                    <>
-                      {isAdmin && onFlushBakeQueueToAntigravity && (
-                        <button
-                          type="button"
-                          disabled={!antigravityBridge.connected || flushing}
-                          onClick={async () => {
-                            setFlushing(true);
-                            try {
-                              await onFlushBakeQueueToAntigravity();
-                            } finally {
-                              setFlushing(false);
-                            }
-                          }}
-                          className="action-cell action-cell--volt py-1.5 px-2.5 text-[11px] disabled:opacity-40"
-                        >
-                          {flushing
-                            ? "[FLUSHING...]"
-                            : `FLUSH (${
-                                bakeQueue.filter((q) => !activeBakingHashes.includes(q.signatureHash))
-                                  .length
-                              }) ->`}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleCopyBakePrompt}
-                        className="action-cell py-1.5 px-2.5 text-[11px]"
-                      >
-                        {copiedPrompt ? "[COPIED]" : "COPY PROMPT"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveBakeQueueItem(undefined, true)}
-                        className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
-                      >
-                        CLEAR [X]
-                      </button>
-                    </>
-                  )}
+          {isAdmin && (
+            <section className="swiss-grid">
+              <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
+                <div className="cap-strip">
+                  <span>ANTIGRAVITY OFFLINE BAKE QUEUE ({bakeQueue.length})</span>
+                  <span>{antigravityBridge.connected ? "■ ONLINE" : "□ OFFLINE"}</span>
                 </div>
 
-                {bakeQueue.length === 0 ? (
-                  <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-4 text-xs text-[var(--ink-secondary)]">
-                    QUEUE EMPTY // TAP + QUEUE FOR ANTIGRAVITY BAKE ($0) IN DECK CYCLER OR TODAY VIEW TO STAGE COMBINATIONS HERE.
-                  </div>
-                ) : (
-                  <div className="border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] max-h-60 overflow-y-auto bg-[var(--bg-void)]">
-                    {bakeQueue.map((item) => (
-                      <div
-                        key={item.signatureHash}
-                        className="p-2.5 flex items-center justify-between gap-2"
+                <div className="p-4 sm:p-5 space-y-3">
+                  <p className="text-[11px] text-[var(--ink-secondary)]">
+                    STAGED IN LOCAL QUEUE FOR ANTIGRAVITY HOST BRIDGE — ZERO API COST.
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onOpenQueuesHub && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenQueuesHub("bake")}
+                        className="action-cell py-1.5 px-2.5 text-[11px]"
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-[var(--ink-primary)] truncate">
-                            {item.title}
-                          </div>
-                          <div className="text-[10px] text-[var(--ink-muted)] flex items-center gap-2 mt-0.5 tabular-nums">
-                            <span className="text-[var(--signal-primary-ink)]">#{item.signatureHash}</span>
-                            <span>· {item.dayMode}</span>
-                            <span>· {item.garmentIds.length} PCS</span>
-                          </div>
-                        </div>
+                        OPEN QUEUES HUB -&gt;
+                      </button>
+                    )}
+                    {bakeQueue.length > 0 && (
+                      <>
+                        {onFlushBakeQueueToAntigravity && (
+                          <button
+                            type="button"
+                            disabled={!antigravityBridge.connected || flushing}
+                            onClick={async () => {
+                              setFlushing(true);
+                              try {
+                                await onFlushBakeQueueToAntigravity();
+                              } finally {
+                                setFlushing(false);
+                              }
+                            }}
+                            className="action-cell action-cell--volt py-1.5 px-2.5 text-[11px] disabled:opacity-40"
+                          >
+                            {flushing
+                              ? "[FLUSHING...]"
+                              : `FLUSH (${
+                                  bakeQueue.filter((q) => !activeBakingHashes.includes(q.signatureHash))
+                                    .length
+                                }) ->`}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => onRemoveBakeQueueItem(item.signatureHash)}
-                          className="action-cell action-cell--crimson py-1 px-2 text-[10px] shrink-0"
+                          onClick={handleCopyBakePrompt}
+                          className="action-cell py-1.5 px-2.5 text-[11px]"
                         >
-                          [X]
+                          {copiedPrompt ? "[COPIED]" : "COPY PROMPT"}
                         </button>
-                      </div>
-                    ))}
+                        <button
+                          type="button"
+                          onClick={() => onRemoveBakeQueueItem(undefined, true)}
+                          className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
+                        >
+                          CLEAR [X]
+                        </button>
+                      </>
+                    )}
                   </div>
-                )}
-              </div>
-            </div>
-          </section>
 
-          {/* Thermal Calibration */}
+                  {bakeQueue.length === 0 ? (
+                    <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-4 text-xs text-[var(--ink-secondary)]">
+                      QUEUE EMPTY // TAP + QUEUE FOR ANTIGRAVITY BAKE ($0) IN DECK CYCLER OR TODAY VIEW TO STAGE COMBINATIONS HERE.
+                    </div>
+                  ) : (
+                    <div className="border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] max-h-60 overflow-y-auto bg-[var(--bg-void)]">
+                      {bakeQueue.map((item) => (
+                        <div
+                          key={item.signatureHash}
+                          className="p-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-[var(--ink-primary)] truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-[10px] text-[var(--ink-muted)] flex items-center gap-2 mt-0.5 tabular-nums">
+                              <span className="text-[var(--signal-primary-ink)]">#{item.signatureHash}</span>
+                              <span>· {item.dayMode}</span>
+                              <span>· {item.garmentIds.length} PCS</span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveBakeQueueItem(item.signatureHash)}
+                            className="action-cell action-cell--crimson py-1 px-2 text-[10px] shrink-0"
+                          >
+                            [X]
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Location & Thermal Calibration */}
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
               <div className="cap-strip cap-strip--panel">
-                <span>{cityShort.toUpperCase()} OFFICE &amp; THERMAL CALIBRATION</span>
+                <span>{cityShort.toUpperCase()} LOCATION &amp; THERMAL CALIBRATION</span>
                 <span>[{config.location.city.toUpperCase()}]</span>
               </div>
-              <div className="p-4 sm:p-5 grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                    HEATED OFFICE TEMP (°C)
-                  </label>
+              <div className="p-4 sm:p-5 space-y-4 text-xs">
+                {/* City Presets */}
+                <div className="space-y-2 pb-3 border-b border-[var(--border-grid)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      WEATHER &amp; COMMUTE CITY
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const pLat = Number(latInput);
+                        const pLon = Number(lonInput);
+                        if (!cityInput.trim() || !Number.isFinite(pLat) || !Number.isFinite(pLon)) return;
+                        await onUpdateConfig({
+                          location: {
+                            ...config.location,
+                            city: cityInput.trim(),
+                            lat: pLat,
+                            lon: pLon,
+                            timezone: timezoneInput.trim() || config.location.timezone,
+                          },
+                        });
+                        setSavedLocationMsg(true);
+                        setTimeout(() => setSavedLocationMsg(false), 2000);
+                      }}
+                      className="action-cell action-cell--volt px-3 py-1 text-[10px]"
+                    >
+                      {savedLocationMsg ? "[SAVED]" : "SAVE LOCATION"}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {LOCATION_PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={async () => {
+                          setCityInput(p.city);
+                          setLatInput(String(p.lat));
+                          setLonInput(String(p.lon));
+                          setTimezoneInput(p.timezone);
+                          await onUpdateConfig({
+                            location: {
+                              ...config.location,
+                              city: p.city,
+                              lat: p.lat,
+                              lon: p.lon,
+                              timezone: p.timezone,
+                            },
+                          });
+                        }}
+                        className={`px-2 py-0.5 border text-[10px] uppercase ${
+                          cityInput === p.city
+                            ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-bold"
+                            : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {p.city.split(",")[0]}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <input
+                      value={cityInput}
+                      onChange={(e) => setCityInput(e.target.value)}
+                      placeholder="City"
+                      aria-label="City"
+                      className="telemetry-input col-span-2 px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={latInput}
+                      onChange={(e) => setLatInput(e.target.value)}
+                      placeholder="Lat"
+                      aria-label="Latitude"
+                      className="telemetry-input px-2.5 py-1.5 text-xs tabular-nums"
+                    />
+                    <input
+                      value={lonInput}
+                      onChange={(e) => setLonInput(e.target.value)}
+                      placeholder="Lon"
+                      aria-label="Longitude"
+                      className="telemetry-input px-2.5 py-1.5 text-xs tabular-nums"
+                    />
+                  </div>
                   <input
-                    type="number"
-                    step="0.5"
-                    value={config.location.officeTempC}
-                    onChange={(e) =>
-                      onUpdateConfig({
-                        location: { ...config.location, officeTempC: Number(e.target.value) },
-                      })
-                    }
-                    className="telemetry-input mt-1 w-full px-3 py-2 text-xs tabular-nums"
+                    value={timezoneInput}
+                    onChange={(e) => setTimezoneInput(e.target.value)}
+                    placeholder="Timezone (e.g. Europe/Dublin)"
+                    aria-label="Timezone"
+                    className="telemetry-input w-full px-2.5 py-1.5 text-xs"
                   />
                 </div>
-                <div>
-                  <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                    PERSONAL THERMAL OFFSET (°C)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={config.location.thermalOffsetC}
-                    onChange={(e) =>
-                      onUpdateConfig({
-                        location: { ...config.location, thermalOffsetC: Number(e.target.value) },
-                      })
-                    }
-                    className="telemetry-input mt-1 w-full px-3 py-2 text-xs tabular-nums"
-                  />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      HEATED OFFICE TEMP (°C)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={config.location.officeTempC}
+                      onChange={(e) =>
+                        onUpdateConfig({
+                          location: { ...config.location, officeTempC: Number(e.target.value) },
+                        })
+                      }
+                      className="telemetry-input mt-1 w-full px-3 py-2 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      PERSONAL THERMAL OFFSET (°C)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={config.location.thermalOffsetC}
+                      onChange={(e) =>
+                        onUpdateConfig({
+                          location: { ...config.location, thermalOffsetC: Number(e.target.value) },
+                        })
+                      }
+                      className="telemetry-input mt-1 w-full px-3 py-2 text-xs tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -1575,65 +1731,6 @@ export function ControlPlaneView({
         onRestoreAll={onRestoreAllArchived}
         onUpdateReason={onUpdateArchivedReason}
       />
-
-      {/* 5. Observability, OpenSearch Sink & Trace Viewer */}
-      {isAdmin ? (
-        <LogViewerPanel
-          config={config}
-          hasOpenSearchSecret={hasOpenSearchSecret}
-          initialSinkStats={openSearchSinkStats}
-          initialTraceId={initialTraceId}
-          onClearInitialTraceId={onClearInitialTraceId}
-          onUpdateConfig={onUpdateConfig}
-        />
-      ) : (
-        <section className="swiss-grid">
-          <div className="swiss-cell swiss-cell--panel p-4 text-xs text-[var(--ink-secondary)]">
-            SYS.LOGS // OBSERVABILITY &amp; OPENSEARCH SINK SETTINGS ARE MANAGED BY THE INSTANCE ADMINISTRATOR.
-          </div>
-        </section>
-      )}
-
-      {/* 6. Always-On PC Portability & Live config.json Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="swiss-grid">
-          <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-            <div className="cap-strip cap-strip--panel">
-              <span>SYS.HOST // ALWAYS-ON PC PORTABILITY</span>
-              <span>[{garmentsCount} PCS · {lookbooksCount} LOOKS]</span>
-            </div>
-            <div className="p-4 sm:p-5 space-y-2.5">
-              <p className="text-xs text-[var(--ink-secondary)]">
-                SQLITE DB, {garmentsCount} CUTOUTS, {lookbooksCount} LOOKBOOKS &amp;{" "}
-                <code className="text-[var(--ink-primary)]">config.json</code> LIVE INSIDE{" "}
-                <code className="text-[var(--ink-primary)]">./data</code>.
-              </p>
-              <pre className="telemetry-input p-3 text-xs overflow-x-auto max-w-full">
-{`# Option A: Docker Compose on Always-On PC (includes CLIProxyAPI host bridge)
-docker compose up -d --build
-
-# Option B: Native Node 22+ (LAN + Mobile PWA)
-npm install && npm run build
-npm run start`}
-              </pre>
-            </div>
-          </div>
-        </section>
-
-        <section className="swiss-grid">
-          <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-            <div className="cap-strip cap-strip--panel">
-              <span>LIVE ./DATA/CONFIG.JSON SNAPSHOT</span>
-              <span>[READONLY]</span>
-            </div>
-            <div className="p-4 sm:p-5">
-              <pre className="telemetry-input p-3 text-[11px] max-h-48 overflow-auto max-w-full">
-                {JSON.stringify(config, null, 2)}
-              </pre>
-            </div>
-          </div>
-        </section>
-      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getDataDir, loadConfig } from "./config";
+import { getDataDir, loadConfig, resolveUserProfileRefRelPath } from "./config";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import { getMediaStore, normalizeMediaRelPath } from "./media-store";
 import { getCurrentTenant } from "./tenant-context";
@@ -53,8 +53,13 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
   const garmentIds = garmentList.map((g) => g!.id);
   const referencePaths: string[] = [];
   const slug = getCurrentTenant()?.slug || "__legacy__";
+  const cfg = loadConfig();
   const store = getMediaStore();
-  const profileRef = await store.resolveLocalCachePath(slug, "reference/profile_ref.jpg");
+  const refRel = resolveUserProfileRefRelPath(cfg);
+  let profileRef = await store.resolveLocalCachePath(slug, refRel);
+  if (!profileRef && refRel !== "reference/profile_ref.jpg") {
+    profileRef = await store.resolveLocalCachePath(slug, "reference/profile_ref.jpg");
+  }
   if (profileRef) {
     referencePaths.push(profileRef);
   }
@@ -82,7 +87,7 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
     .filter(Boolean)
     .join(" + ");
 
-  const profile = loadConfig().userProfile;
+  const profile = cfg.userProfile;
   return {
     signatureHash,
     semanticKey: buildSemanticKey(slots),

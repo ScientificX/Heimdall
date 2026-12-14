@@ -2,7 +2,19 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import type { AuthUser, GlobalConfig, MediaStoreDriver, StylePackId } from "@/lib/types";
+import { LogViewerPanel } from "@/components/LogViewerPanel";
+import type {
+  AntigravityBridgeStatus,
+  AppConfig,
+  AuthUser,
+  GlobalConfig,
+  GlobalFeaturePolicyConfig,
+  ImageGenProtocol,
+  ImageGenProvider,
+  MediaStoreDriver,
+  OpenSearchSinkStats,
+  StylePackId,
+} from "@/lib/types";
 
 interface AdminUserRow extends AuthUser {
   createdAt: string;
@@ -43,13 +55,42 @@ interface AdminPayload {
     };
   };
   globalConfig: GlobalConfig;
+  hasSharedGeminiKey: boolean;
+  hasSharedCliProxyKey: boolean;
+  hasOpenSearchSecret: boolean;
+  openSearchSinkStats?: OpenSearchSinkStats;
+  antigravityBridge: AntigravityBridgeStatus;
+  bakeQueueCount: number;
 }
+
+interface GatewayProbeResult {
+  ok: boolean;
+  provider: ImageGenProvider;
+  endpoint: string;
+  latencyMs: number;
+  models: string[];
+  imageModels: string[];
+  warning?: string;
+  error?: string;
+}
+
+type AdminTab = "users" | "gateway" | "observability";
+
+const MODEL_PRESETS = [
+  "gemini-3.1-flash-image",
+  "gemini-3-pro-image-preview",
+  "gemini-2.5-flash-image",
+  "gemini-3.1-flash-image-preview",
+];
 
 function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export default function AdminPage() {
+  const [activeTab, setActiveTab] = useState<AdminTab>("users");
+  const [traceIdFilter, setTraceIdFilter] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
   const [selfId, setSelfId] = useState<string | null>(null);
@@ -57,16 +98,41 @@ export default function AdminPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Invites & User Governance state
   const [inviteLabel, setInviteLabel] = useState("");
   const [inviteQuota, setInviteQuota] = useState("5");
   const [inviteExpiryHours, setInviteExpiryHours] = useState("72");
   const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
-
   const [quotaDrafts, setQuotaDrafts] = useState<Record<string, string>>({});
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [resetPasswordInput, setResetPasswordInput] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // Policies & Shared Gateway draft state
+  const [allowedModelsInput, setAllowedModelsInput] = useState("");
+  const [gwBaseUrlInput, setGwBaseUrlInput] = useState("http://127.0.0.1:8317");
+  const [gwModelInput, setGwModelInput] = useState("gemini-3-pro-image-preview");
+  const [gwDefaultCapInput, setGwDefaultCapInput] = useState("5");
+  const [sharedGeminiInput, setSharedGeminiInput] = useState("");
+  const [sharedCliProxyInput, setSharedCliProxyInput] = useState("");
+  const [probingShared, setProbingShared] = useState(false);
+  const [sharedProbeResult, setSharedProbeResult] = useState<GatewayProbeResult | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const t = sp.get("tab");
+      if (t === "gateway" || t === "observability" || t === "users") {
+        setActiveTab(t);
+      }
+      const tr = sp.get("trace");
+      if (tr) {
+        setTraceIdFilter(tr);
+        setActiveTab("observability");
+      }
+    }
+  }, []);
 
   const loadAdminState = useCallback(async () => {
     setLoading(true);
@@ -101,6 +167,12 @@ export default function AdminPage() {
         nextDrafts[u.id] = String(u.dailyRenderQuota);
       }
       setQuotaDrafts(nextDrafts);
+
+      const gc = adminJson.globalConfig;
+      setAllowedModelsInput((gc.policies?.allowedSharedModels || []).join(", "));
+      setGwBaseUrlInput(gc.integrations.imageGen.baseUrl || "http://127.0.0.1:8317");
+      setGwModelInput(gc.integrations.imageGen.model || "gemini-3-pro-image-preview");
+      setGwDefaultCapInput(String(gc.integrations.dailyAutoRenderCapDefault ?? 5));
     } catch {
       setError("Network error loading admin telemetry.");
     } finally {
@@ -138,6 +210,55 @@ export default function AdminPage() {
       return null;
     } finally {
       setBusyAction(null);
+    }
+  }
+
+  async function patchPolicy(patch: Partial<GlobalFeaturePolicyConfig>, noticeMsg?: string) {
+    const res = await runAdminAction(
+      { action: "update_global_policies", policies: patch },
+      "policies"
+    );
+    if (res && noticeMsg) setNotice(noticeMsg);
+  }
+
+  async function patchGlobalImageGen(
+    patch: Partial<GlobalConfig["integrations"]["imageGen"]>,
+    defaultCap?: number,
+    noticeMsg?: string
+  ) {
+    const res = await runAdminAction(
+      {
+        action: "update_global_image_gen",
+        imageGen: patch,
+        ...(typeof defaultCap === "number" ? { dailyAutoRenderCapDefault: defaultCap } : {}),
+      },
+      "image_gen"
+    );
+    if (res && noticeMsg) setNotice(noticeMsg);
+  }
+
+  async function handleProbeSharedGateway() {
+    if (!data) return;
+    setProbingShared(true);
+    setSharedProbeResult(null);
+    try {
+      const imgCfg = data.globalConfig.integrations.imageGen;
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "probe_shared_gateway",
+          override: {
+            provider: imgCfg.provider,
+            baseUrl: gwBaseUrlInput,
+            protocol: imgCfg.protocol,
+          },
+        }),
+      });
+      const json = (await res.json()) as GatewayProbeResult;
+      setSharedProbeResult(json);
+    } finally {
+      setProbingShared(false);
     }
   }
 
@@ -192,22 +313,26 @@ export default function AdminPage() {
   }
 
   const usersById = new Map((data?.users || []).map((u) => [u.id, u]));
+  const globalCfg = data?.globalConfig;
+  const imgCfg = globalCfg?.integrations.imageGen;
+  const policies = globalCfg?.policies;
 
   return (
     <div className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)]">
       <header className="sticky top-0 z-40 border-b border-[var(--border-grid)] bg-[var(--bg-void)]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2.5 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-xs sm:text-sm font-bold uppercase tracking-[0.08em]">
-              HEIMDALL // ADMIN GOVERNANCE
+              HEIMDALL // ADMIN PORTAL
             </span>
             <span className="border border-[var(--border-strong)] px-2 py-0.5 text-[10px] uppercase text-[var(--signal-primary-ink)]">
-              MULTI-TENANT CONTROL
+              INSTANCE CONTROL
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+
+          <div className="flex items-center gap-1.5 shrink-0">
             <Link href="/" className="action-cell px-3 py-1.5 text-[11px]">
-              &lt;- APP
+              &lt;- WORKSPACE
             </Link>
             <button
               type="button"
@@ -219,6 +344,35 @@ export default function AdminPage() {
             >
               SIGN OUT
             </button>
+          </div>
+        </div>
+
+        {/* 3-Tab Admin Navigation Strip */}
+        <div className="border-t border-[var(--border-grid)] bg-[var(--bg-panel)]">
+          <div className="max-w-7xl mx-auto px-3 sm:px-5 flex overflow-x-auto no-scrollbar divide-x divide-[var(--border-grid)] border-x border-[var(--border-grid)]">
+            {(
+              [
+                { id: "users", code: "01", label: "USERS & INVITES" },
+                { id: "gateway", code: "02", label: "GATEWAY & POLICIES" },
+                { id: "observability", code: "03", label: "OBSERVABILITY & HOST" },
+              ] as const
+            ).map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  className={`px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
+                    active
+                      ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-bold"
+                      : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  [{t.code}] {t.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       </header>
@@ -235,9 +389,9 @@ export default function AdminPage() {
           </div>
         )}
 
-        {data && (
+        {/* TAB 01: USERS & INVITES + MEDIASTORE */}
+        {data && activeTab === "users" && (
           <>
-            {/* 1. MediaStore & R2 Storage */}
             <section className="swiss-grid">
               <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
                 <div className="cap-strip">
@@ -290,7 +444,6 @@ export default function AdminPage() {
               </div>
             </section>
 
-            {/* 2. Invite Links */}
             <section className="swiss-grid">
               <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
                 <div className="cap-strip">
@@ -298,7 +451,10 @@ export default function AdminPage() {
                   <span>[ONBOARDING]</span>
                 </div>
                 <div className="p-4 sm:p-5 space-y-4">
-                  <form onSubmit={handleMintInvite} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end text-xs">
+                  <form
+                    onSubmit={handleMintInvite}
+                    className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end text-xs"
+                  >
                     <div>
                       <label className="block text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
                         LABEL / RECIPIENT
@@ -423,7 +579,6 @@ export default function AdminPage() {
               </div>
             </section>
 
-            {/* 3. User Governance */}
             <section className="swiss-grid">
               <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
                 <div className="cap-strip">
@@ -579,6 +734,499 @@ export default function AdminPage() {
               </div>
             </section>
           </>
+        )}
+
+        {/* TAB 02: CASCADING POLICIES & SHARED IMAGE GATEWAY */}
+        {data && policies && imgCfg && activeTab === "gateway" && (
+          <div className="space-y-5">
+            {/* Instance Feature Policies */}
+            <section className="swiss-grid">
+              <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+                <div className="cap-strip">
+                  <span>INSTANCE FEATURE POLICIES (CASCADING TO ALL USERS)</span>
+                  <span>[GLOBAL_CONFIG.JSON]</span>
+                </div>
+                <div className="p-4 sm:p-5 space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                    {(
+                      [
+                        {
+                          key: "allowLiveLookbookGeneration",
+                          title: "Master Switch: Shared Live Generation",
+                          desc: "Allow tenants without personal BYOK keys to use the server's shared gateway (bounded by dailyRenderQuota).",
+                        },
+                        {
+                          key: "allowUserByok",
+                          title: "Allow Personal Gemini BYOK Keys",
+                          desc: "Let invited users supply their own Official Gemini API key in Settings to bypass shared quota.",
+                        },
+                        {
+                          key: "allowUserModelSelection",
+                          title: "Allow Shared Model Selection",
+                          desc: "Let non-BYOK users choose among the allowed shared models below (off = locked to Admin default model).",
+                        },
+                        {
+                          key: "allowNightlyPreRender",
+                          title: "Allow Scheduled Nightly Pre-Render (HD-001)",
+                          desc: "Master allowance for 06:00 AM automated pre-rendering across tenants.",
+                        },
+                        {
+                          key: "allowCalendarAutoOccasion",
+                          title: "Allow Calendar .ics Auto-Occasion (HD-003)",
+                          desc: "Let tenants connect personal .ics calendar feeds for morning mode hints.",
+                        },
+                        {
+                          key: "allowMorningPushBriefing",
+                          title: "Allow Morning Push Briefings via ntfy (HD-002)",
+                          desc: "Let tenants configure personal ntfy topic URLs for morning briefings.",
+                        },
+                      ] as const
+                    ).map((item) => {
+                      const on = Boolean(policies[item.key]);
+                      return (
+                        <div
+                          key={item.key}
+                          className="bg-[var(--bg-void)] p-3.5 flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                              {item.title}
+                            </div>
+                            <p className="text-[11px] text-[var(--ink-secondary)] mt-1">{item.desc}</p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busyAction === "policies"}
+                            onClick={() =>
+                              patchPolicy({ [item.key]: !on }, `Updated ${item.key} = ${!on}.`)
+                            }
+                            className={`px-3 py-1.5 border text-[11px] font-bold uppercase shrink-0 ${
+                              on
+                                ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
+                                : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] border-[var(--border-strong)]"
+                            }`}
+                          >
+                            {on ? "[ON]" : "[OFF]"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="text-xs space-y-1.5">
+                    <label className="block text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      ALLOWED SHARED MODEL POOL (COMMA-SEPARATED)
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        value={allowedModelsInput}
+                        onChange={(e) => setAllowedModelsInput(e.target.value)}
+                        className="telemetry-input flex-1 min-w-[240px] px-2.5 py-1.5 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyAction === "policies"}
+                        onClick={() => {
+                          const list = allowedModelsInput
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          patchPolicy({ allowedSharedModels: list }, "Updated allowed shared model pool.");
+                        }}
+                        className="action-cell action-cell--volt px-3 py-1.5 text-xs"
+                      >
+                        SAVE MODEL POOL
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Shared Server Image Gateway */}
+            <section className="swiss-grid">
+              <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+                <div className="cap-strip cap-strip--cyan">
+                  <span>SHARED SERVER IMAGE GATEWAY &amp; SECRETS</span>
+                  <span>
+                    [{imgCfg.provider.toUpperCase()} · {imgCfg.model}]
+                  </span>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[11px] text-[var(--ink-secondary)]">
+                        AUTHORITATIVE HOST GATEWAY USED BY ALL SHARED-QUOTA RENDERS · SECRETS SAVED IN{" "}
+                        <code className="text-[var(--ink-primary)]">./data/system/secrets.local.json</code>
+                      </div>
+                      <div className="text-[10px] text-[var(--ink-muted)] mt-1">
+                        HOST ANTIGRAVITY BRIDGE:{" "}
+                        <strong
+                          className={
+                            data.antigravityBridge.connected
+                              ? "text-[var(--signal-primary-ink)]"
+                              : "text-[var(--ink-muted)]"
+                          }
+                        >
+                          {data.antigravityBridge.connected ? "■ ONLINE" : "□ OFFLINE"}
+                        </strong>{" "}
+                        · ADMIN BAKE QUEUE: {data.bakeQueueCount} ITEMS
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={probingShared}
+                      onClick={handleProbeSharedGateway}
+                      className="action-cell action-cell--volt py-1.5 px-3 text-[11px]"
+                    >
+                      {probingShared ? "[PROBING...]" : "TEST SHARED GATEWAY ->"}
+                    </button>
+                  </div>
+
+                  {/* Provider Switcher */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                    {(
+                      [
+                        { id: "gemini_direct", label: "OFFICIAL GEMINI API", sub: "AI.GOOGLE.DEV (SAFE)" },
+                        { id: "cli_proxy_api", label: "CLIPROXYAPI GATEWAY", sub: "HOST PROXY POOL" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = imgCfg.provider === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            patchGlobalImageGen({ provider: opt.id }, undefined, `Shared provider set to ${opt.label}.`)
+                          }
+                          className={`p-2.5 text-left ${
+                            active
+                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
+                              : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <div className="text-xs font-bold">{opt.label}</div>
+                          <div className="text-[10px] opacity-75">{opt.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {imgCfg.provider === "cli_proxy_api" && (
+                      <>
+                        <div>
+                          <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                            SHARED GATEWAY BASE URL (HOST-ONLY)
+                          </label>
+                          <div className="flex gap-1.5 mt-1">
+                            <input
+                              value={gwBaseUrlInput}
+                              onChange={(e) => setGwBaseUrlInput(e.target.value)}
+                              className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchGlobalImageGen(
+                                  { baseUrl: gwBaseUrlInput.trim() },
+                                  undefined,
+                                  "Saved shared gateway URL."
+                                )
+                              }
+                              className="action-cell px-2.5 py-1.5 text-[11px]"
+                            >
+                              SAVE
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                            GATEWAY PROTOCOL
+                          </label>
+                          <select
+                            value={imgCfg.protocol}
+                            onChange={(e) =>
+                              patchGlobalImageGen({ protocol: e.target.value as ImageGenProtocol })
+                            }
+                            className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs"
+                          >
+                            <option value="gemini_v1beta">GEMINI NATIVE (/V1BETA GENERATECONTENT)</option>
+                            <option value="openai_chat">OPENAI CHAT FALLBACK (/V1/CHAT/COMPLETIONS)</option>
+                          </select>
+                        </div>
+                      </>
+                    )}
+
+                    <div>
+                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                        DEFAULT SHARED IMAGE MODEL
+                      </label>
+                      <div className="flex gap-1.5 mt-1">
+                        <input
+                          value={gwModelInput}
+                          onChange={(e) => setGwModelInput(e.target.value)}
+                          className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            gwModelInput.trim() &&
+                            patchGlobalImageGen(
+                              { model: gwModelInput.trim() },
+                              undefined,
+                              `Set shared model to ${gwModelInput.trim()}.`
+                            )
+                          }
+                          className="action-cell px-2.5 py-1.5 text-[11px]"
+                        >
+                          APPLY
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {MODEL_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              setGwModelInput(preset);
+                              patchGlobalImageGen({ model: preset }, undefined, `Set shared model to ${preset}.`);
+                            }}
+                            className={`px-2 py-0.5 border text-[10px] ${
+                              imgCfg.model === preset
+                                ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
+                                : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)]"
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                        DEFAULT INVITE DAILY QUOTA
+                      </label>
+                      <div className="flex items-center gap-2 mt-1">
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          value={gwDefaultCapInput}
+                          onChange={(e) => setGwDefaultCapInput(e.target.value)}
+                          className="telemetry-input w-24 px-2.5 py-1.5 text-xs tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const n = Number.parseInt(gwDefaultCapInput, 10);
+                            if (!Number.isNaN(n) && n >= 0 && n <= 100) {
+                              patchGlobalImageGen({}, n, `Updated default invite daily quota to ${n}.`);
+                            }
+                          }}
+                          className="action-cell px-2.5 py-1.5 text-[11px]"
+                        >
+                          SAVE DEFAULT
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Server Shared Secrets */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[var(--border-grid)]">
+                    <div>
+                      <div className="text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
+                        SERVER SHARED GEMINI API KEY:{" "}
+                        <strong
+                          className={
+                            data.hasSharedGeminiKey
+                              ? "text-[var(--signal-primary-ink)]"
+                              : "text-[var(--ink-muted)]"
+                          }
+                        >
+                          {data.hasSharedGeminiKey ? "[STORED]" : "[UNSET]"}
+                        </strong>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="password"
+                          value={sharedGeminiInput}
+                          onChange={(e) => setSharedGeminiInput(e.target.value)}
+                          placeholder="Paste shared AIza... key (blank clears)"
+                          className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await runAdminAction(
+                              { action: "save_shared_api_key", keyType: "gemini", apiKey: sharedGeminiInput },
+                              "save_shared_gemini"
+                            );
+                            if (res) {
+                              setSharedGeminiInput("");
+                              setNotice("Updated shared Gemini API key in ./data/system/secrets.local.json.");
+                            }
+                          }}
+                          className="action-cell action-cell--volt px-3 py-1.5 text-xs"
+                        >
+                          SAVE
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
+                        SERVER SHARED CLIPROXYAPI KEY:{" "}
+                        <strong
+                          className={
+                            data.hasSharedCliProxyKey
+                              ? "text-[var(--signal-primary-ink)]"
+                              : "text-[var(--ink-muted)]"
+                          }
+                        >
+                          {data.hasSharedCliProxyKey ? "[STORED]" : "[NONE / OPEN]"}
+                        </strong>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="password"
+                          value={sharedCliProxyInput}
+                          onChange={(e) => setSharedCliProxyInput(e.target.value)}
+                          placeholder="Shared CLIProxyAPI key (blank clears)"
+                          className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await runAdminAction(
+                              {
+                                action: "save_shared_api_key",
+                                keyType: "cli_proxy",
+                                apiKey: sharedCliProxyInput,
+                              },
+                              "save_shared_proxy"
+                            );
+                            if (res) {
+                              setSharedCliProxyInput("");
+                              setNotice("Updated shared CLIProxyAPI key in ./data/system/secrets.local.json.");
+                            }
+                          }}
+                          className="action-cell action-cell--volt px-3 py-1.5 text-xs"
+                        >
+                          SAVE
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {sharedProbeResult && (
+                    <div
+                      className={`border p-3 space-y-2 text-xs ${
+                        sharedProbeResult.ok
+                          ? sharedProbeResult.warning
+                            ? "border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] text-[var(--signal-orange)]"
+                            : "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
+                          : "border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] text-[var(--signal-crimson)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 font-semibold uppercase">
+                        <span>
+                          {sharedProbeResult.ok
+                            ? `CONNECTED (${sharedProbeResult.latencyMs}MS) · ${sharedProbeResult.models.length} MODELS`
+                            : "SHARED GATEWAY FAILED"}
+                        </span>
+                        <span className="text-[10px] opacity-80 truncate">{sharedProbeResult.endpoint}</span>
+                      </div>
+                      {sharedProbeResult.error && <p className="text-[11px]">{sharedProbeResult.error}</p>}
+                      {sharedProbeResult.warning && <p className="text-[11px]">{sharedProbeResult.warning}</p>}
+                      {sharedProbeResult.imageModels.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {sharedProbeResult.imageModels.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => {
+                                setGwModelInput(m);
+                                patchGlobalImageGen({ model: m }, undefined, `Set shared model to ${m}.`);
+                              }}
+                              className="px-2 py-0.5 bg-[var(--bg-void)] border border-[var(--border-strong)] text-[10px] text-[var(--ink-primary)]"
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* TAB 03: OBSERVABILITY, OPENSEARCH & HOST DIAGNOSTICS */}
+        {data && globalCfg && activeTab === "observability" && (
+          <div className="space-y-5">
+            <LogViewerPanel
+              config={{ logging: globalCfg.logging } as AppConfig}
+              hasOpenSearchSecret={data.hasOpenSearchSecret}
+              initialSinkStats={data.openSearchSinkStats}
+              initialTraceId={traceIdFilter}
+              onClearInitialTraceId={() => setTraceIdFilter(null)}
+              onUpdateConfig={async (patch) => {
+                if (patch.logging) {
+                  await runAdminAction(
+                    { action: "update_global_logging", logging: patch.logging },
+                    "update_logging"
+                  );
+                }
+              }}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <section className="swiss-grid">
+                <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+                  <div className="cap-strip cap-strip--panel">
+                    <span>SYS.HOST // ALWAYS-ON SERVER PORTABILITY</span>
+                    <span>[{data.users.length} TENANTS]</span>
+                  </div>
+                  <div className="p-4 sm:p-5 space-y-2.5 text-xs">
+                    <p className="text-[var(--ink-secondary)]">
+                      SYSTEM DB, SECRETS &amp; MEDIA CACHE LIVE UNDER <code className="text-[var(--ink-primary)]">./data/system</code> &amp;{" "}
+                      <code className="text-[var(--ink-primary)]">./data/users</code>; PRIVATE ASSETS LIVE IN R2 BUCKET{" "}
+                      <code className="text-[var(--ink-primary)]">{data.mediaStore.r2Bucket}</code>.
+                    </p>
+                    <pre className="telemetry-input p-3 text-xs overflow-x-auto max-w-full">
+{`# Docker Compose / Production
+docker compose up -d --build
+
+# Native Node 22+ behind Cloudflare Tunnel
+npm install && npm run build
+npm run start`}
+                    </pre>
+                  </div>
+                </div>
+              </section>
+
+              <section className="swiss-grid">
+                <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+                  <div className="cap-strip cap-strip--panel">
+                    <span>LIVE ./DATA/SYSTEM/GLOBAL_CONFIG.JSON SNAPSHOT</span>
+                    <span>[READONLY]</span>
+                  </div>
+                  <div className="p-4 sm:p-5">
+                    <pre className="telemetry-input p-3 text-[11px] max-h-52 overflow-auto max-w-full">
+                      {JSON.stringify(globalCfg, null, 2)}
+                    </pre>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
         )}
       </main>
     </div>

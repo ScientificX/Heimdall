@@ -446,15 +446,39 @@ export interface GlobalAuthConfig {
   apiRateLimitPerMin: number;
 }
 
+export interface GlobalFeaturePolicyConfig {
+  allowLiveLookbookGeneration: boolean;
+  allowUserByok: boolean;
+  allowUserModelSelection: boolean;
+  allowedSharedModels: string[];
+  allowNightlyPreRender: boolean;
+  allowCalendarAutoOccasion: boolean;
+  allowMorningPushBriefing: boolean;
+}
+
 export interface GlobalConfig {
   version: number;
   mediaStore: GlobalMediaStoreConfig;
   auth: GlobalAuthConfig;
+  policies: GlobalFeaturePolicyConfig;
   logging: LoggingConfig;
   integrations: {
     dailyAutoRenderCapDefault: number;
     imageGen: ImageGenConfig;
   };
+}
+
+export interface InstancePolicySummary {
+  allowLiveLookbookGeneration: boolean;
+  allowUserByok: boolean;
+  allowUserModelSelection: boolean;
+  allowedSharedModels: string[];
+  allowNightlyPreRender: boolean;
+  allowCalendarAutoOccasion: boolean;
+  allowMorningPushBriefing: boolean;
+  sharedProvider: ImageGenProvider;
+  sharedModel: string;
+  hasSharedGatewayKey: boolean;
 }
 
 export interface StylePackSummary {
@@ -469,6 +493,7 @@ export interface UserProfileConfig {
   appearanceNotes: string;
   buildSummary: string;
   backdropSetting: string;
+  referencePhotoPath?: string;
 }
 
 export interface AppConfig {

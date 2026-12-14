@@ -784,7 +784,14 @@ export function redeemInviteCode(opts: {
       integrations: {
         ...DEFAULT_CONFIG.integrations,
         dailyAutoRenderCap: assignedQuota,
-        imageGen: globalCfg.integrations.imageGen,
+        imageGen: {
+          ...DEFAULT_CONFIG.integrations.imageGen,
+          provider: "gemini_direct",
+          baseUrl: "",
+          model: globalCfg.integrations.imageGen.model,
+          aspectRatio: globalCfg.integrations.imageGen.aspectRatio,
+          timeoutMs: globalCfg.integrations.imageGen.timeoutMs,
+        },
       },
     },
     cleanSlug

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getAntigravityBridgeStatus } from "@/lib/antigravity-bridge";
 import {
   createInvite,
   deleteAllSessionsForUser,
@@ -11,15 +12,21 @@ import {
   updateUserAdminFields,
   updateUserPassword,
 } from "@/lib/auth";
+import { getBakeQueue } from "@/lib/bake-queue";
 import {
+  getSystemSecrets,
   getUserSecrets,
+  hasOpenSearchSecret,
   loadConfig,
   loadGlobalConfig,
   saveGlobalConfig,
+  saveSystemSecretField,
 } from "@/lib/config";
 import { getAllGarments, getAllLookbooks } from "@/lib/db";
 import { logInfo } from "@/lib/logger";
+import { probeImageGateway } from "@/lib/lookbook-gen";
 import { getMediaStore, resetMediaStoreForTests } from "@/lib/media-store";
+import { getOpenSearchSinkStats } from "@/lib/opensearch-sink";
 import { runWithTenant } from "@/lib/tenant-context";
 
 export async function GET(req: NextRequest) {
@@ -58,6 +65,8 @@ export async function GET(req: NextRequest) {
 
     const invites = listInvites();
     const globalConfig = loadGlobalConfig();
+    const sysSecrets = getSystemSecrets();
+    const antigravityBridge = await getAntigravityBridgeStatus();
     let mediaCacheStats = { entries: 0, bytes: 0, maxBytes: 128 * 1024 * 1024 };
     let activeDriver = globalConfig.mediaStore.driver;
     try {
@@ -78,6 +87,12 @@ export async function GET(req: NextRequest) {
         ramCache: mediaCacheStats,
       },
       globalConfig,
+      hasSharedGeminiKey: Boolean(sysSecrets.geminiApiKey?.trim()),
+      hasSharedCliProxyKey: Boolean(sysSecrets.cliProxyApiKey?.trim()),
+      hasOpenSearchSecret: hasOpenSearchSecret(),
+      openSearchSinkStats: getOpenSearchSinkStats(),
+      antigravityBridge,
+      bakeQueueCount: getBakeQueue().length,
     });
   });
 }
@@ -196,6 +211,132 @@ export async function POST(req: NextRequest) {
           event: "media_store.updated",
           ok: true,
           meta: { driver },
+        });
+        return NextResponse.json({ ok: true, globalConfig: updated });
+      }
+
+      if (action === "update_global_policies") {
+        const current = loadGlobalConfig();
+        const incoming = (body.policies || {}) as Record<string, unknown>;
+        const nextPolicies = {
+          ...current.policies,
+          ...(typeof incoming.allowLiveLookbookGeneration === "boolean"
+            ? { allowLiveLookbookGeneration: incoming.allowLiveLookbookGeneration }
+            : {}),
+          ...(typeof incoming.allowUserByok === "boolean"
+            ? { allowUserByok: incoming.allowUserByok }
+            : {}),
+          ...(typeof incoming.allowUserModelSelection === "boolean"
+            ? { allowUserModelSelection: incoming.allowUserModelSelection }
+            : {}),
+          ...(Array.isArray(incoming.allowedSharedModels)
+            ? {
+                allowedSharedModels: incoming.allowedSharedModels
+                  .map((m) => String(m).trim())
+                  .filter(Boolean),
+              }
+            : {}),
+          ...(typeof incoming.allowNightlyPreRender === "boolean"
+            ? { allowNightlyPreRender: incoming.allowNightlyPreRender }
+            : {}),
+          ...(typeof incoming.allowCalendarAutoOccasion === "boolean"
+            ? { allowCalendarAutoOccasion: incoming.allowCalendarAutoOccasion }
+            : {}),
+          ...(typeof incoming.allowMorningPushBriefing === "boolean"
+            ? { allowMorningPushBriefing: incoming.allowMorningPushBriefing }
+            : {}),
+        };
+        const updated = saveGlobalConfig({ policies: nextPolicies });
+        logInfo({
+          category: "admin.governance",
+          event: "policies.updated",
+          ok: true,
+          meta: { keys: Object.keys(incoming) },
+        });
+        return NextResponse.json({ ok: true, globalConfig: updated });
+      }
+
+      if (action === "update_global_image_gen") {
+        const current = loadGlobalConfig();
+        const incomingImg = (body.imageGen || {}) as Record<string, unknown>;
+        const updated = saveGlobalConfig({
+          integrations: {
+            ...current.integrations,
+            ...(typeof body.dailyAutoRenderCapDefault === "number"
+              ? { dailyAutoRenderCapDefault: body.dailyAutoRenderCapDefault }
+              : {}),
+            imageGen: {
+              ...current.integrations.imageGen,
+              ...(incomingImg.provider === "gemini_direct" ||
+              incomingImg.provider === "cli_proxy_api"
+                ? { provider: incomingImg.provider }
+                : {}),
+              ...(typeof incomingImg.baseUrl === "string"
+                ? { baseUrl: incomingImg.baseUrl.trim() }
+                : {}),
+              ...(incomingImg.protocol === "gemini_v1beta" ||
+              incomingImg.protocol === "openai_chat"
+                ? { protocol: incomingImg.protocol }
+                : {}),
+              ...(typeof incomingImg.model === "string" && incomingImg.model.trim()
+                ? { model: incomingImg.model.trim() }
+                : {}),
+              ...(typeof incomingImg.aspectRatio === "string" && incomingImg.aspectRatio.trim()
+                ? { aspectRatio: incomingImg.aspectRatio.trim() }
+                : {}),
+              ...(typeof incomingImg.timeoutMs === "number"
+                ? { timeoutMs: incomingImg.timeoutMs }
+                : {}),
+            },
+          },
+        });
+        logInfo({
+          category: "admin.governance",
+          event: "global_image_gen.updated",
+          ok: true,
+          meta: {
+            provider: updated.integrations.imageGen.provider,
+            model: updated.integrations.imageGen.model,
+          },
+        });
+        return NextResponse.json({ ok: true, globalConfig: updated });
+      }
+
+      if (action === "save_shared_api_key") {
+        const keyType = body.keyType === "cli_proxy" ? "cli_proxy" : "gemini";
+        const val = String(body.apiKey || "");
+        saveSystemSecretField(keyType === "cli_proxy" ? "cliProxyApiKey" : "geminiApiKey", val);
+        logInfo({
+          category: "admin.governance",
+          event: "secrets.shared_api_key_updated",
+          ok: true,
+          meta: { keyType, operation: val.trim() ? "set" : "cleared" },
+        });
+        return NextResponse.json({ ok: true });
+      }
+
+      if (action === "probe_shared_gateway") {
+        const probe = await probeImageGateway(body.override, undefined, { useGlobalConfig: true });
+        return NextResponse.json({ ...probe });
+      }
+
+      if (action === "update_global_logging") {
+        const current = loadGlobalConfig();
+        const incoming = (body.logging || {}) as Record<string, unknown>;
+        const updated = saveGlobalConfig({
+          logging: {
+            ...current.logging,
+            ...(incoming as Partial<typeof current.logging>),
+            opensearch: {
+              ...current.logging.opensearch,
+              ...((incoming.opensearch as Partial<typeof current.logging.opensearch>) || {}),
+            },
+          },
+        });
+        logInfo({
+          category: "admin.governance",
+          event: "global_logging.updated",
+          ok: true,
         });
         return NextResponse.json({ ok: true, globalConfig: updated });
       }

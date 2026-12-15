@@ -3,14 +3,8 @@
 Bridges Ansible Vault (`vars.yml` + `!vault` `vault.yml`) and OpenTofu inside
 ephemeral `/dev/shm` RAM storage during GitHub Actions `deploy-prod` (or local runs).
 
-Modes:
-  1. `--emit-config`: Decrypts `heimdall-prod` inventory vars via `ansible-inventory`
-     in memory and writes `<shm>/backend.hcl` + `<shm>/prod.tfvars.json` (mode 0600).
-  2. `--merge-outputs`: Reads `tofu output -json` from stdin and writes `<shm>/extra_vars.json`
-     (mode 0600) passing `cloudflared_tunnel_id`, `vault_tunnel_credentials_json`, and
-     ephemeral GHCR pull credentials straight into `ansible-playbook`.
-
-Never prints secret values to stdout or stderr.
+Handles both Ansible <=2.18 decrypted strings and Ansible 2.19+ `{"__ansible_vault": "..."}`
+wrapped JSON objects emitted by `ansible-inventory --host`. Never prints secret values.
 """
 
 from __future__ import annotations
@@ -22,6 +16,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+from typing import Any
 
 
 def write_0600(path: pathlib.Path, content: str) -> None:
@@ -30,15 +25,48 @@ def write_0600(path: pathlib.Path, content: str) -> None:
         fh.write(content)
 
 
-def find_ansible_inventory() -> str:
+def find_ansible_bin(name: str) -> str:
     candidates = [
-        shutil.which("ansible-inventory"),
-        str(pathlib.Path.home() / ".local/bin/ansible-inventory"),
+        shutil.which(name),
+        str(pathlib.Path.home() / ".local/bin" / name),
     ]
     for c in candidates:
         if c and pathlib.Path(c).is_file():
             return c
-    raise RuntimeError("ansible-inventory binary not found in PATH.")
+    raise RuntimeError(f"{name} binary not found in PATH.")
+
+
+def unwrap_vault_value(val: Any, vault_bin: str, vault_pass: pathlib.Path) -> str:
+    """Unwrap plain strings or `{'__ansible_vault': '$ANSIBLE_VAULT;...'}` dicts via `ansible-vault decrypt`."""
+    if val is None:
+        return ""
+    ciphertext: str | None = None
+    if isinstance(val, dict) and "__ansible_vault" in val:
+        ciphertext = str(val["__ansible_vault"])
+    elif isinstance(val, str) and val.lstrip().startswith("$ANSIBLE_VAULT;"):
+        ciphertext = val
+
+    if ciphertext is not None:
+        dec = subprocess.run(
+            [
+                vault_bin,
+                "decrypt",
+                "--vault-password-file",
+                str(vault_pass),
+                "--output",
+                "-",
+                "-",
+            ],
+            input=ciphertext.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+        return dec.stdout.decode("utf-8")
+
+    if isinstance(val, dict):
+        raise RuntimeError(f"Unexpected dict value while unwrapping scalar: keys={list(val.keys())}")
+    return str(val)
 
 
 def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
@@ -47,7 +75,8 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
         print(f"Error: Missing vault password file at {vault_pass}", file=sys.stderr)
         return 1
 
-    inv_bin = find_ansible_inventory()
+    inv_bin = find_ansible_bin("ansible-inventory")
+    vault_bin = find_ansible_bin("ansible-vault")
     proc = subprocess.run(
         [
             inv_bin,
@@ -62,7 +91,12 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
         stderr=subprocess.PIPE,
         check=True,
     )
-    hostvars = json.loads(proc.stdout.decode("utf-8"))
+    raw_hostvars = json.loads(proc.stdout.decode("utf-8"))
+
+    def get_str(key: str, default: str = "") -> str:
+        if key not in raw_hostvars or raw_hostvars[key] is None:
+            return default
+        return unwrap_vault_value(raw_hostvars[key], vault_bin, vault_pass).strip()
 
     required = [
         "cloudflare_account_id",
@@ -73,15 +107,23 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
         "vault_cloudflare_api_token",
         "vault_tofu_state_passphrase",
     ]
-    missing = [k for k in required if not str(hostvars.get(k) or "").strip()]
+    resolved = {k: get_str(k) for k in required}
+    missing = [k for k, v in resolved.items() if not v]
     if missing:
         print(f"Error: Missing required OpenTofu variables in vars.yml/vault.yml: {', '.join(missing)}", file=sys.stderr)
         return 1
 
-    r2_bucket = str(hostvars.get("r2_bucket") or "heimdall").strip()
-    r2_endpoint = str(hostvars["vault_r2_endpoint"]).strip()
-    r2_ak = str(hostvars["vault_r2_access_key_id"]).strip()
-    r2_sk = str(hostvars["vault_r2_secret_access_key"]).strip()
+    for k, v in resolved.items():
+        if "$ANSIBLE_VAULT" in v or "__ansible_vault" in v:
+            raise RuntimeError(f"Variable {k} remained encrypted after unwrap_vault_value!")
+
+    r2_endpoint = resolved["vault_r2_endpoint"]
+    if not r2_endpoint.startswith("https://") or "{" in r2_endpoint:
+        raise RuntimeError("Resolved vault_r2_endpoint is not a valid https:// URL.")
+
+    r2_bucket = get_str("r2_bucket", "heimdall")
+    r2_ak = resolved["vault_r2_access_key_id"]
+    r2_sk = resolved["vault_r2_secret_access_key"]
 
     backend_hcl = (
         f'bucket = {json.dumps(r2_bucket)}\n'
@@ -103,21 +145,25 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
     write_0600(shm_dir / "backend.hcl", backend_hcl)
 
     tfvars = {
-        "cloudflare_api_token": str(hostvars["vault_cloudflare_api_token"]).strip(),
-        "cloudflare_r2_api_token": str(hostvars.get("vault_cloudflare_r2_api_token") or "").strip(),
-        "cloudflare_account_id": str(hostvars["cloudflare_account_id"]).strip(),
-        "cloudflare_zone_id": str(hostvars["cloudflare_zone_id"]).strip(),
-        "hostname": str(hostvars.get("heimdall_domain") or "heimdall.toesk.uk").strip(),
-        "tunnel_name": str(hostvars.get("cloudflare_tunnel_name") or "heimdall-vps").strip(),
+        "cloudflare_api_token": resolved["vault_cloudflare_api_token"],
+        "cloudflare_r2_api_token": get_str("vault_cloudflare_r2_api_token"),
+        "cloudflare_account_id": resolved["cloudflare_account_id"],
+        "cloudflare_zone_id": resolved["cloudflare_zone_id"],
+        "hostname": get_str("heimdall_domain", "heimdall.toesk.uk"),
+        "tunnel_name": get_str("cloudflare_tunnel_name", "heimdall-vps"),
         "r2_bucket_name": r2_bucket,
-        "r2_jurisdiction": str(hostvars.get("r2_jurisdiction") or "default").strip(),
-        "daily_backup_retention_days": int(hostvars.get("daily_backup_retention_days") or 60),
-        "enable_cache_bypass_ruleset": bool(hostvars.get("enable_cache_bypass_ruleset", False)),
-        "enable_auth_ratelimit": bool(hostvars.get("enable_auth_ratelimit", False)),
-        "state_passphrase": str(hostvars["vault_tofu_state_passphrase"]).strip(),
+        "r2_jurisdiction": get_str("r2_jurisdiction", "default"),
+        "daily_backup_retention_days": int(raw_hostvars.get("daily_backup_retention_days") or 60),
+        "enable_cache_bypass_ruleset": bool(raw_hostvars.get("enable_cache_bypass_ruleset", False)),
+        "enable_auth_ratelimit": bool(raw_hostvars.get("enable_auth_ratelimit", False)),
+        "state_passphrase": resolved["vault_tofu_state_passphrase"],
     }
+    for k, v in tfvars.items():
+        if isinstance(v, str) and ("$ANSIBLE_VAULT" in v or "__ansible_vault" in v):
+            raise RuntimeError(f"tfvars[{k}] remained encrypted!")
+
     write_0600(shm_dir / "prod.tfvars.json", json.dumps(tfvars, indent=2) + "\n")
-    print("OK: Prepared /dev/shm OpenTofu backend.hcl and prod.tfvars.json (0600) from Ansible Vault.")
+    print("OK: Prepared & verified decrypted /dev/shm OpenTofu backend.hcl and prod.tfvars.json (0600).")
     return 0
 
 

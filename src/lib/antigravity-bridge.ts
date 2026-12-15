@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getBakeQueue, removeBakeQueueItem } from "./bake-queue";
-import { getDataDir, isMultiUserInitialized, loadConfig } from "./config";
+import { getDataDir, loadConfig } from "./config";
 import { appendLookbookToSeedCatalog, getAllLookbooks, saveLookbookEntry } from "./db";
 import { logDebug, logError, logEvent, logInfo, logWarn } from "./logger";
 import { getMediaStore, inferContentType } from "./media-store";
@@ -179,7 +179,6 @@ export function markHashCompletedInJobs(signatureHash: string, traceId?: string)
 }
 
 function isBridgeAllowedForActiveTenant(): boolean {
-  if (!isMultiUserInitialized()) return true;
   const tenant = getCurrentTenant();
   return Boolean(tenant && tenant.role === "admin");
 }
@@ -284,7 +283,8 @@ async function autoIngestCompletedFilesForJob(
 ): Promise<string[]> {
   const completed = new Set(job.completedHashes);
   let queueItemsCache: BakeQueueItem[] | null = null;
-  const slug = getCurrentTenant()?.slug || "__legacy__";
+  const slug = getCurrentTenant()?.slug;
+  if (!slug) throw new Error("Tenant context required");
   const store = getMediaStore();
   for (const hash of job.signatureHashes) {
     if (lookbookHashes.has(hash)) {

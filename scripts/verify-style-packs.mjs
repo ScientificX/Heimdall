@@ -327,6 +327,7 @@ function main() {
         path.join(REPO_ROOT, "src/lib/triptych-baker.ts"),
         path.join(REPO_ROOT, "src/lib/db.ts"),
         path.join(REPO_ROOT, "src/lib/config.ts"),
+        path.join(REPO_ROOT, "src/lib/tenant-context.ts"),
       ],
       { cwd: REPO_ROOT, stdio: "pipe" }
     );
@@ -340,9 +341,20 @@ function main() {
     dbMod = req(path.join(libDir, "db.js"));
     const engineMod = req(path.join(libDir, "engine.js"));
     const triptychMod = req(path.join(libDir, "triptych-baker.js"));
+    const tenantCtxMod = req(path.join(libDir, "tenant-context.js"));
 
-    // 1. Test WOMENSWEAR Style Pack
-    configMod.saveConfig({
+    tenantCtxMod.runWithTenant(
+      {
+        id: "test_clara",
+        slug: "clara",
+        displayName: "Clara",
+        role: "member",
+        dailyRenderQuota: 5,
+        status: "active",
+      },
+      () => {
+        // 1. Test WOMENSWEAR Style Pack
+        configMod.saveConfig({
       userProfile: {
         displayName: "Clara",
         stylePack: "womenswear",
@@ -538,8 +550,10 @@ function main() {
         "ecru_heavy_overshirt",
       ]
     );
-    console.log("[PASS] Unisex style-pack bridge archetypes & architectural scoring");
-    console.log("ALL STYLE-PACK VERIFICATION CHECKS PASSED.");
+        console.log("[PASS] Unisex style-pack bridge archetypes & architectural scoring");
+        console.log("ALL STYLE-PACK VERIFICATION CHECKS PASSED.");
+      }
+    );
   } finally {
     try {
       dbMod?.closeAllTenantDbs?.();

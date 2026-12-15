@@ -197,7 +197,7 @@ export function ControlPlaneView({
   const cityShort = (config.location.city || "Local").split(",")[0].trim() || "Local";
   const flagDescriptions = buildFlagDescriptions(cityShort);
   const isAdmin = !currentUser || currentUser.role === "admin";
-  const isMultiUser = Boolean(currentUser && currentUser.slug !== "__legacy__");
+  const isMultiUser = Boolean(currentUser);
   const hasPersonalGemini = Boolean(
     currentUser?.hasByokGeminiKey && instancePolicy?.allowUserByok !== false
   );

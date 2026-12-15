@@ -13,9 +13,7 @@ import {
 import {
   getMediaCacheRootDir,
   getR2Credentials,
-  getRootDataDir,
   getUserDataDir,
-  isMultiUserInitialized,
   loadGlobalConfig,
   validateUserSlug,
 } from "./config";
@@ -61,7 +59,17 @@ interface RamCacheEntry {
 const RAM_CACHE_GLOBAL = "__heimdallMediaRamLru";
 const STORE_SINGLETON_GLOBAL = "__heimdallMediaStoreSingleton";
 
-export function normalizeMediaRelPath(relPath: string): string {
+export const ALLOWED_MEDIA_PREFIXES = [
+  "garments/cards/",
+  "garments/cutouts/",
+  "garments/staging/",
+  "lookbooks/",
+  "reference/",
+] as const;
+
+export const ALLOWED_MEDIA_EXTENSIONS = new Set([".webp", ".jpg", ".jpeg", ".png"]);
+
+function sanitizeRelPathSegments(relPath: string): string {
   const raw = String(relPath || "").trim();
   if (!raw || raw.includes("\0") || raw.includes("\\") || raw.startsWith("/")) {
     throw new MediaPathError("Invalid media path");
@@ -78,10 +86,31 @@ export function normalizeMediaRelPath(relPath: string): string {
   return parts.join("/");
 }
 
+export function normalizeMediaRelPath(relPath: string): string {
+  const norm = sanitizeRelPathSegments(relPath);
+  if (!ALLOWED_MEDIA_PREFIXES.some((p) => norm.startsWith(p) && norm.length > p.length)) {
+    throw new MediaPathError("Media path prefix is forbidden");
+  }
+  const ext = path.extname(norm).toLowerCase();
+  if (!ALLOWED_MEDIA_EXTENSIONS.has(ext)) {
+    throw new MediaPathError("Media file type is forbidden");
+  }
+  return norm;
+}
+
 function normalizePrefixPath(prefix: string): string {
   const raw = String(prefix || "").trim().replace(/^\/+|\/+$/g, "");
-  if (!raw) return "";
-  return normalizeMediaRelPath(raw);
+  if (!raw) {
+    throw new MediaPathError("Media list prefix is required");
+  }
+  const norm = sanitizeRelPathSegments(raw);
+  const allowed = ALLOWED_MEDIA_PREFIXES.some(
+    (p) => norm === p.slice(0, -1) || norm.startsWith(p)
+  );
+  if (!allowed) {
+    throw new MediaPathError("Media list prefix is forbidden");
+  }
+  return norm;
 }
 
 export function inferContentType(relPath: string): string {
@@ -89,7 +118,6 @@ export function inferContentType(relPath: string): string {
   if (ext === ".webp") return "image/webp";
   if (ext === ".png") return "image/png";
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
-  if (ext === ".svg") return "image/svg+xml";
   return "application/octet-stream";
 }
 
@@ -238,13 +266,6 @@ function isS3NotFound(err: unknown): boolean {
   );
 }
 
-function resolveUserDirForSlug(userSlug: string): string {
-  if (userSlug === "__legacy__") {
-    return getRootDataDir();
-  }
-  return getUserDataDir(userSlug);
-}
-
 export class LocalDiskMediaStore implements MediaStore {
   readonly driver: MediaStoreDriver = "local";
   private readonly cache: ByteCappedLruCache;
@@ -259,9 +280,9 @@ export class LocalDiskMediaStore implements MediaStore {
     fullPath: string;
     cacheKey: string;
   } {
-    const safeSlug = userSlug === "__legacy__" ? "__legacy__" : validateUserSlug(userSlug);
+    const safeSlug = validateUserSlug(userSlug);
     const normRel = normalizeMediaRelPath(relPath);
-    const userRoot = resolveUserDirForSlug(safeSlug);
+    const userRoot = getUserDataDir(safeSlug);
     const fullPath = resolveScopedPath(userRoot, normRel);
     return {
       safeSlug,
@@ -337,10 +358,10 @@ export class LocalDiskMediaStore implements MediaStore {
   }
 
   async listPrefix(userSlug: string, prefix: string): Promise<string[]> {
-    const safeSlug = userSlug === "__legacy__" ? "__legacy__" : validateUserSlug(userSlug);
-    const userRoot = resolveUserDirForSlug(safeSlug);
+    const safeSlug = validateUserSlug(userSlug);
+    const userRoot = getUserDataDir(safeSlug);
     const normPrefix = normalizePrefixPath(prefix);
-    const startDir = normPrefix ? resolveScopedPath(userRoot, normPrefix) : path.resolve(userRoot);
+    const startDir = resolveScopedPath(userRoot, normPrefix);
     if (!fs.existsSync(startDir)) return [];
 
     const out: string[] = [];
@@ -639,8 +660,7 @@ export function resetMediaStoreForTests(): void {
 export function getMediaStore(): MediaStore {
   const globalCfg = loadGlobalConfig();
   const ramCache = getSharedRamCache(globalCfg.mediaStore.ramCacheMaxMb || 128);
-  const multiReady = isMultiUserInitialized();
-  const driver: MediaStoreDriver = !multiReady ? "local" : globalCfg.mediaStore.driver;
+  const driver: MediaStoreDriver = globalCfg.mediaStore.driver;
 
   const g = globalThis as unknown as Record<
     string,

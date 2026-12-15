@@ -48,23 +48,18 @@ export function isMultiUserInitialized(): boolean {
 }
 
 /**
- * Resolves the active data directory for the current tenant (or legacy root when
- * unmigrated). Fails closed in multi-user mode when no tenant context is active.
+ * Resolves the active data directory for the current tenant.
+ * Fails closed when no tenant context is active.
  */
 export function getDataDir(tenantSlug?: string): string {
   if (tenantSlug) {
-    if (tenantSlug === "__legacy__") return getRootDataDir();
     return getUserDataDir(tenantSlug);
   }
   const active = getCurrentTenant();
   if (active) {
-    if (active.slug === "__legacy__") return getRootDataDir();
     return getUserDataDir(active.slug);
   }
-  if (!isMultiUserInitialized()) {
-    return getRootDataDir();
-  }
-  throw new Error("Tenant context required in multi-user mode");
+  throw new Error("Tenant context required");
 }
 
 const CareBudgetSchema = z.object({
@@ -629,22 +624,18 @@ export function getConfigPath(tenantSlug?: string): string {
 }
 
 export function getSystemSecretsPath(): string {
-  const sysPath = path.join(getSystemDir(), "secrets.local.json");
-  if (isMultiUserInitialized() || fs.existsSync(sysPath)) {
-    return sysPath;
-  }
-  return path.join(getRootDataDir(), "secrets.local.json");
+  return path.join(getSystemDir(), "secrets.local.json");
 }
 
 export function getUserSecretsPath(tenantSlug?: string): string {
-  if (tenantSlug && tenantSlug !== "__legacy__") {
+  if (tenantSlug) {
     return path.join(getUserDataDir(tenantSlug), "secrets.local.json");
   }
   const active = getCurrentTenant();
-  if (active && active.slug !== "__legacy__") {
+  if (active) {
     return path.join(getUserDataDir(active.slug), "secrets.local.json");
   }
-  return path.join(getRootDataDir(), "secrets.local.json");
+  throw new Error("Tenant context required for user secrets");
 }
 
 export function getSecretsPath(tenantSlug?: string): string {
@@ -815,7 +806,7 @@ export function getEffectiveGeminiApiKey(tenantSlug?: string): {
   key: string | null;
   source: "byok" | "shared" | "none";
 } {
-  if (isMultiUserInitialized()) {
+  if (tenantSlug || getCurrentTenant()) {
     const byok = readUserSecretField("geminiApiKey", tenantSlug);
     if (byok) return { key: byok, source: "byok" };
   }
@@ -828,7 +819,7 @@ export function getEffectiveCliProxyApiKey(tenantSlug?: string): {
   key: string | null;
   source: "byok" | "shared" | "none";
 } {
-  if (isMultiUserInitialized()) {
+  if (tenantSlug || getCurrentTenant()) {
     const byok = readUserSecretField("cliProxyApiKey", tenantSlug);
     if (byok) return { key: byok, source: "byok" };
   }
@@ -842,7 +833,7 @@ export function getGeminiApiKey(): string | null {
 }
 
 export function saveGeminiApiKey(apiKey: string, scope: "user" | "system" = "user"): void {
-  if (scope === "system" || !isMultiUserInitialized()) {
+  if (scope === "system") {
     saveSystemSecretField("geminiApiKey", apiKey);
   } else {
     saveUserSecretField("geminiApiKey", apiKey);
@@ -854,7 +845,7 @@ export function getCliProxyApiKey(): string | null {
 }
 
 export function saveCliProxyApiKey(apiKey: string, scope: "user" | "system" = "user"): void {
-  if (scope === "system" || !isMultiUserInitialized()) {
+  if (scope === "system") {
     saveSystemSecretField("cliProxyApiKey", apiKey);
   } else {
     saveUserSecretField("cliProxyApiKey", apiKey);
@@ -925,7 +916,13 @@ export function getR2Credentials(): R2Credentials | null {
 
 export function resolveUserProfileRefRelPath(cfg: AppConfig): string {
   const rel = cfg.userProfile?.referencePhotoPath?.trim();
-  if (!rel || rel.startsWith("/") || rel.includes("..") || rel.includes("\\")) {
+  if (
+    !rel ||
+    rel.startsWith("/") ||
+    rel.includes("..") ||
+    rel.includes("\\") ||
+    !rel.startsWith("reference/")
+  ) {
     return "reference/profile_ref.jpg";
   }
   return rel;

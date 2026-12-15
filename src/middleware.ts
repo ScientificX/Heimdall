@@ -21,9 +21,6 @@ function isPublicPath(pathname: string): boolean {
 }
 
 export function middleware(req: NextRequest) {
-  if (process.env.HEIMDALL_SINGLE_TENANT === "1") {
-    return NextResponse.next();
-  }
   const { pathname, search } = req.nextUrl;
   if (isPublicPath(pathname)) {
     return NextResponse.next();

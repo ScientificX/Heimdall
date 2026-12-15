@@ -1181,7 +1181,7 @@ export default function HomePage() {
                 {state.currentUser.displayName}
               </span>
             )}
-            {state?.currentUser?.role === "admin" && state.currentUser.slug !== "__legacy__" && (
+            {state?.currentUser?.role === "admin" && (
               <Link
                 href="/admin"
                 aria-label="Admin Console"
@@ -1207,7 +1207,7 @@ export default function HomePage() {
               [CFG]
             </button>
 
-            {state?.currentUser && state.currentUser.slug !== "__legacy__" && (
+            {state?.currentUser && (
               <button
                 type="button"
                 onClick={async () => {

@@ -67,6 +67,8 @@ export async function GET(
           ETag: obj.etag,
           "Cache-Control": "private, max-age=604800, stale-while-revalidate=2592000",
           Vary: "Cookie",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "sandbox",
         },
       });
     }
@@ -78,6 +80,8 @@ export async function GET(
         ETag: obj.etag,
         "Cache-Control": "private, max-age=604800, stale-while-revalidate=2592000",
         Vary: "Cookie",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
       },
     });
   });

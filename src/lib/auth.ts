@@ -479,14 +479,7 @@ export function resetRateLimitsForTests(): void {
 
 export function authenticateRequest(req: Request): AuthUser | null {
   if (!isMultiUserInitialized()) {
-    return {
-      id: "legacy_magio",
-      slug: "__legacy__",
-      displayName: "Magio",
-      role: "admin",
-      dailyRenderQuota: 50,
-      status: "active",
-    };
+    return null;
   }
 
   const token = parseCookieHeader(req.headers.get("cookie"), SESSION_COOKIE_NAME);
@@ -966,7 +959,7 @@ export function getTenantStorageStats(userSlug: string): {
   dirBytes: number;
   wardrobeDbExists: boolean;
 } {
-  const dir = userSlug === "__legacy__" ? getRootDataDir() : getUserDataDir(userSlug);
+  const dir = getUserDataDir(userSlug);
   const dbExists = fs.existsSync(path.join(dir, "wardrobe.db"));
   let dirBytes = 0;
   const walk = (p: string) => {
@@ -990,8 +983,7 @@ export function getTenantStorageStats(userSlug: string): {
 export function buildCurrentUserPayload(user: AuthUser): CurrentUserPayload {
   const usage = getTodayRenderUsage(user.id);
   const sys = getSystemSecrets();
-  const userSec = user.slug === "__legacy__" ? {} : getUserSecrets(user.slug);
-  const multi = isMultiUserInitialized();
+  const userSec = getUserSecrets(user.slug);
   return {
     ...user,
     todaySharedRenders: usage.sharedCount,
@@ -1000,6 +992,6 @@ export function buildCurrentUserPayload(user: AuthUser): CurrentUserPayload {
     hasSharedCliProxyKey: Boolean(sys.cliProxyApiKey?.trim()),
     hasByokGeminiKey: Boolean(userSec.geminiApiKey?.trim()),
     hasByokCliProxyKey: Boolean(userSec.cliProxyApiKey?.trim()),
-    mediaStoreDriver: multi ? loadGlobalConfig().mediaStore.driver : "local",
+    mediaStoreDriver: loadGlobalConfig().mediaStore.driver,
   };
 }

@@ -151,7 +151,7 @@ function mediaUrlExistsOnDisk(apiUrl: string): boolean {
     // check cache fallback below
   }
   const tenant = getCurrentTenant();
-  if (tenant && tenant.slug !== "__legacy__") {
+  if (tenant) {
     const cached = path.join(getMediaCacheRootDir(), tenant.slug, rel);
     try {
       return fs.existsSync(cached) && fs.statSync(cached).isFile();

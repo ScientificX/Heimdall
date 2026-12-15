@@ -10,14 +10,13 @@ import { removeBakeQueueItem } from "./bake-queue";
 import {
   getCliProxyApiKey,
   getGeminiApiKey,
-  isMultiUserInitialized,
   loadConfig,
   loadGlobalConfig,
   readSystemSecretField,
   readUserSecretField,
   resolveUserProfileRefRelPath,
 } from "./config";
-import { appendLookbookToSeedCatalog, getTodayLiveRendersCount, saveLookbookEntry } from "./db";
+import { appendLookbookToSeedCatalog, saveLookbookEntry } from "./db";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import { logInfo, logWarn } from "./logger";
 import { getMediaStore, normalizeMediaRelPath } from "./media-store";
@@ -47,28 +46,12 @@ export function resolveEffectiveRenderSettings(
   cfg: AppConfig,
   tenant: AuthUser | null | undefined
 ): EffectiveRenderSettings {
-  if (!isMultiUserInitialized()) {
-    const imgCfg = cfg.integrations.imageGen;
-    const provider = imgCfg.provider;
-    const apiKey = provider === "gemini_direct" ? getGeminiApiKey() : getCliProxyApiKey();
-    return {
-      provider,
-      baseUrl: imgCfg.baseUrl,
-      protocol: imgCfg.protocol,
-      model: imgCfg.model || "gemini-3-pro-image-preview",
-      aspectRatio: imgCfg.aspectRatio || "9:16",
-      timeoutMs: imgCfg.timeoutMs || 90000,
-      keySource: apiKey ? "shared" : "none",
-      apiKey,
-    };
-  }
-
   const globalCfg = loadGlobalConfig();
   const policies = globalCfg.policies;
   const globalImg = globalCfg.integrations.imageGen;
-  const tenantSlug = tenant?.slug;
+  const tenantSlug = tenant?.slug ?? getCurrentTenant()?.slug;
   const isAdmin = tenant?.role === "admin";
-  const byokGemini = readUserSecretField("geminiApiKey", tenantSlug);
+  const byokGemini = tenantSlug ? readUserSecretField("geminiApiKey", tenantSlug) : null;
 
   // Personal Gemini BYOK path (available when instance policy allows BYOK)
   if (policies.allowUserByok && byokGemini) {
@@ -128,7 +111,8 @@ export function resolveEffectiveRenderSettings(
 async function resolveLocalMediaFile(apiMediaUrl: string): Promise<string | null> {
   const prefix = "/api/media/";
   if (!apiMediaUrl.startsWith(prefix)) return null;
-  const slug = getCurrentTenant()?.slug || "__legacy__";
+  const slug = getCurrentTenant()?.slug;
+  if (!slug) return null;
   try {
     const rel = normalizeMediaRelPath(apiMediaUrl.slice(prefix.length));
     return await getMediaStore().resolveLocalCachePath(slug, rel);
@@ -516,22 +500,19 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
     };
   }
 
-  if (isMultiUserInitialized() && tenant && settings.keySource !== "byok") {
+  if (!tenant) {
+    return {
+      ready: false,
+      reason: "Tenant context required for lookbook rendering.",
+    };
+  }
+  if (settings.keySource !== "byok") {
     const usage = getTodayRenderUsage(tenant.id);
     const effectiveCap = tenant.dailyRenderQuota;
     if (usage.sharedCount >= effectiveCap) {
       return {
         ready: false,
         reason: `Daily shared render limit reached (${usage.sharedCount}/${effectiveCap}). Add a personal Gemini BYOK key in Settings or wait until tomorrow.`,
-      };
-    }
-  } else if (!isMultiUserInitialized()) {
-    const dailyCap = cfg.integrations.dailyAutoRenderCap;
-    const usedToday = getTodayLiveRendersCount();
-    if (dailyCap > 0 && usedToday >= dailyCap) {
-      return {
-        ready: false,
-        reason: `Daily live render cap reached (${usedToday}/${dailyCap}).`,
       };
     }
   }
@@ -804,7 +785,10 @@ export async function generateLiveLookbookIfEnabled(
   }
 
   const tenant = getCurrentTenant();
-  const activeSlug = tenant?.slug || "__legacy__";
+  if (!tenant) {
+    return { ok: false, reason: "Tenant context required for lookbook rendering." };
+  }
+  const activeSlug = tenant.slug;
   const settings = resolveEffectiveRenderSettings(cfg, tenant);
   if (settings.blockedReason) {
     logWarn({
@@ -825,40 +809,22 @@ export async function generateLiveLookbookIfEnabled(
   const creditSource: "shared" | "byok" = keySource === "byok" ? "byok" : "shared";
   let reservedCreditDate: string | null = null;
 
-  if (isMultiUserInitialized() && tenant) {
-    const effectiveCap = tenant.dailyRenderQuota;
-    const reservation = tryReserveRenderCredit(tenant.id, creditSource, effectiveCap);
-    if (!reservation.reserved) {
-      const reason = `Daily shared render limit reached (${reservation.usedAfter}/${effectiveCap}). Add a personal Gemini BYOK key in Settings to keep rendering.`;
-      logWarn({
-        traceId,
-        category: "imgen.gateway",
-        event: "render.blocked",
-        ok: false,
-        signatureHash: hash,
-        error: reason,
-        meta: { usedToday: reservation.usedAfter, dailyQuota: tenant.dailyRenderQuota, effectiveCap },
-      });
-      return { ok: false, reason };
-    }
-    reservedCreditDate = reservation.usageDate;
-  } else if (!isMultiUserInitialized()) {
-    const dailyCap = cfg.integrations.dailyAutoRenderCap;
-    const usedToday = getTodayLiveRendersCount();
-    if (dailyCap > 0 && usedToday >= dailyCap) {
-      const reason = `Daily live render cap reached (${usedToday}/${dailyCap}). Increase integrations.dailyAutoRenderCap in config.json.`;
-      logWarn({
-        traceId,
-        category: "imgen.gateway",
-        event: "render.blocked",
-        ok: false,
-        signatureHash: hash,
-        error: reason,
-        meta: { usedToday, dailyCap },
-      });
-      return { ok: false, reason };
-    }
+  const effectiveCap = tenant.dailyRenderQuota;
+  const reservation = tryReserveRenderCredit(tenant.id, creditSource, effectiveCap);
+  if (!reservation.reserved) {
+    const reason = `Daily shared render limit reached (${reservation.usedAfter}/${effectiveCap}). Add a personal Gemini BYOK key in Settings to keep rendering.`;
+    logWarn({
+      traceId,
+      category: "imgen.gateway",
+      event: "render.blocked",
+      ok: false,
+      signatureHash: hash,
+      error: reason,
+      meta: { usedToday: reservation.usedAfter, dailyQuota: tenant.dailyRenderQuota, effectiveCap },
+    });
+    return { ok: false, reason };
   }
+  reservedCreditDate = reservation.usageDate;
 
   try {
     const store = getMediaStore();

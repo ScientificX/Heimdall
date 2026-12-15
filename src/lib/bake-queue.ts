@@ -13,7 +13,8 @@ function getBakeQueuePath(): string {
 async function resolveCardAbsPath(apiMediaUrl: string): Promise<string | null> {
   const prefix = "/api/media/";
   if (!apiMediaUrl.startsWith(prefix)) return null;
-  const slug = getCurrentTenant()?.slug || "__legacy__";
+  const slug = getCurrentTenant()?.slug;
+  if (!slug) return null;
   try {
     const rel = normalizeMediaRelPath(apiMediaUrl.slice(prefix.length));
     return await getMediaStore().resolveLocalCachePath(slug, rel);
@@ -52,7 +53,8 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
 
   const garmentIds = garmentList.map((g) => g!.id);
   const referencePaths: string[] = [];
-  const slug = getCurrentTenant()?.slug || "__legacy__";
+  const slug = getCurrentTenant()?.slug;
+  if (!slug) throw new Error("Tenant context required");
   const cfg = loadConfig();
   const store = getMediaStore();
   const refRel = resolveUserProfileRefRelPath(cfg);

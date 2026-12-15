@@ -1,4 +1,4 @@
-name: Heimdall CI & Production CD
+name: Heimdall CI & CD (UAT / Prod)
 
 on:
   push:
@@ -9,13 +9,21 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      target_env:
+        description: "Target deployment environment (prod -> heimdall.toesk.uk, uat -> uat-heimdall.toesk.uk)"
+        required: true
+        default: "prod"
+        type: choice
+        options:
+          - prod
+          - uat
       run_full_convergence:
-        description: "Run full OS + CLIProxyAPI + app convergence (site.yml) instead of fast app deploy (deploy.yml)"
+        description: "Run full OS + OpenSearch + CLIProxyAPI + app convergence (site.yml) instead of fast deploy.yml"
         required: false
         default: false
         type: boolean
       force_render_global_config:
-        description: "Overwrite VPS global_config.json from Ansible vars.yml (normally preserved so live /admin toggles stick)"
+        description: "Overwrite target global_config.json from Ansible vars.yml (normally preserved so live /admin toggles stick)"
         required: false
         default: false
         type: boolean
@@ -90,7 +98,7 @@ jobs:
         run: pytest -v services/enrichment-worker/test_worker.py
 
   # ---------------------------------------------------------------------------
-  # Stage 1C: Docker Compose, OpenTofu v1.9 & Ansible Playbook Syntax Gate
+  # Stage 1C: Docker Compose, OpenTofu v1.10 & Ansible Playbook Syntax Gate
   # ---------------------------------------------------------------------------
   verify-iac:
     name: "Verify Compose, OpenTofu & Ansible"
@@ -124,10 +132,12 @@ jobs:
 
       - name: Guard against accidentally committed plaintext secrets in vault.yml
         run: |
-          VAULT_FILE="infra/ansible/inventory/prod/group_vars/all/vault.yml"
-          if [[ -f "$VAULT_FILE" ]]; then
-            python3 infra/ansible/scripts/verify-vault-encrypted.py "$VAULT_FILE"
-          fi
+          for env_name in prod uat; do
+            VAULT_FILE="infra/ansible/inventory/${env_name}/group_vars/all/vault.yml"
+            if [[ -f "$VAULT_FILE" ]]; then
+              python3 infra/ansible/scripts/verify-vault-encrypted.py "$VAULT_FILE"
+            fi
+          done
 
       - name: Syntax-check all Ansible playbooks against CI fixture inventory
         working-directory: infra/ansible
@@ -138,11 +148,11 @@ jobs:
             playbooks/rollback.yml
 
   # ---------------------------------------------------------------------------
-  # Stage 2: Build & Push Immutable SHA Images to Private GHCR (Zero VPS Build RAM)
+  # Stage 2: Build & Push Immutable Images (GHCR on GitHub; Local Registry on act)
   # ---------------------------------------------------------------------------
-  build-ghcr:
-    name: "Build & Push GHCR Images"
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  build-images:
+    name: "Build & Push Images"
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     needs: [verify-web, verify-worker, verify-iac]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -150,24 +160,70 @@ jobs:
       contents: read
       packages: write
     outputs:
+      target_env: ${{ steps.meta.outputs.target_env }}
+      local_mode: ${{ steps.meta.outputs.local_mode }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
       owner_lc: ${{ steps.meta.outputs.owner_lc }}
+      web_tags: ${{ steps.meta.outputs.web_tags }}
+      worker_tags: ${{ steps.meta.outputs.worker_tags }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compute immutable SHA release tag & lowercase GHCR namespace
+      - name: Resolve target_env, registry mode & immutable release tag
         id: meta
         run: |
+          TARGET_ENV="${{ inputs.target_env || 'prod' }}"
+          LOCAL_MODE="false"
+          if [[ "${ACT:-}" == "true" ]]; then
+            LOCAL_MODE="true"
+          fi
+
+          if [[ "${LOCAL_MODE}" == "true" && "${TARGET_ENV}" != "uat" ]]; then
+            echo "::error::Local act runs may only target 'uat' (never 'prod'). Pass --input target_env=uat."
+            exit 1
+          fi
+
           SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ -z "${SHORT_SHA}" ]]; then
+            SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          fi
           OWNER_LC="${GITHUB_REPOSITORY_OWNER,,}"
-          echo "release_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "owner_lc=${OWNER_LC}" >> "$GITHUB_OUTPUT"
+          if [[ -z "${OWNER_LC}" ]]; then
+            OWNER_LC="scientificx"
+          fi
+
+          if [[ "${TARGET_ENV}" == "uat" ]]; then
+            RELEASE_TAG="uat-${SHORT_SHA}-$(date +%s)"
+            WEB_TAGS="ghcr.io/${OWNER_LC}/heimdall:${RELEASE_TAG}"
+            WORKER_TAGS="ghcr.io/${OWNER_LC}/heimdall-enrichment-worker:${RELEASE_TAG}"
+          else
+            RELEASE_TAG="sha-${SHORT_SHA}"
+            WEB_TAGS="$(printf 'ghcr.io/%s/heimdall:%s\nghcr.io/%s/heimdall:main' "${OWNER_LC}" "${RELEASE_TAG}" "${OWNER_LC}")"
+            WORKER_TAGS="$(printf 'ghcr.io/%s/heimdall-enrichment-worker:%s\nghcr.io/%s/heimdall-enrichment-worker:main' "${OWNER_LC}" "${RELEASE_TAG}" "${OWNER_LC}")"
+          fi
+
+          {
+            echo "target_env=${TARGET_ENV}"
+            echo "local_mode=${LOCAL_MODE}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "owner_lc=${OWNER_LC}"
+            echo "web_tags<<__EOF_WEB__"
+            echo "${WEB_TAGS}"
+            echo "__EOF_WEB__"
+            echo "worker_tags<<__EOF_WORKER__"
+            echo "${WORKER_TAGS}"
+            echo "__EOF_WORKER__"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved target_env=${TARGET_ENV} local_mode=${LOCAL_MODE} release_tag=${RELEASE_TAG}"
 
       - name: Set up Docker Buildx
+        if: steps.meta.outputs.local_mode != 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry (ghcr.io)
+        if: steps.meta.outputs.local_mode != 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -175,6 +231,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & push ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall
+        if: steps.meta.outputs.local_mode != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -182,13 +239,12 @@ jobs:
           push: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          tags: |
-            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall:${{ steps.meta.outputs.release_tag }}
-            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall:main
+          tags: ${{ steps.meta.outputs.web_tags }}
           cache-from: type=gha,scope=heimdall-web
           cache-to: type=gha,mode=max,scope=heimdall-web
 
       - name: Build & push ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall-enrichment-worker
+        if: steps.meta.outputs.local_mode != 'true'
         uses: docker/build-push-action@v6
         with:
           context: ./services/enrichment-worker
@@ -196,36 +252,45 @@ jobs:
           push: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          tags: |
-            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall-enrichment-worker:${{ steps.meta.outputs.release_tag }}
-            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall-enrichment-worker:main
+          tags: ${{ steps.meta.outputs.worker_tags }}
           cache-from: type=gha,scope=heimdall-worker
           cache-to: type=gha,mode=max,scope=heimdall-worker
 
+      - name: Build & push UAT images to local OCI registry (localhost:5050)
+        if: steps.meta.outputs.local_mode == 'true'
+        run: |
+          TAG="${{ steps.meta.outputs.release_tag }}"
+          docker build --build-arg DOCKER_BUILD=1 -t "localhost:5050/heimdall-uat/heimdall:${TAG}" -f ./Dockerfile .
+          docker push "localhost:5050/heimdall-uat/heimdall:${TAG}"
+          docker build -t "localhost:5050/heimdall-uat/heimdall-enrichment-worker:${TAG}" -f ./services/enrichment-worker/Dockerfile ./services/enrichment-worker
+          docker push "localhost:5050/heimdall-uat/heimdall-enrichment-worker:${TAG}"
+
   # ---------------------------------------------------------------------------
-  # Stage 3: Serialized Ansible Production Rollout to 4 GB VPS (heimdall.toesk.uk)
+  # Stage 3: Serialized OpenTofu + Ansible Convergence (uat or prod)
   # ---------------------------------------------------------------------------
-  deploy-prod:
-    name: "Deploy to heimdall.toesk.uk"
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [build-ghcr]
+  deploy:
+    name: "Deploy (${{ needs.build-images.outputs.target_env }})"
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    needs: [build-images]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       packages: read
     environment:
-      name: production
-      url: https://heimdall.toesk.uk
-    # Never allow concurrent production SQLite VACUUM INTO or Docker Compose swaps.
+      name: ${{ needs.build-images.outputs.target_env == 'uat' && 'uat' || 'production' }}
+      url: ${{ needs.build-images.outputs.target_env == 'uat' && 'https://uat-heimdall.toesk.uk' || 'https://heimdall.toesk.uk' }}
     concurrency:
-      group: prod-vps-deploy
+      group: deploy-${{ needs.build-images.outputs.target_env }}
       cancel-in-progress: false
+    env:
+      TARGET_ENV: ${{ needs.build-images.outputs.target_env }}
+      LOCAL_MODE: ${{ needs.build-images.outputs.local_mode }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check production bootstrap readiness
+      - name: Check deployment readiness (${{ env.TARGET_ENV }})
         id: preflight
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -234,19 +299,15 @@ jobs:
           VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
           ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
         run: |
-          VAULT_FILE="infra/ansible/inventory/prod/group_vars/all/vault.yml"
+          VAULT_FILE="infra/ansible/inventory/${TARGET_ENV}/group_vars/all/vault.yml"
           if [[ -z "${VPS_HOST}" ]]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             {
-              echo "### ⏭️ Production SSH Deploy Skipped (Initial Bootstrap Pending)"
+              echo "### ⏭️ ${TARGET_ENV^^} SSH Deploy Skipped (Environment Secrets Not Configured)"
               echo ""
-              echo "Pre-built GHCR images are published and ready:"
-              echo "- \`ghcr.io/${{ needs.build-ghcr.outputs.owner_lc }}/heimdall:${{ needs.build-ghcr.outputs.release_tag }}\`"
-              echo "- \`ghcr.io/${{ needs.build-ghcr.outputs.owner_lc }}/heimdall-enrichment-worker:${{ needs.build-ghcr.outputs.release_tag }}\`"
-              echo ""
-              echo "To activate automatic deployment on every \`main\` push:"
-              echo "1. Populate GitHub \`production\` Environment secrets: \`VPS_HOST\`, \`VPS_USER\`, \`VPS_SSH_PRIVATE_KEY\`, \`VPS_SSH_KNOWN_HOSTS\`, \`ANSIBLE_VAULT_PASSWORD\`."
-              echo "2. Add a \`read:packages\` token via \`make vault-set NAME=vault_ghcr_read_token\` so the VPS can pull private GHCR images."
+              echo "Pre-built images are published:"
+              echo "- \`ghcr.io/${{ needs.build-images.outputs.owner_lc }}/heimdall:${{ needs.build-images.outputs.release_tag }}\`"
+              echo "- \`ghcr.io/${{ needs.build-images.outputs.owner_lc }}/heimdall-enrichment-worker:${{ needs.build-images.outputs.release_tag }}\`"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -260,15 +321,14 @@ jobs:
           [[ -f "${VAULT_FILE}" ]] || MISSING+=("${VAULT_FILE} (encrypted in repo)")
 
           if [[ "${#MISSING[@]}" -gt 0 ]]; then
-            echo "::error::Missing required production deployment prerequisites: ${MISSING[*]}"
+            echo "::error::Missing required ${TARGET_ENV} deployment prerequisites: ${MISSING[*]}"
             exit 1
           fi
 
           python3 infra/ansible/scripts/verify-vault-encrypted.py "$VAULT_FILE"
-
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
-      - name: Install Ansible, Galaxy collections & OpenTofu 1.10
+      - name: Install Ansible & Galaxy collections
         if: steps.preflight.outputs.ready == 'true'
         run: |
           python3 -m pip install --upgrade ansible-core
@@ -306,22 +366,21 @@ jobs:
           SHM_DIR="/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"
           python3 infra/ansible/scripts/prepare-tofu-from-vault.py \
             --emit-config \
+            --env "$TARGET_ENV" \
             --shm-dir "$SHM_DIR"
 
-          # Copy to *.auto.tfvars.json + export TF_VAR_state_passphrase so `tofu init`, `tofu apply`,
-          # and `tofu output` all evaluate the OpenTofu `encryption {}` block seamlessly.
-          cp "${SHM_DIR}/prod.tfvars.json" infra/terraform/prod.auto.tfvars.json
-          chmod 600 infra/terraform/prod.auto.tfvars.json
-          export TF_VAR_state_passphrase="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state_passphrase"])' "${SHM_DIR}/prod.tfvars.json")"
+          cp "${SHM_DIR}/tfvars.json" infra/terraform/env.auto.tfvars.json
+          chmod 600 infra/terraform/env.auto.tfvars.json
+          export TF_VAR_state_passphrase="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state_passphrase"])' "${SHM_DIR}/tfvars.json")"
 
-          tofu -chdir=infra/terraform init -input=false -backend-config="${SHM_DIR}/backend.hcl"
+          tofu -chdir=infra/terraform init -input=false -reconfigure -backend-config="${SHM_DIR}/backend.hcl"
           tofu -chdir=infra/terraform apply -input=false -auto-approve
 
           tofu -chdir=infra/terraform output -json | python3 infra/ansible/scripts/prepare-tofu-from-vault.py \
             --merge-outputs \
             --shm-dir "$SHM_DIR"
 
-      - name: Select convergence playbook (auto-detect first VPS bootstrap or host_base/opensearch/cliproxy changes)
+      - name: Select convergence playbook (auto-detect first bootstrap or host_base/opensearch/cliproxy changes)
         if: steps.preflight.outputs.ready == 'true'
         id: select_pb
         env:
@@ -337,9 +396,12 @@ jobs:
           if [[ "${FORCE_FULL}" == "true" ]]; then
             PLAYBOOK="playbooks/site.yml"
             REASON="workflow_dispatch run_full_convergence=true"
-          elif git diff-tree --no-commit-id --name-only -r "${GITHUB_SHA}" | grep -Eq '^infra/ansible/roles/(host_base|opensearch|cliproxy)/'; then
+          elif git diff-tree --no-commit-id --name-only -r "${GITHUB_SHA}" 2>/dev/null | grep -Eq '^infra/ansible/roles/(host_base|opensearch|cliproxy)/'; then
             PLAYBOOK="playbooks/site.yml"
             REASON="commit modified host_base, opensearch, or cliproxy role"
+          elif [[ "${LOCAL_MODE}" == "true" ]] && git status --porcelain 2>/dev/null | grep -Eq 'infra/ansible/roles/(host_base|opensearch|cliproxy)/'; then
+            PLAYBOOK="playbooks/site.yml"
+            REASON="local uncommitted edit modified host_base, opensearch, or cliproxy role"
           else
             NEEDS_BOOTSTRAP="$(ssh \
               -p "${VPS_PORT}" \
@@ -350,14 +412,14 @@ jobs:
               'if ! command -v docker >/dev/null 2>&1 || [ ! -f /opt/heimdall/data/system/users.db ] || [ ! -d /opt/observability ]; then echo "yes"; else echo "no"; fi')"
             if [[ "${NEEDS_BOOTSTRAP}" == "yes" ]]; then
               PLAYBOOK="playbooks/site.yml"
-              REASON="uninitialized VPS detected (missing docker, /opt/heimdall/data/system/users.db, or /opt/observability)"
+              REASON="uninitialized ${TARGET_ENV} box detected (missing docker, users.db, or /opt/observability)"
             fi
           fi
 
           echo "Selected ${PLAYBOOK} (${REASON})"
           echo "playbook=${PLAYBOOK}" >> "$GITHUB_OUTPUT"
 
-      - name: Run Ansible production convergence (with R2 checkpoint & 3-point health gate)
+      - name: Run Ansible ${{ env.TARGET_ENV }} convergence (with R2 checkpoint & 3-point health gate)
         if: steps.preflight.outputs.ready == 'true'
         working-directory: infra/ansible
         env:
@@ -366,15 +428,22 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           ANSIBLE_SSH_ARGS: "-o ControlMaster=auto -o ControlPersist=60s -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/shm/heimdall-cd-${{ github.run_id }}/known_hosts -i /dev/shm/heimdall-cd-${{ github.run_id }}/id_ed25519"
         run: |
-          ansible-playbook \
-            -i inventory/prod/hosts.yml \
-            --vault-password-file "/dev/shm/heimdall-cd-${GITHUB_RUN_ID}/vault_pass" \
-            -e "@/dev/shm/heimdall-cd-${GITHUB_RUN_ID}/extra_vars.json" \
-            -e "release_tag=${{ needs.build-ghcr.outputs.release_tag }}" \
-            -e "ghcr_namespace=${{ needs.build-ghcr.outputs.owner_lc }}" \
-            -e "force_render_global_config=${{ inputs.force_render_global_config || false }}" \
-            "${{ steps.select_pb.outputs.playbook }}"
+          SHM_DIR="/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"
+          ANSIBLE_ARGS=(
+            -i "inventory/${TARGET_ENV}/hosts.yml"
+            --vault-password-file "${SHM_DIR}/vault_pass"
+            -e "@${SHM_DIR}/extra_vars.json"
+            -e "release_tag=${{ needs.build-images.outputs.release_tag }}"
+            -e "force_render_global_config=${{ inputs.force_render_global_config || false }}"
+          )
+          if [[ "${LOCAL_MODE}" != "true" ]]; then
+            ANSIBLE_ARGS+=(
+              -e "ghcr_registry=ghcr.io"
+              -e "ghcr_namespace=${{ needs.build-images.outputs.owner_lc }}"
+            )
+          fi
+          ansible-playbook "${ANSIBLE_ARGS[@]}" "${{ steps.select_pb.outputs.playbook }}"
 
       - name: Shred ephemeral /dev/shm credentials
         if: always()
-        run: rm -rf "/dev/shm/heimdall-cd-${GITHUB_RUN_ID}" infra/terraform/prod.auto.tfvars.json
+        run: rm -rf "/dev/shm/heimdall-cd-${GITHUB_RUN_ID}" infra/terraform/env.auto.tfvars.json infra/terraform/prod.auto.tfvars.json

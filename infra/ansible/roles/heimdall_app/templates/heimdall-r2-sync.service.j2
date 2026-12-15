@@ -8,4 +8,4 @@ Type=oneshot
 User={{ ansible_user }}
 Group={{ ansible_user }}
 WorkingDirectory={{ heimdall_root | default('/opt/heimdall') }}
-ExecStart={{ heimdall_root | default('/opt/heimdall') }}/scripts/sync-state-to-r2.sh --daily
+ExecStart={{ heimdall_root | default('/opt/heimdall') }}/scripts/sync-state-to-r2.sh --prefix {{ r2_state_prefix | default('live') }} --daily

@@ -79,6 +79,26 @@
     enabled: true
     state: started
 
+- name: Configure Docker insecure-registries for local UAT registry when specified
+  become: true
+  when: (docker_insecure_registries | default([]) | length) > 0
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    owner: root
+    group: root
+    mode: "0644"
+    content: "{{ {'insecure-registries': docker_insecure_registries} | to_nice_json }}\n"
+  register: docker_daemon_cfg
+
+- name: Restart Docker service immediately if daemon.json changed (before container pulls)
+  become: true
+  when:
+    - (docker_insecure_registries | default([]) | length) > 0
+    - docker_daemon_cfg is changed
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted
+
 - name: Ensure deploy user belongs to the docker group
   become: true
   ansible.builtin.user:
@@ -198,7 +218,7 @@
   become: true
   community.general.ufw:
     rule: limit
-    port: "{{ ansible_port | default(22) | string }}"
+    port: "{{ ssh_daemon_port | default(22) | string }}"
     proto: tcp
     comment: "Ansible & GitHub Actions pinned-key SSH"
 

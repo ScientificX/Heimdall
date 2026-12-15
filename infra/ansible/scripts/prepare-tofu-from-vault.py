@@ -69,7 +69,7 @@ def unwrap_vault_value(val: Any, vault_bin: str, vault_pass: pathlib.Path) -> st
     return str(val)
 
 
-def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
+def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path, env_name: str) -> int:
     vault_pass = shm_dir / "vault_pass"
     if not vault_pass.is_file():
         print(f"Error: Missing vault password file at {vault_pass}", file=sys.stderr)
@@ -81,11 +81,11 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
         [
             inv_bin,
             "-i",
-            str(ansible_dir / "inventory/prod/hosts.yml"),
+            str(ansible_dir / f"inventory/{env_name}/hosts.yml"),
             "--vault-password-file",
             str(vault_pass),
             "--host",
-            "heimdall-prod",
+            f"heimdall-{env_name}",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -127,7 +127,7 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
 
     backend_hcl = (
         f'bucket = {json.dumps(r2_bucket)}\n'
-        f'key    = "infra/tfstate/prod/terraform.tfstate"\n'
+        f'key    = {json.dumps(f"infra/tfstate/{env_name}/terraform.tfstate")}\n'
         f'region = "auto"\n'
         f"use_lockfile = true\n"
         f"endpoints = {{\n"
@@ -145,6 +145,7 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
     write_0600(shm_dir / "backend.hcl", backend_hcl)
 
     tfvars = {
+        "env_name": env_name,
         "cloudflare_api_token": resolved["vault_cloudflare_api_token"],
         "cloudflare_r2_api_token": get_str("vault_cloudflare_r2_api_token"),
         "cloudflare_account_id": resolved["cloudflare_account_id"],
@@ -153,7 +154,9 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
         "tunnel_name": get_str("cloudflare_tunnel_name", "heimdall-vps"),
         "r2_bucket_name": r2_bucket,
         "r2_jurisdiction": get_str("r2_jurisdiction", "default"),
+        "manage_r2_lifecycle": bool(raw_hostvars.get("manage_r2_lifecycle", True)),
         "daily_backup_retention_days": int(raw_hostvars.get("daily_backup_retention_days") or 60),
+        "uat_daily_backup_retention_days": int(raw_hostvars.get("uat_daily_backup_retention_days") or 14),
         "enable_cache_bypass_ruleset": bool(raw_hostvars.get("enable_cache_bypass_ruleset", False)),
         "enable_auth_ratelimit": bool(raw_hostvars.get("enable_auth_ratelimit", False)),
         "state_passphrase": resolved["vault_tofu_state_passphrase"],
@@ -162,8 +165,8 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path) -> int:
         if isinstance(v, str) and ("$ANSIBLE_VAULT" in v or "__ansible_vault" in v):
             raise RuntimeError(f"tfvars[{k}] remained encrypted!")
 
-    write_0600(shm_dir / "prod.tfvars.json", json.dumps(tfvars, indent=2) + "\n")
-    print("OK: Prepared & verified decrypted /dev/shm OpenTofu backend.hcl and prod.tfvars.json (0600).")
+    write_0600(shm_dir / "tfvars.json", json.dumps(tfvars, indent=2) + "\n")
+    print(f"OK: Prepared & verified decrypted /dev/shm OpenTofu backend.hcl and tfvars.json (env={env_name}, 0600).")
     return 0
 
 
@@ -189,6 +192,7 @@ def merge_outputs(shm_dir: pathlib.Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shm-dir", required=True)
+    parser.add_argument("--env", choices=["prod", "uat"], default="prod")
     parser.add_argument(
         "--ansible-dir",
         default=str(pathlib.Path(__file__).resolve().parents[1]),
@@ -200,7 +204,7 @@ def main() -> int:
 
     shm = pathlib.Path(args.shm_dir)
     if args.emit_config:
-        return emit_config(pathlib.Path(args.ansible_dir), shm)
+        return emit_config(pathlib.Path(args.ansible_dir), shm, args.env)
     return merge_outputs(shm)
 
 

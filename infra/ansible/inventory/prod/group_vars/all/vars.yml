@@ -2,16 +2,22 @@
 # Declarative non-secret configuration for Heimdall production VPS (heimdall.toesk.uk).
 # Secrets live exclusively in AES-256 encrypted `vault.yml` (see `vault.yml.example`).
 
+# Environment identity & state isolation
+heimdall_env: "prod"
 heimdall_domain: "heimdall.toesk.uk"
 heimdall_root: "/opt/heimdall"
 heimdall_data_dir: "/opt/heimdall/data"
+ssh_daemon_port: 22
 
-# Cloudflare account/zone identifiers consumed by OpenTofu inside GitHub Actions `deploy-prod`
+# Cloudflare account/zone identifiers consumed by OpenTofu inside GitHub Actions `deploy`
 cloudflare_account_id: "7770bb125cc4878d86ba89062c02172f"
 cloudflare_zone_id: "b8c106fa81892e90e1379aec3b9f2860"
 cloudflare_tunnel_name: "heimdall-vps"
+r2_state_prefix: "live"
 r2_jurisdiction: "default"
+manage_r2_lifecycle: true
 daily_backup_retention_days: 60
+uat_daily_backup_retention_days: 14
 # Flip to true once your Cloudflare API token includes Zone:Cache Rules:Edit and Zone:WAF:Edit scopes
 enable_cache_bypass_ruleset: false
 enable_auth_ratelimit: false
@@ -24,6 +30,7 @@ deploy_use_ghcr_images: true
 ghcr_registry: "ghcr.io"
 ghcr_namespace: "scientificx"
 release_tag: "main"
+docker_insecure_registries: []
 
 # 4 GB VPS OS & memory tuning
 swap_size_mb: 2048

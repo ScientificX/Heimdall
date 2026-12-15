@@ -1,3 +1,8 @@
+# NOTE: Cloudflare zone entrypoint rulesets (http_request_cache_settings, http_ratelimit) are
+# singleton per zone+phase. UAT MUST keep enable_cache_bypass_ruleset = false and
+# enable_auth_ratelimit = false; if enabled in prod, expressions here should match both
+# heimdall.toesk.uk and uat-heimdall.toesk.uk in the single zone-level ruleset.
+#
 # 1. CRITICAL PRIVACY GUARD: Bypass Cloudflare CDN edge caching on all /api/* routes
 # so session-authenticated /api/media/* and /api/state responses never cache at public PoPs,
 # while keeping browser-local Cache-Control: private + ETag (304) fast.

@@ -22,6 +22,17 @@ variable "cloudflare_zone_id" {
   type        = string
 }
 
+variable "env_name" {
+  description = "Deployment environment name ('prod' or 'uat')."
+  type        = string
+  default     = "prod"
+
+  validation {
+    condition     = contains(["prod", "uat"], var.env_name)
+    error_message = "env_name must be 'prod' or 'uat'."
+  }
+}
+
 variable "hostname" {
   description = "Public FQDN routed through the Cloudflare Tunnel to Heimdall."
   type        = string
@@ -46,6 +57,12 @@ variable "r2_jurisdiction" {
   default     = "default"
 }
 
+variable "manage_r2_lifecycle" {
+  description = "Whether this OpenTofu state owns the bucket-wide R2 lifecycle rules (MUST be true ONLY in prod; UAT sets false because R2 PUT replaces all rules on the bucket)."
+  type        = bool
+  default     = true
+}
+
 variable "daily_backup_retention_days" {
   description = "Retention window (in days) for rolling daily state snapshots under backups/daily/."
   type        = number
@@ -54,6 +71,17 @@ variable "daily_backup_retention_days" {
   validation {
     condition     = var.daily_backup_retention_days >= 7 && var.daily_backup_retention_days <= 365
     error_message = "daily_backup_retention_days must be between 7 and 365 days."
+  }
+}
+
+variable "uat_daily_backup_retention_days" {
+  description = "Retention window (in days) for rolling UAT daily snapshots under uat/backups/daily/."
+  type        = number
+  default     = 14
+
+  validation {
+    condition     = var.uat_daily_backup_retention_days >= 1 && var.uat_daily_backup_retention_days <= 90
+    error_message = "uat_daily_backup_retention_days must be between 1 and 90 days."
   }
 }
 

@@ -373,17 +373,24 @@ export class R2MediaStore implements MediaStore {
   readonly driver: MediaStoreDriver = "r2";
   private readonly s3: S3Client;
   private readonly bucket: string;
+  private readonly keyPrefix: string;
   private readonly cache: ByteCappedLruCache;
 
   constructor(opts: {
     endpoint: string;
     region: string;
     bucket: string;
+    prefix?: string;
     accessKeyId: string;
     secretAccessKey: string;
     cache: ByteCappedLruCache;
   }) {
+    const rawPrefix = String(opts.prefix || "live").trim();
+    if (!/^[a-z0-9_-]+$/.test(rawPrefix)) {
+      throw new MediaPathError(`Invalid R2 key prefix: "${rawPrefix}"`);
+    }
     this.bucket = opts.bucket;
+    this.keyPrefix = rawPrefix;
     this.cache = opts.cache;
     this.s3 = new S3Client({
       region: opts.region || "auto",
@@ -405,17 +412,18 @@ export class R2MediaStore implements MediaStore {
   } {
     const safeSlug = validateUserSlug(userSlug);
     const normRel = normalizeMediaRelPath(relPath);
-    const cacheRoot = path.join(getMediaCacheRootDir(), safeSlug);
+    const cacheSubdir = this.keyPrefix === "live" ? safeSlug : `${this.keyPrefix}__${safeSlug}`;
+    const cacheRoot = path.join(getMediaCacheRootDir(), cacheSubdir);
     const diskCachePath = resolveScopedPath(cacheRoot, normRel);
     const userDir = getUserDataDir(safeSlug);
     const userMirrorPath = resolveScopedPath(userDir, normRel);
     return {
       safeSlug,
       normRel,
-      r2Key: `live/users/${safeSlug}/media/${normRel}`,
+      r2Key: `${this.keyPrefix}/users/${safeSlug}/media/${normRel}`,
       diskCachePath,
       userMirrorPath,
-      cacheKey: `${this.bucket}:${safeSlug}:${normRel}`,
+      cacheKey: `${this.bucket}:${this.keyPrefix}:${safeSlug}:${normRel}`,
     };
   }
 
@@ -561,7 +569,7 @@ export class R2MediaStore implements MediaStore {
   async listPrefix(userSlug: string, prefix: string): Promise<string[]> {
     const safeSlug = validateUserSlug(userSlug);
     const normPrefix = normalizePrefixPath(prefix);
-    const basePrefix = `live/users/${safeSlug}/media/`;
+    const basePrefix = `${this.keyPrefix}/users/${safeSlug}/media/`;
     const fullPrefix = normPrefix ? `${basePrefix}${normPrefix}` : basePrefix;
     const keys: string[] = [];
     let token: string | undefined;
@@ -647,11 +655,13 @@ export function getMediaStore(): MediaStore {
       "R2MediaStore is active, but R2 credentials (r2AccessKeyId, r2SecretAccessKey, r2Endpoint) are missing in ./data/system/secrets.local.json"
     );
   }
-  const cacheKey = `r2:${creds.bucket}:${creds.endpoint}:${creds.accessKeyId}:${globalCfg.mediaStore.ramCacheMaxMb}`;
+  const r2Prefix = globalCfg.mediaStore.r2Prefix || "live";
+  const cacheKey = `r2:${creds.bucket}:${r2Prefix}:${creds.endpoint}:${creds.accessKeyId}:${globalCfg.mediaStore.ramCacheMaxMb}`;
   const existing = g[STORE_SINGLETON_GLOBAL];
   if (existing && existing.key === cacheKey) return existing.store;
   const store = new R2MediaStore({
     ...creds,
+    prefix: r2Prefix,
     cache: ramCache,
   });
   g[STORE_SINGLETON_GLOBAL] = { key: cacheKey, store };

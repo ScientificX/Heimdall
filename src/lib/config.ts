@@ -421,6 +421,7 @@ export const GlobalConfigSchema = z.object({
       r2Bucket: z.string().default("heimdall"),
       r2Endpoint: z.string().default(""),
       r2Region: z.string().default("auto"),
+      r2Prefix: z.string().regex(/^[a-z0-9_-]+$/).default("live"),
       ramCacheMaxMb: z.number().int().min(16).max(1024).default(128),
     })
     .default({
@@ -428,6 +429,7 @@ export const GlobalConfigSchema = z.object({
       r2Bucket: "heimdall",
       r2Endpoint: "",
       r2Region: "auto",
+      r2Prefix: "live",
       ramCacheMaxMb: 128,
     }),
   auth: z
@@ -494,6 +496,7 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
     r2Bucket: "heimdall",
     r2Endpoint: "",
     r2Region: "auto",
+    r2Prefix: "live",
     ramCacheMaxMb: 128,
   },
   auth: {

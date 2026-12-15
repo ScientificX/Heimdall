@@ -31,6 +31,21 @@
     force: "{{ force_render_global_config | default(false) | bool }}"
     validate: "python3 -m json.tool %s"
 
+- name: Slurp rendered global_config.json to verify R2 namespace isolation
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/global_config.json"
+  register: global_config_slurp
+
+- name: Assert global_config.json mediaStore.r2Prefix matches expected environment prefix ({{ r2_state_prefix | default('live') }})
+  ansible.builtin.assert:
+    that:
+      - ((global_config_slurp.content | b64decode | from_json).mediaStore.r2Prefix | default('live')) == (r2_state_prefix | default('live'))
+    fail_msg: >-
+      SAFETY ABORT: global_config.json has mediaStore.r2Prefix='{{ (global_config_slurp.content | b64decode | from_json).mediaStore.r2Prefix | default('live') }}',
+      expected '{{ r2_state_prefix | default('live') }}' for env '{{ heimdall_env | default('prod') }}'.
+      Refusing to continue so UAT cannot accidentally read or write prod R2 media! Re-run with -e force_render_global_config=true if intentional.
+
 - name: Render /opt/heimdall/data/system/secrets.local.json from Ansible Vault (zero .env files)
   become: true
   no_log: true
@@ -44,6 +59,9 @@
 
 - name: Render /opt/heimdall/data/system/cloudflared/config.yml (group 65532 read-only)
   become: true
+  when:
+    - (cloudflared_tunnel_id | default('') | string | length) > 0
+    - (vault_tunnel_credentials_json | default('') | string | length) > 0
   ansible.builtin.template:
     src: cloudflared.config.yml.j2
     dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/cloudflared/config.yml"
@@ -55,6 +73,9 @@
 - name: Render /opt/heimdall/data/system/cloudflared/credentials.json from Ansible Vault (group 65532 read-only)
   become: true
   no_log: true
+  when:
+    - (cloudflared_tunnel_id | default('') | string | length) > 0
+    - (vault_tunnel_credentials_json | default('') | string | length) > 0
   ansible.builtin.copy:
     content: "{{ vault_tunnel_credentials_json | trim }}\n"
     dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/cloudflared/credentials.json"

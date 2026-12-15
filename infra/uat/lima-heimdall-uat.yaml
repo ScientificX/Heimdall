@@ -1,0 +1,28 @@
+minimumLimaVersion: 2.0.0
+base:
+  - template:_images/ubuntu-26.04
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: "4GiB"
+disk: "30GiB"
+mounts: []
+containerd:
+  system: false
+  user: false
+ssh:
+  localPort: 2222
+  loadDotSSHPubKeys: false
+portForwards:
+  - guestIP: "127.0.0.1"
+    guestPort: 3000
+    hostPort: 3100
+  - guestIP: "127.0.0.1"
+    guestPort: 5601
+    hostPort: 5602
+  - guestIP: "127.0.0.1"
+    guestPortRange: [1, 65535]
+    ignore: true
+  - guestIP: "0.0.0.0"
+    guestPortRange: [1, 65535]
+    ignore: true

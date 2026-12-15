@@ -37,6 +37,7 @@
 - name: Authenticate Docker to private GitHub Container Registry ({{ ghcr_registry | default('ghcr.io') }})
   when:
     - deploy_use_ghcr_images | default(true) | bool
+    - (ghcr_registry | default('ghcr.io')) == 'ghcr.io'
     - ((vault_ghcr_read_token | default('') | string | length) > 0) or ((ci_ghcr_token | default('') | string | length) > 0)
   no_log: true
   community.docker.docker_login:
@@ -53,7 +54,7 @@
 - name: First-boot guarded hydration of multi-tenant SQLite & state from private R2 (runs once only)
   when: not users_db_stat.stat.exists
   ansible.builtin.command:
-    cmd: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/hydrate-state-from-r2.sh --yes"
+    cmd: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/hydrate-state-from-r2.sh --prefix {{ r2_state_prefix | default('live') }} --yes"
     chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
     creates: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/users.db"
 
@@ -62,7 +63,7 @@
     - users_db_stat.stat.exists
     - run_predeploy_r2_sync | default(true) | bool
   ansible.builtin.command:
-    cmd: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/sync-state-to-r2.sh"
+    cmd: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/sync-state-to-r2.sh --prefix {{ r2_state_prefix | default('live') }}"
     chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
   changed_when: true
 

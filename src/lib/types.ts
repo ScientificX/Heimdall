@@ -435,6 +435,7 @@ export interface GlobalMediaStoreConfig {
   r2Bucket: string;
   r2Endpoint: string;
   r2Region: string;
+  r2Prefix: string;
   ramCacheMaxMb: number;
 }
 

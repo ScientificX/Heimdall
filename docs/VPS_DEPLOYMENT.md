@@ -386,3 +386,53 @@ Sections 4–7 above are fully automated by **OpenTofu `>= 1.9`**, **Ansible + A
 
    Once encrypted `vault.yml` is committed and those 5 secrets are saved, **every commit pushed or merged to `main` that passes CI automatically builds to private GHCR and deploys to `https://heimdall.toesk.uk`**.
    For instant rollbacks: `make rollback TAG=sha-<7char>` (or add `FROM_DAILY=YYYY-MM-DD` to also roll back SQLite state from R2).
+
+---
+
+## 9. UAT environment
+
+Heimdall includes a first-class **`uat`** environment (`https://uat-heimdall.toesk.uk`) symmetrical with `prod`, backed locally by a Lima (`vz`) Ubuntu 26.04 arm64 VM (`deploy@127.0.0.1:2222`), a local OCI registry (`localhost:5050` / `host.lima.internal:5050`), and `nektos/act` so the exact `.github/workflows/ci-cd.yml` pipeline can be proved locally before pushing to `main`.
+
+### 9.1 `uat` vs. `prod` Environment Matrix
+
+| Dimension | `prod` | `uat` |
+| :--- | :--- | :--- |
+| **Public URL** | `https://heimdall.toesk.uk` | `https://uat-heimdall.toesk.uk` |
+| **Cloudflare Tunnel** | `heimdall-vps` | `heimdall-uat` |
+| **R2 Prefix (`mediaStore.r2Prefix`)** | `r2:heimdall/live/` | `r2:heimdall/uat/` |
+| **OpenTofu State Key** | `infra/tfstate/prod/terraform.tfstate` | `infra/tfstate/uat/terraform.tfstate` |
+| **Host (`ansible_host:port`)** | `deploy@57.129.204.127:22` | `deploy@127.0.0.1:2222` (Lima VM `heimdall-uat`) |
+| **Container Registry** | `ghcr.io/scientificx/*` | `localhost:5050/heimdall-uat/*` (`host.lima.internal:5050` in VM) |
+| **Local Port Forwards** | — | App `http://127.0.0.1:3100`, OpenSearch Dashboards `http://127.0.0.1:5602` |
+
+### 9.2 UAT Commands & First-Run Order
+
+Ensure `infra/ansible/.vault_pass` exists locally (gitignored), then initialize UAT in this order:
+
+```bash
+make uat-seed-r2   # 1. Clone r2:heimdall/live/ -> r2:heimdall/uat/ (excluding /backups/**)
+make uat-up        # 2. Start localhost:5050 registry + Lima VM + write infra/uat/.act.secrets
+make uat           # 3. Run full .github/workflows/ci-cd.yml via act (target_env=uat)
+```
+
+Other day-to-day targets:
+- `make uat-fast` — rebuild/push local `:5050` images and run Ansible `deploy.yml` against `inventory/uat/hosts.yml` (skips `verify-*` and `tofu apply`).
+- `make uat-clean` — delete and recreate a virgin Lima UAT VM, then run `make uat` (`site.yml` convergence from scratch).
+- `make uat-status` — print VM status, `:5050` registry status, and HTTP checks for `:3100/login`, `:5602`, and `https://uat-heimdall.toesk.uk/login`.
+- `make uat-down` — stop the Lima VM and local OCI registry container (`0 MB` VM RAM while stopped).
+
+### 9.3 Isolation & Security Notes
+
+- **R2 Namespace Isolation:** `uat` uses the shared R2 S3 credentials, strictly prefixed under `r2:heimdall/uat/` (`mediaStore.r2Prefix: "uat"` and `--prefix uat` in state scripts) so UAT reads, uploads, and `sync-state-to-r2.sh` checkpoints never touch `r2:heimdall/live/`.
+- **Singleton Bucket & Zone Ownership:** `prod` alone owns bucket-wide R2 lifecycle rules (`manage_r2_lifecycle: true`, expiring both `backups/daily/` at 60d and `uat/backups/daily/` at 14d) and Cloudflare zone rulesets (`enable_cache_bypass_ruleset`, `enable_auth_ratelimit` are both `false` in UAT).
+- **Shared Auth / Separate Secrets:** `inventory/uat/group_vars/all/vault.yml` rotates `vault_session_secret` and `vault_cliproxy_api_key` independently from `prod` while reusing the shared CLIProxyAPI OAuth material.
+
+### 9.4 Opt-In Pre-Push Hook
+
+To require `make uat` automatically before every `git push`:
+
+```bash
+make uat-hook-install
+```
+
+This creates an executable `.git/hooks/pre-push` script invoking `make uat`. Remove it anytime with `rm -f .git/hooks/pre-push`.

@@ -5,6 +5,7 @@
     "r2Bucket": {{ (r2_bucket | default('heimdall')) | to_json }},
     "r2Endpoint": "",
     "r2Region": {{ (r2_region | default('auto')) | to_json }},
+    "r2Prefix": {{ (r2_state_prefix | default('live')) | to_json }},
     "ramCacheMaxMb": {{ ram_cache_max_mb | default(128) | int }}
   },
   "auth": {

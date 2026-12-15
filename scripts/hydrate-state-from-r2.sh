@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 REMOTE="${HEIMDALL_R2_REMOTE:-r2:heimdall}"
+PREFIX="live"
 DATA_DIR="${REPO_ROOT}/data"
 FROM_DAILY=""
 LIST_DAILY=0
@@ -19,7 +20,7 @@ usage() {
 Usage: scripts/hydrate-state-from-r2.sh [options]
 
 Bootstraps or restores multi-tenant Heimdall state (system/users.db + every
-users/<slug>/wardrobe.db and state JSONs) from Cloudflare R2 (<remote>/live/
+users/<slug>/wardrobe.db and state JSONs) from Cloudflare R2 (<remote>/<prefix>/
 or <remote>/backups/daily/<YYYY-MM-DD>/).
 
 Media files under users/<slug>/media/ are NOT bulk-downloaded by default because
@@ -29,8 +30,8 @@ always preserved untouched, and an existing local data/system/global_config.json
 is preserved by default unless --overwrite-global-config is passed.
 
 Options:
-  --from-daily <YYYY-MM-DD> Restore from <remote>/backups/daily/<YYYY-MM-DD>/
-                            instead of <remote>/live/
+  --prefix <name>           R2 namespace prefix: 'live' (default) or 'uat'/custom
+  --from-daily <YYYY-MM-DD> Restore from daily backup instead of active state prefix
   --list-daily              List dated daily state backups on R2 and exit
   --overwrite-global-config Replace existing local data/system/global_config.json
                             with the copy from R2
@@ -67,6 +68,11 @@ while [[ $# -gt 0 ]]; do
       REMOTE="$2"
       shift 2
       ;;
+    --prefix)
+      [[ $# -ge 2 ]] || { echo "Error: --prefix requires a value" >&2; exit 2; }
+      PREFIX="$2"
+      shift 2
+      ;;
     --data-dir)
       [[ $# -ge 2 ]] || { echo "Error: --data-dir requires a value" >&2; exit 2; }
       DATA_DIR="$2"
@@ -93,6 +99,21 @@ while [[ $# -gt 0 ]]; do
 done
 
 REMOTE="${REMOTE%/}"
+PREFIX="${PREFIX#/}"
+PREFIX="${PREFIX%/}"
+
+if [[ ! "$PREFIX" =~ ^[a-z0-9_-]+$ ]]; then
+  echo "Error: Invalid --prefix '${PREFIX}' (must match ^[a-z0-9_-]+$)." >&2
+  exit 2
+fi
+
+if [[ "$PREFIX" == "live" ]]; then
+  STATE_ROOT="${REMOTE}/live"
+  DAILY_ROOT="${REMOTE}/backups/daily"
+else
+  STATE_ROOT="${REMOTE}/${PREFIX}"
+  DAILY_ROOT="${REMOTE}/${PREFIX}/backups/daily"
+fi
 
 if [[ -n "$FROM_DAILY" && ! "$FROM_DAILY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   echo "Error: Invalid --from-daily '${FROM_DAILY}' (expected YYYY-MM-DD)." >&2
@@ -130,15 +151,15 @@ if ! rclone listremotes | grep -qx "${REMOTE_NAME}:"; then
 fi
 
 if [[ "$LIST_DAILY" -eq 1 ]]; then
-  echo "Available daily state backups under ${REMOTE}/backups/daily/:"
-  rclone lsd "${REMOTE}/backups/daily" || true
+  echo "Available daily state backups under ${DAILY_ROOT}/:"
+  rclone lsd "${DAILY_ROOT}" || true
   exit 0
 fi
 
 if [[ -n "$FROM_DAILY" ]]; then
-  SOURCE_URI="${REMOTE}/backups/daily/${FROM_DAILY}"
+  SOURCE_URI="${DAILY_ROOT}/${FROM_DAILY}"
 else
-  SOURCE_URI="${REMOTE}/live"
+  SOURCE_URI="${STATE_ROOT}"
 fi
 
 REMOTE_USERS_DB="$(rclone lsf "${SOURCE_URI}/system/users.db" 2>/dev/null || true)"

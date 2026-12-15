@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 REMOTE="${HEIMDALL_R2_REMOTE:-r2:heimdall}"
+PREFIX="live"
 DATA_DIR="${REPO_ROOT}/data"
 DAILY=0
 DAILY_DATE="$(date -u +%Y-%m-%d)"
@@ -19,12 +20,15 @@ Usage: scripts/sync-state-to-r2.sh [options]
 Atomically snapshots multi-tenant Heimdall state (system/users.db + every
 users/<slug>/wardrobe.db via SQLite VACUUM INTO, plus global_config.json and
 per-user allowlisted state JSONs), verifies SQLite PRAGMA integrity_check and
-secret exclusion guards, and syncs to Cloudflare R2 under <remote>/live/
-without touching <remote>/live/users/<slug>/media/.
+secret exclusion guards, and syncs to Cloudflare R2 under <remote>/<prefix>/
+(default <remote>/live/) without touching <remote>/<prefix>/users/<slug>/media/.
 
 Options:
+  --prefix <name>           R2 namespace prefix: 'live' (default) or 'uat'/custom.
+                            'live' writes to <remote>/live/ & <remote>/backups/daily/;
+                            other prefixes write to <remote>/<prefix>/ & <remote>/<prefix>/backups/daily/
   --daily                   Also push an immutable dated state backup under
-                            <remote>/backups/daily/<YYYY-MM-DD>/
+                            daily backups root (<YYYY-MM-DD>/)
   --daily-date <YYYY-MM-DD> Override UTC date folder used with --daily
   --remote <rclone-remote>  rclone remote:bucket (default: r2:heimdall)
   --data-dir <path>         Source Heimdall data directory (default: <repo>/data)
@@ -49,6 +53,11 @@ while [[ $# -gt 0 ]]; do
     --remote)
       [[ $# -ge 2 ]] || { echo "Error: --remote requires a value" >&2; exit 2; }
       REMOTE="$2"
+      shift 2
+      ;;
+    --prefix)
+      [[ $# -ge 2 ]] || { echo "Error: --prefix requires a value" >&2; exit 2; }
+      PREFIX="$2"
       shift 2
       ;;
     --data-dir)
@@ -77,6 +86,21 @@ while [[ $# -gt 0 ]]; do
 done
 
 REMOTE="${REMOTE%/}"
+PREFIX="${PREFIX#/}"
+PREFIX="${PREFIX%/}"
+
+if [[ ! "$PREFIX" =~ ^[a-z0-9_-]+$ ]]; then
+  echo "Error: Invalid --prefix '${PREFIX}' (must match ^[a-z0-9_-]+$)." >&2
+  exit 2
+fi
+
+if [[ "$PREFIX" == "live" ]]; then
+  STATE_ROOT="${REMOTE}/live"
+  DAILY_ROOT="${REMOTE}/backups/daily"
+else
+  STATE_ROOT="${REMOTE}/${PREFIX}"
+  DAILY_ROOT="${REMOTE}/${PREFIX}/backups/daily"
+fi
 
 if [[ ! "$DAILY_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   echo "Error: Invalid --daily-date '${DAILY_DATE}' (expected YYYY-MM-DD)." >&2
@@ -362,7 +386,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   RCLONE_COMMON+=(--dry-run)
 fi
 
-LIVE_URI="${REMOTE}/live"
+LIVE_URI="${STATE_ROOT}"
 echo "[5/6] Syncing system + tenant DB/state prefixes to ${LIVE_URI}/ (leaving users/*/media/ untouched)..."
 rclone sync "${STAGING_DIR}/system" "${LIVE_URI}/system" "${RCLONE_COMMON[@]}"
 for slug in "${TENANT_SLUGS[@]}"; do
@@ -373,7 +397,7 @@ rclone copyto "${STAGING_DIR}/manifest.json" "${LIVE_URI}/manifest.json" "${RCLO
 rclone copyto "${STAGING_DIR}/SHA256SUMS" "${LIVE_URI}/SHA256SUMS" "${RCLONE_COMMON[@]}"
 
 if [[ "$DAILY" -eq 1 ]]; then
-  DAILY_URI="${REMOTE}/backups/daily/${DAILY_DATE}"
+  DAILY_URI="${DAILY_ROOT}/${DAILY_DATE}"
   echo "      Syncing rolling daily state backup to ${DAILY_URI}/..."
   rclone sync "$STAGING_DIR" "$DAILY_URI" "${RCLONE_COMMON[@]}"
 fi
@@ -390,14 +414,14 @@ for slug in "${TENANT_SLUGS[@]}"; do
   rclone check "${STAGING_DIR}/users/${slug}/state" "${LIVE_URI}/users/${slug}/state" --fast-list
 done
 if [[ "$DAILY" -eq 1 ]]; then
-  rclone check "$STAGING_DIR" "${REMOTE}/backups/daily/${DAILY_DATE}" --fast-list
+  rclone check "$STAGING_DIR" "${DAILY_ROOT}/${DAILY_DATE}" --fast-list
 fi
 
 echo ""
 echo "Multi-tenant R2 state sync complete & verified!"
 echo "  Live URI   : ${LIVE_URI}/"
 if [[ "$DAILY" -eq 1 ]]; then
-  echo "  Daily URI  : ${REMOTE}/backups/daily/${DAILY_DATE}/"
+  echo "  Daily URI  : ${DAILY_ROOT}/${DAILY_DATE}/"
 fi
 echo "  Git Commit : ${GIT_COMMIT} (${GIT_BRANCH})"
 echo "  Contents   : ${MANIFEST_SUMMARY}"

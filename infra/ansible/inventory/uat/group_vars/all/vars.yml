@@ -1,0 +1,79 @@
+---
+# Declarative non-secret configuration for Heimdall UAT box (uat-heimdall.toesk.uk).
+# Secrets live exclusively in AES-256 encrypted `vault.yml`.
+
+# Environment identity & state isolation
+heimdall_env: "uat"
+heimdall_domain: "uat-heimdall.toesk.uk"
+heimdall_root: "/opt/heimdall"
+heimdall_data_dir: "/opt/heimdall/data"
+ssh_daemon_port: 22
+
+# Cloudflare account/zone identifiers consumed by OpenTofu (env_name = uat)
+cloudflare_account_id: "7770bb125cc4878d86ba89062c02172f"
+cloudflare_zone_id: "b8c106fa81892e90e1379aec3b9f2860"
+cloudflare_tunnel_name: "heimdall-uat"
+r2_state_prefix: "uat"
+r2_jurisdiction: "default"
+# R2 bucket lifecycle API is bucket-wide and owned exclusively by prod
+manage_r2_lifecycle: false
+daily_backup_retention_days: 60
+uat_daily_backup_retention_days: 14
+# Zone rulesets are singleton per zone+phase; NEVER enable in UAT
+enable_cache_bypass_ruleset: false
+enable_auth_ratelimit: false
+
+# Dynamically populated at deploy time from OpenTofu output `tunnel_id`
+cloudflared_tunnel_id: ""
+
+# Immutable container delivery: defaults to local UAT OCI registry (`host.lima.internal:5050`);
+# overridden on remote GitHub Actions UAT runs to `ghcr.io` when UAT_HOST is a remote box.
+deploy_use_ghcr_images: true
+ghcr_registry: "host.lima.internal:5050"
+ghcr_namespace: "heimdall-uat"
+release_tag: "main"
+docker_insecure_registries:
+  - "host.lima.internal:5050"
+
+# UAT VM OS & memory tuning
+swap_size_mb: 2048
+vm_swappiness: 10
+docker_bridge_cidr: "172.16.0.0/12"
+
+# Enrichment worker & R2MediaStore settings written into data/system/global_config.json
+r2_bucket: "heimdall"
+r2_region: "auto"
+ram_cache_max_mb: 128
+
+enrichment_worker_url: "http://enrichment-worker:8090"
+enrichment_vlm_model: "gemini-2.5-flash"
+enrichment_max_zip_mb: 95
+onnx_model_name: "isnet-general-use"
+onnx_model_url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
+onnx_idle_unload_sec: 120
+
+# Shared Image & VLM Gateway (runtime-switchable to "gemini_direct" in /admin)
+shared_image_provider: "cli_proxy_api"
+shared_image_base_url: "http://host.docker.internal:8317"
+shared_image_protocol: "gemini_v1beta"
+shared_image_model: "gemini-3.1-flash-image"
+daily_auto_render_cap_default: 5
+
+# Toggleable host CLIProxyAPI (`router-for-me/CLIProxyAPI`) systemd service (`cliproxyapi.service`) on port 8317
+manage_cliproxy: true
+cliproxy_version: "8.0.79"
+cliproxy_port: 8317
+cliproxy_exec_path: "/usr/local/bin/cliproxyapi"
+cliproxy_config_dir: "/home/{{ ansible_user }}/.cli-proxy-api"
+cliproxy_oauth_filename: "antigravity-oauth.json"
+
+# Toggleable zero-.env OpenSearch + Dashboards stack (private loopback/Tailscale, auto-wired to Heimdall)
+manage_opensearch: true
+opensearch_dir: "/opt/observability"
+opensearch_version: "2.18.0"
+opensearch_heap_size: "512m"
+
+# Deployment safety & verification toggles
+run_predeploy_r2_sync: true
+verify_public_tunnel: true
+enable_daily_r2_timer: true

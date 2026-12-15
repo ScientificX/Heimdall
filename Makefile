@@ -6,6 +6,7 @@ TOFU ?= tofu
 TF_DIR := infra/terraform
 ANSIBLE_DIR := infra/ansible
 VAULT_FILE := $(ANSIBLE_DIR)/inventory/prod/group_vars/all/vault.yml
+UAT_VAULT_FILE := $(ANSIBLE_DIR)/inventory/uat/group_vars/all/vault.yml
 VAULT_PASS_FILE ?= $(ANSIBLE_DIR)/.vault_pass
 TAG ?= main
 FROM_DAILY ?=
@@ -14,7 +15,8 @@ VAULT_ARG := $(if $(wildcard $(VAULT_PASS_FILE)),--vault-password-file .vault_pa
 
 .PHONY: help tf-init tf-validate tf-plan tf-apply tf-tunnel-creds \
         ansible-deps vault-set vault-check vault-encrypt vault-edit \
-        bootstrap deploy config-sync rollback r2-sync r2-list-daily
+        bootstrap deploy config-sync rollback r2-sync r2-list-daily \
+        uat-up uat-seed-r2 uat uat-fast uat-clean uat-down uat-status uat-hook-install
 
 help: ## Show available OpenTofu, Ansible, and R2 operations
 	@awk 'BEGIN {FS = ":.*##"; printf "\nHeimdall Infrastructure & Deployment Targets:\n\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 } END {printf "\n"}' $(MAKEFILE_LIST)
@@ -50,8 +52,9 @@ vault-set: ## Encrypt/update ONE variable in vault.yml (usage: make vault-set NA
 	@test -n "$(NAME)" || (echo "Error: Pass NAME=<vault_var>, e.g. make vault-set NAME=vault_ghcr_read_token" >&2 && exit 1)
 	python3 $(ANSIBLE_DIR)/scripts/vault-set.py --name "$(NAME)"
 
-vault-check: ## Audit vault.yml AST to ensure every non-empty secret uses AES-256 !vault encryption
+vault-check: ## Audit prod and uat vault.yml ASTs for AES-256 !vault encryption
 	python3 $(ANSIBLE_DIR)/scripts/verify-vault-encrypted.py $(VAULT_FILE)
+	python3 $(ANSIBLE_DIR)/scripts/verify-vault-encrypted.py $(UAT_VAULT_FILE)
 
 vault-encrypt: ## Encrypt vault.yml with AES-256 Ansible Vault so it is safe to commit
 	cd $(ANSIBLE_DIR) && ansible-vault encrypt inventory/prod/group_vars/all/vault.yml $(VAULT_ARG)
@@ -80,3 +83,33 @@ r2-sync: ## Snapshot local multi-tenant SQLite WAL DBs & state to r2:heimdall/li
 
 r2-list-daily: ## List dated daily state backups stored in r2:heimdall/backups/daily/
 	./scripts/hydrate-state-from-r2.sh --list-daily
+
+# -----------------------------------------------------------------------------
+# Local UAT Box (Lima Ubuntu 26.04 vz) & nektos/act CI/CD Parity
+# -----------------------------------------------------------------------------
+uat-up: ## Start local :5050 OCI registry + Lima UAT VM (deploy@127.0.0.1:2222) and .act.secrets
+	./infra/uat/uat-ctl.sh up
+
+uat-seed-r2: ## Clone r2:heimdall/live/ state & media into isolated r2:heimdall/uat/
+	./infra/uat/uat-ctl.sh seed-r2 --yes
+
+uat: ## Run full local GitHub Actions workflow via act against UAT (uat-heimdall.toesk.uk)
+	./infra/uat/uat-ctl.sh act
+
+uat-fast: ## Build/push to localhost:5050 and run UAT Ansible deploy.yml (skips verify & tofu apply)
+	./infra/uat/uat-ctl.sh fast
+
+uat-clean: ## Delete & recreate virgin Lima UAT VM, then run full make uat convergence
+	./infra/uat/uat-ctl.sh reset
+	./infra/uat/uat-ctl.sh act
+
+uat-down: ## Stop Lima UAT VM and local OCI registry container
+	./infra/uat/uat-ctl.sh down
+
+uat-status: ## Show UAT VM, local registry container, and endpoint HTTP status codes
+	./infra/uat/uat-ctl.sh status
+
+uat-hook-install: ## Install opt-in .git/hooks/pre-push hook that runs 'make uat' before git push
+	@printf '#!/usr/bin/env bash\nset -euo pipefail\necho "==> Running pre-push UAT CI/CD verification (make uat)..."\nexec make uat\n' > .git/hooks/pre-push
+	@chmod +x .git/hooks/pre-push
+	@echo "Installed .git/hooks/pre-push (runs 'make uat' on git push). Remove anytime with: rm -f .git/hooks/pre-push"

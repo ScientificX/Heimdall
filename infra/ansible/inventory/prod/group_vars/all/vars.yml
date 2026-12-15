@@ -1,0 +1,69 @@
+---
+# Declarative non-secret configuration for Heimdall production VPS (heimdall.toesk.uk).
+# Secrets live exclusively in AES-256 encrypted `vault.yml` (see `vault.yml.example`).
+
+heimdall_domain: "heimdall.toesk.uk"
+heimdall_root: "/opt/heimdall"
+heimdall_data_dir: "/opt/heimdall/data"
+
+# Cloudflare account/zone identifiers consumed by OpenTofu inside GitHub Actions `deploy-prod`
+cloudflare_account_id: "7770bb125cc4878d86ba89062c02172f"
+cloudflare_zone_id: "b8c106fa81892e90e1379aec3b9f2860"
+cloudflare_tunnel_name: "heimdall-vps"
+r2_jurisdiction: "default"
+daily_backup_retention_days: 60
+# Flip to true once your Cloudflare API token includes Zone:Cache Rules:Edit and Zone:WAF:Edit scopes
+enable_cache_bypass_ruleset: false
+enable_auth_ratelimit: false
+
+# Dynamically populated at deploy time from OpenTofu output `tunnel_id`
+cloudflared_tunnel_id: ""
+
+# Immutable container delivery from private GitHub Container Registry (built by GitHub Actions)
+deploy_use_ghcr_images: true
+ghcr_registry: "ghcr.io"
+ghcr_namespace: "scientificx"
+release_tag: "main"
+
+# 4 GB VPS OS & memory tuning
+swap_size_mb: 2048
+vm_swappiness: 10
+docker_bridge_cidr: "172.16.0.0/12"
+
+# Enrichment worker & R2MediaStore settings written into data/system/global_config.json
+r2_bucket: "heimdall"
+r2_region: "auto"
+ram_cache_max_mb: 128
+
+enrichment_worker_url: "http://enrichment-worker:8090"
+enrichment_vlm_model: "gemini-2.5-flash"
+enrichment_max_zip_mb: 95
+onnx_model_name: "isnet-general-use"
+onnx_model_url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
+onnx_idle_unload_sec: 120
+
+# Shared Image & VLM Gateway (runtime-switchable to "gemini_direct" in /admin)
+shared_image_provider: "cli_proxy_api"
+shared_image_base_url: "http://host.docker.internal:8317"
+shared_image_protocol: "gemini_v1beta"
+shared_image_model: "gemini-3.1-flash-image"
+daily_auto_render_cap_default: 5
+
+# Toggleable host CLIProxyAPI (`router-for-me/CLIProxyAPI`) systemd service (`cliproxyapi.service`) on port 8317
+manage_cliproxy: true
+cliproxy_version: "8.0.79"
+cliproxy_port: 8317
+cliproxy_exec_path: "/usr/local/bin/cliproxyapi"
+cliproxy_config_dir: "/home/{{ ansible_user }}/.cli-proxy-api"
+cliproxy_oauth_filename: "antigravity-oauth.json"
+
+# Toggleable zero-.env OpenSearch + Dashboards stack (bound privately to Tailscale IP, auto-wired to Heimdall)
+manage_opensearch: true
+opensearch_dir: "/opt/observability"
+opensearch_version: "2.18.0"
+opensearch_heap_size: "512m"
+
+# Deployment safety & verification toggles
+run_predeploy_r2_sync: true
+verify_public_tunnel: true
+enable_daily_r2_timer: true

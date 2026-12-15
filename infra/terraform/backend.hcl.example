@@ -1,0 +1,25 @@
+# Copy to infra/terraform/backend.local.hcl (gitignored) and initialize OpenTofu:
+#   tofu init -backend-config=backend.local.hcl
+#
+# Uses Heimdall's private Cloudflare R2 bucket (`heimdall`) with native S3 lockfiles
+# (.tflock, OpenTofu >= 1.9) and client-side PBKDF2 + AES-GCM state encryption (versions.tf).
+
+bucket = "heimdall"
+key    = "infra/tfstate/prod/terraform.tfstate"
+region = "auto"
+
+use_lockfile = true
+
+endpoints = {
+  s3 = "https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com"
+}
+
+access_key = "<R2_S3_ACCESS_KEY_ID>"
+secret_key = "<R2_S3_SECRET_ACCESS_KEY>"
+
+skip_credentials_validation = true
+skip_metadata_api_check     = true
+skip_region_validation      = true
+skip_requesting_account_id  = true
+skip_s3_checksum            = true
+use_path_style              = true

@@ -1,0 +1,81 @@
+name: Cloudflare Edge & R2 OpenTofu
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/infra-cloudflare.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "OpenTofu operation against Cloudflare (toesk.uk + r2:heimdall)"
+        required: true
+        default: "plan"
+        type: choice
+        options:
+          - plan
+          - apply
+
+concurrency:
+  group: opentofu-cloudflare-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  opentofu:
+    name: "OpenTofu Cloudflare (${{ inputs.action || 'validate' }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ github.event_name == 'workflow_dispatch' && 'cloudflare-infra' || '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up OpenTofu 1.10
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: "~1.10.0"
+          tofu_wrapper: false
+
+      - name: Offline format & schema validation
+        env:
+          TF_VAR_state_passphrase: "ci-syntax-validation-dummy-passphrase"
+        run: |
+          tofu -chdir=infra/terraform fmt -check
+          tofu -chdir=infra/terraform init -backend=false
+          tofu -chdir=infra/terraform validate
+
+      - name: Execute remote R2-backed OpenTofu plan/apply (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_VAR_cloudflare_account_id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TF_VAR_cloudflare_zone_id: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          TF_VAR_state_passphrase: ${{ secrets.TOFU_STATE_PASSPHRASE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_S3_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
+        run: |
+          rm -rf infra/terraform/.terraform
+          tofu -chdir=infra/terraform init \
+            -backend-config="bucket=heimdall" \
+            -backend-config="key=infra/tfstate/prod/terraform.tfstate" \
+            -backend-config="region=auto" \
+            -backend-config="use_lockfile=true" \
+            -backend-config="endpoints={s3=\"${R2_S3_ENDPOINT}\"}" \
+            -backend-config="skip_credentials_validation=true" \
+            -backend-config="skip_metadata_api_check=true" \
+            -backend-config="skip_region_validation=true" \
+            -backend-config="skip_requesting_account_id=true" \
+            -backend-config="skip_s3_checksum=true" \
+            -backend-config="use_path_style=true"
+
+          if [[ "${{ inputs.action }}" == "apply" ]]; then
+            tofu -chdir=infra/terraform apply -auto-approve
+          else
+            tofu -chdir=infra/terraform plan
+          fi

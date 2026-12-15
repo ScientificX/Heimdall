@@ -1,0 +1,217 @@
+---
+- name: Ensure services/enrichment-worker context directory exists for Compose validation
+  become: true
+  ansible.builtin.file:
+    path: "{{ heimdall_root | default('/opt/heimdall') }}/services/enrichment-worker"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0755"
+
+- name: Sync Docker Compose definitions to {{ heimdall_root | default('/opt/heimdall') }}
+  become: true
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../../{{ item }}"
+    dest: "{{ heimdall_root | default('/opt/heimdall') }}/{{ item }}"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0644"
+  loop:
+    - docker-compose.yml
+    - docker-compose.prod.yml
+
+- name: Sync R2 state sync, hydration, and snapshot scripts to {{ heimdall_root | default('/opt/heimdall') }}/scripts/
+  become: true
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../../scripts/{{ item }}"
+    dest: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/{{ item }}"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0755"
+  loop:
+    - sync-state-to-r2.sh
+    - hydrate-state-from-r2.sh
+    - backup-to-r2.sh
+    - restore-from-r2.sh
+
+- name: Authenticate Docker to private GitHub Container Registry ({{ ghcr_registry | default('ghcr.io') }})
+  when:
+    - deploy_use_ghcr_images | default(true) | bool
+    - ((vault_ghcr_read_token | default('') | string | length) > 0) or ((ci_ghcr_token | default('') | string | length) > 0)
+  no_log: true
+  community.docker.docker_login:
+    registry_url: "{{ ghcr_registry | default('ghcr.io') }}"
+    username: "{{ (vault_ghcr_username | default('ScientificX') | string) if ((vault_ghcr_read_token | default('') | string | length) > 0) else (ci_ghcr_username | default('ScientificX') | string) }}"
+    password: "{{ (vault_ghcr_read_token | string) if ((vault_ghcr_read_token | default('') | string | length) > 0) else (ci_ghcr_token | string) }}"
+    state: present
+
+- name: Check whether multi-tenant system database already exists on VPS
+  ansible.builtin.stat:
+    path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/users.db"
+  register: users_db_stat
+
+- name: First-boot guarded hydration of multi-tenant SQLite & state from private R2 (runs once only)
+  when: not users_db_stat.stat.exists
+  ansible.builtin.command:
+    cmd: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/hydrate-state-from-r2.sh --yes"
+    chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+    creates: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/users.db"
+
+- name: Pre-deploy online SQLite VACUUM INTO checkpoint to R2 before container rollout
+  when:
+    - users_db_stat.stat.exists
+    - run_predeploy_r2_sync | default(true) | bool
+  ansible.builtin.command:
+    cmd: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/sync-state-to-r2.sh"
+    chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+  changed_when: true
+
+- name: Pre-warm ONNX segmentation model ({{ onnx_model_name | default('isnet-general-use') }}.onnx) for air-gapped worker
+  ansible.builtin.get_url:
+    url: "{{ onnx_model_url | default('https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx') }}"
+    dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/models/{{ onnx_model_name | default('isnet-general-use') }}.onnx"
+    mode: "0644"
+    timeout: 180
+
+- name: Check for existing docker-compose.release.yml before rollout (for auto-rollback)
+  ansible.builtin.stat:
+    path: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.yml"
+  register: prev_release_stat
+
+- name: Save previous docker-compose.release.yml as rollback checkpoint
+  when: prev_release_stat.stat.exists
+  ansible.builtin.copy:
+    src: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.yml"
+    dest: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.prev.yml"
+    remote_src: true
+    mode: "0644"
+
+- name: Transactional container rollout with 3-point health gate and automatic rollback
+  block:
+    - name: Render declarative docker-compose.release.yml pinning {{ release_tag | default('main') }} (zero .env files)
+      when: deploy_use_ghcr_images | default(true) | bool
+      ansible.builtin.template:
+        src: docker-compose.release.yml.j2
+        dest: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.yml"
+        mode: "0644"
+
+    - name: Pull immutable GHCR images and swap production containers (zero VPS build RAM spike)
+      when: deploy_use_ghcr_images | default(true) | bool
+      ansible.builtin.command:
+        cmd: >-
+          docker compose
+          -f docker-compose.yml
+          -f docker-compose.prod.yml
+          -f docker-compose.release.yml
+          up -d --pull always --no-build --remove-orphans
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      changed_when: true
+
+    - name: Fallback local source build when deploy_use_ghcr_images=false
+      when: not (deploy_use_ghcr_images | default(true) | bool)
+      ansible.builtin.command:
+        cmd: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --remove-orphans
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      changed_when: true
+
+    - name: "Health Gate 1/3: Verify Heimdall loopback HTTP 200 on 127.0.0.1:3000/login"
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:3000/login"
+        method: GET
+        status_code: 200
+      register: loopback_health
+      until: loopback_health.status == 200
+      retries: 15
+      delay: 2
+
+    - name: "Health Gate 2/3: Verify air-gapped heimdall-enrichment-worker Docker healthcheck is healthy"
+      ansible.builtin.command:
+        cmd: "docker inspect --format={{ '{{' }}.State.Health.Status{{ '}}' }} heimdall-enrichment-worker"
+      register: worker_health
+      changed_when: false
+      until: worker_health.stdout | trim == 'healthy'
+      retries: 20
+      delay: 3
+
+    - name: "Health Gate 3/3: Verify public Cloudflare Tunnel HTTPS 200 on https://{{ heimdall_domain | default('heimdall.toesk.uk') }}/login"
+      when: verify_public_tunnel | default(true) | bool
+      ansible.builtin.uri:
+        url: "https://{{ heimdall_domain | default('heimdall.toesk.uk') }}/login"
+        method: GET
+        status_code: 200
+      register: tunnel_health
+      until: tunnel_health.status == 200
+      retries: 25
+      delay: 3
+
+  rescue:
+    - name: Restore previous docker-compose.release.yml after failed health check
+      when:
+        - deploy_use_ghcr_images | default(true) | bool
+        - prev_release_stat.stat.exists
+      ansible.builtin.copy:
+        src: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.prev.yml"
+        dest: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.yml"
+        remote_src: true
+        mode: "0644"
+
+    - name: Re-activate previous healthy container release
+      when:
+        - deploy_use_ghcr_images | default(true) | bool
+        - prev_release_stat.stat.exists
+      ansible.builtin.command:
+        cmd: >-
+          docker compose
+          -f docker-compose.yml
+          -f docker-compose.prod.yml
+          -f docker-compose.release.yml
+          up -d --no-build --remove-orphans
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      changed_when: true
+
+    - name: Capture recent container logs for failure diagnosis
+      ansible.builtin.command:
+        cmd: docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=60
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      register: crash_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Fail deployment after automatic rollback
+      ansible.builtin.fail:
+        msg: >-
+          Release '{{ release_tag | default('main') }}' failed post-deploy health gates and was rolled back
+          automatically. Recent Compose logs: {{ crash_logs.stdout | default('') }}
+
+- name: Install nightly 03:30 UTC R2 state backup systemd unit & timer
+  become: true
+  when: enable_daily_r2_timer | default(true) | bool
+  block:
+    - name: Render /etc/systemd/system/heimdall-r2-sync.service
+      ansible.builtin.template:
+        src: heimdall-r2-sync.service.j2
+        dest: /etc/systemd/system/heimdall-r2-sync.service
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Render /etc/systemd/system/heimdall-r2-sync.timer
+      ansible.builtin.template:
+        src: heimdall-r2-sync.timer.j2
+        dest: /etc/systemd/system/heimdall-r2-sync.timer
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Enable and start heimdall-r2-sync.timer
+      ansible.builtin.systemd:
+        name: heimdall-r2-sync.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+
+- name: Prune dangling Docker images older than 7 days to keep 4 GB VPS disk lean
+  ansible.builtin.command:
+    cmd: docker image prune -f --filter "until=168h"
+  register: prune_out
+  changed_when: "'Total reclaimed space: 0B' not in (prune_out.stdout | default(''))"

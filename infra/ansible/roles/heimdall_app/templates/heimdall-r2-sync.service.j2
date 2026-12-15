@@ -1,0 +1,11 @@
+[Unit]
+Description=Heimdall Multi-Tenant SQLite & State Sync to Cloudflare R2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ ansible_user }}
+Group={{ ansible_user }}
+WorkingDirectory={{ heimdall_root | default('/opt/heimdall') }}
+ExecStart={{ heimdall_root | default('/opt/heimdall') }}/scripts/sync-state-to-r2.sh --daily

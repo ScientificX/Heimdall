@@ -1,0 +1,19 @@
+[Unit]
+Description=CLIProxyAPI AI Gateway (:{{ cliproxy_port | default(8317) }})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ ansible_user }}
+Group={{ ansible_user }}
+WorkingDirectory={{ cliproxy_home }}
+ExecStart={{ cliproxy_exec_path | default('/usr/local/bin/cliproxyapi') }} -config {{ cliproxy_home }}/config.yaml
+Restart=always
+RestartSec=3
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

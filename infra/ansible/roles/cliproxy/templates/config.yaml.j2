@@ -1,0 +1,14 @@
+config-version: 8
+server:
+  host: ""
+  port: {{ cliproxy_port | default(8317) | int }}
+management:
+  allow-remote: false
+access:
+  api-keys:
+    - {{ (vault_cliproxy_api_key | string) | to_json }}
+oauth:
+  auth-dir: {{ (cliproxy_home | string) | to_json }}
+  providers:
+    antigravity:
+      antigravity-credits: true

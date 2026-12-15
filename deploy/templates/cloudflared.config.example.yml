@@ -1,12 +1,11 @@
 # Copy to ./data/system/cloudflared/config.yml alongside ./data/system/cloudflared/credentials.json.
-# Because cloudflare/cloudflared runs as distroless nonroot (UID/GID 65532), set ownership on the VPS:
-#   chmod 700 ./data/system/cloudflared
-#   chmod 644 ./data/system/cloudflared/config.yml
-#   chmod 600 ./data/system/cloudflared/credentials.json
-#   sudo chown -R 65532:65532 ./data/system/cloudflared
+# Because cloudflare/cloudflared runs as distroless nonroot (UID/GID 65532), grant read-only group access:
+#   sudo chown -R "$USER:65532" ./data/system/cloudflared
+#   chmod 750 ./data/system/cloudflared
+#   chmod 640 ./data/system/cloudflared/config.yml ./data/system/cloudflared/credentials.json
 # Zero environment variables or .env files are required.
 
-tunnel: "<REPLACE_WITH_TUNNEL_UUID>"
+tunnel: "6bfc3809-2890-4902-8044-d9edb9ce280b"
 credentials-file: /etc/cloudflared/credentials.json
 
 ingress:

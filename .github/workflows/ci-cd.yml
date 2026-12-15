@@ -1,0 +1,373 @@
+name: Heimdall CI & Production CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      run_full_convergence:
+        description: "Run full OS + CLIProxyAPI + app convergence (site.yml) instead of fast app deploy (deploy.yml)"
+        required: false
+        default: false
+        type: boolean
+      force_render_global_config:
+        description: "Overwrite VPS global_config.json from Ansible vars.yml (normally preserved so live /admin toggles stick)"
+        required: false
+        default: false
+        type: boolean
+
+# Cancel superseded runs on feature PRs, but NEVER cancel main branch builds mid-flight.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Stage 1A: TypeScript, Next.js 15 Standalone Build & Style-Pack Physics Gate
+  # ---------------------------------------------------------------------------
+  verify-web:
+    name: "Verify Web & Style-Pack Engine"
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Strict TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Build Next.js production bundle
+        env:
+          DOCKER_BUILD: "1"
+        run: npm run build
+
+      - name: Run polymorphic style-pack & triptych selector verification
+        run: node scripts/verify-style-packs.mjs
+
+  # ---------------------------------------------------------------------------
+  # Stage 1B: Python Enrichment Worker & 3-Tier Triptych Seam Slicer Gate
+  # ---------------------------------------------------------------------------
+  verify-worker:
+    name: "Verify Python Enrichment Worker"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: services/enrichment-worker/requirements.txt
+
+      - name: Install worker dependencies & pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/enrichment-worker/requirements.txt pytest httpx
+
+      - name: Run enrichment worker pytest suite
+        env:
+          DISABLE_ONNX: "1"
+          PYTHONPATH: services/enrichment-worker
+        run: pytest -v services/enrichment-worker/test_worker.py
+
+  # ---------------------------------------------------------------------------
+  # Stage 1C: Docker Compose, OpenTofu v1.9 & Ansible Playbook Syntax Gate
+  # ---------------------------------------------------------------------------
+  verify-iac:
+    name: "Verify Compose, OpenTofu & Ansible"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate zero-.env production Docker Compose overlay
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+
+      - name: Set up OpenTofu 1.10
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: "~1.10.0"
+          tofu_wrapper: false
+
+      - name: Check OpenTofu formatting & schema validity
+        env:
+          TF_VAR_state_passphrase: "ci-syntax-validation-dummy-passphrase"
+        run: |
+          tofu -chdir=infra/terraform fmt -check
+          tofu -chdir=infra/terraform init -backend=false
+          tofu -chdir=infra/terraform validate
+
+      - name: Install Ansible & required Galaxy collections
+        run: |
+          python3 -m pip install --upgrade ansible-core
+          ansible-galaxy collection install -r infra/ansible/requirements.yml
+
+      - name: Guard against accidentally committed plaintext secrets in vault.yml
+        run: |
+          VAULT_FILE="infra/ansible/inventory/prod/group_vars/all/vault.yml"
+          if [[ -f "$VAULT_FILE" ]]; then
+            python3 infra/ansible/scripts/verify-vault-encrypted.py "$VAULT_FILE"
+          fi
+
+      - name: Syntax-check all Ansible playbooks against CI fixture inventory
+        working-directory: infra/ansible
+        run: |
+          ansible-playbook -i inventory/ci/hosts.yml --syntax-check \
+            playbooks/site.yml \
+            playbooks/deploy.yml \
+            playbooks/rollback.yml
+
+  # ---------------------------------------------------------------------------
+  # Stage 2: Build & Push Immutable SHA Images to Private GHCR (Zero VPS Build RAM)
+  # ---------------------------------------------------------------------------
+  build-ghcr:
+    name: "Build & Push GHCR Images"
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [verify-web, verify-worker, verify-iac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      owner_lc: ${{ steps.meta.outputs.owner_lc }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute immutable SHA release tag & lowercase GHCR namespace
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          OWNER_LC="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "release_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "owner_lc=${OWNER_LC}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (ghcr.io)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall:${{ steps.meta.outputs.release_tag }}
+            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall:main
+          cache-from: type=gha,scope=heimdall-web
+          cache-to: type=gha,mode=max,scope=heimdall-web
+
+      - name: Build & push ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall-enrichment-worker
+        uses: docker/build-push-action@v6
+        with:
+          context: ./services/enrichment-worker
+          file: ./services/enrichment-worker/Dockerfile
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall-enrichment-worker:${{ steps.meta.outputs.release_tag }}
+            ghcr.io/${{ steps.meta.outputs.owner_lc }}/heimdall-enrichment-worker:main
+          cache-from: type=gha,scope=heimdall-worker
+          cache-to: type=gha,mode=max,scope=heimdall-worker
+
+  # ---------------------------------------------------------------------------
+  # Stage 3: Serialized Ansible Production Rollout to 4 GB VPS (heimdall.toesk.uk)
+  # ---------------------------------------------------------------------------
+  deploy-prod:
+    name: "Deploy to heimdall.toesk.uk"
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [build-ghcr]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: production
+      url: https://heimdall.toesk.uk
+    # Never allow concurrent production SQLite VACUUM INTO or Docker Compose swaps.
+    concurrency:
+      group: prod-vps-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check production bootstrap readiness
+        id: preflight
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: |
+          VAULT_FILE="infra/ansible/inventory/prod/group_vars/all/vault.yml"
+          if [[ -z "${VPS_HOST}" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### ⏭️ Production SSH Deploy Skipped (Initial Bootstrap Pending)"
+              echo ""
+              echo "Pre-built GHCR images are published and ready:"
+              echo "- \`ghcr.io/${{ needs.build-ghcr.outputs.owner_lc }}/heimdall:${{ needs.build-ghcr.outputs.release_tag }}\`"
+              echo "- \`ghcr.io/${{ needs.build-ghcr.outputs.owner_lc }}/heimdall-enrichment-worker:${{ needs.build-ghcr.outputs.release_tag }}\`"
+              echo ""
+              echo "To activate automatic deployment on every \`main\` push:"
+              echo "1. Populate GitHub \`production\` Environment secrets: \`VPS_HOST\`, \`VPS_USER\`, \`VPS_SSH_PRIVATE_KEY\`, \`VPS_SSH_KNOWN_HOSTS\`, \`ANSIBLE_VAULT_PASSWORD\`."
+              echo "2. Add a \`read:packages\` token via \`make vault-set NAME=vault_ghcr_read_token\` so the VPS can pull private GHCR images."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          MISSING=()
+          [[ -n "${VPS_HOST}" ]] || MISSING+=("VPS_HOST")
+          [[ -n "${VPS_USER}" ]] || MISSING+=("VPS_USER")
+          [[ -n "${VPS_SSH_PRIVATE_KEY}" ]] || MISSING+=("VPS_SSH_PRIVATE_KEY")
+          [[ -n "${VPS_SSH_KNOWN_HOSTS}" ]] || MISSING+=("VPS_SSH_KNOWN_HOSTS")
+          [[ -n "${ANSIBLE_VAULT_PASSWORD}" ]] || MISSING+=("ANSIBLE_VAULT_PASSWORD")
+          [[ -f "${VAULT_FILE}" ]] || MISSING+=("${VAULT_FILE} (encrypted in repo)")
+
+          if [[ "${#MISSING[@]}" -gt 0 ]]; then
+            echo "::error::Missing required production deployment prerequisites: ${MISSING[*]}"
+            exit 1
+          fi
+
+          python3 infra/ansible/scripts/verify-vault-encrypted.py "$VAULT_FILE"
+
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install Ansible, Galaxy collections & OpenTofu 1.10
+        if: steps.preflight.outputs.ready == 'true'
+        run: |
+          python3 -m pip install --upgrade ansible-core
+          ansible-galaxy collection install -r infra/ansible/requirements.yml
+
+      - name: Set up OpenTofu 1.10 for Cloudflare Edge convergence
+        if: steps.preflight.outputs.ready == 'true'
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: "~1.10.0"
+          tofu_wrapper: false
+
+      - name: Mount ephemeral SSH credentials & Vault key in /dev/shm RAM disk
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: |
+          umask 077
+          SHM_DIR="/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"
+          mkdir -p "$SHM_DIR"
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" | tr -d '\r' > "${SHM_DIR}/id_ed25519"
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" | tr -d '\r' > "${SHM_DIR}/known_hosts"
+          printf '%s' "$ANSIBLE_VAULT_PASSWORD" | tr -d '\r\n' > "${SHM_DIR}/vault_pass"
+          chmod 600 "${SHM_DIR}/id_ed25519" "${SHM_DIR}/known_hosts" "${SHM_DIR}/vault_pass"
+
+      - name: Converge Cloudflare Tunnel, DNS & R2 lifecycle via OpenTofu (encrypted R2 tfstate)
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CI_GHCR_USERNAME: ${{ github.actor }}
+          CI_GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHM_DIR="/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"
+          python3 infra/ansible/scripts/prepare-tofu-from-vault.py \
+            --emit-config \
+            --shm-dir "$SHM_DIR"
+
+          tofu -chdir=infra/terraform init -input=false -backend-config="${SHM_DIR}/backend.hcl"
+          tofu -chdir=infra/terraform apply -input=false -auto-approve -var-file="${SHM_DIR}/prod.tfvars.json"
+
+          tofu -chdir=infra/terraform output -json | python3 infra/ansible/scripts/prepare-tofu-from-vault.py \
+            --merge-outputs \
+            --shm-dir "$SHM_DIR"
+
+      - name: Select convergence playbook (auto-detect first VPS bootstrap or host_base/opensearch/cliproxy changes)
+        if: steps.preflight.outputs.ready == 'true'
+        id: select_pb
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          FORCE_FULL: ${{ inputs.run_full_convergence || false }}
+        run: |
+          SHM_DIR="/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"
+          PLAYBOOK="playbooks/deploy.yml"
+          REASON="fast app rollout"
+
+          if [[ "${FORCE_FULL}" == "true" ]]; then
+            PLAYBOOK="playbooks/site.yml"
+            REASON="workflow_dispatch run_full_convergence=true"
+          elif git diff-tree --no-commit-id --name-only -r "${GITHUB_SHA}" | grep -Eq '^infra/ansible/roles/(host_base|opensearch|cliproxy)/'; then
+            PLAYBOOK="playbooks/site.yml"
+            REASON="commit modified host_base, opensearch, or cliproxy role"
+          else
+            NEEDS_BOOTSTRAP="$(ssh \
+              -p "${VPS_PORT}" \
+              -i "${SHM_DIR}/id_ed25519" \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="${SHM_DIR}/known_hosts" \
+              "${VPS_USER}@${VPS_HOST}" \
+              'if ! command -v docker >/dev/null 2>&1 || [ ! -f /opt/heimdall/data/system/users.db ] || [ ! -d /opt/observability ]; then echo "yes"; else echo "no"; fi')"
+            if [[ "${NEEDS_BOOTSTRAP}" == "yes" ]]; then
+              PLAYBOOK="playbooks/site.yml"
+              REASON="uninitialized VPS detected (missing docker, /opt/heimdall/data/system/users.db, or /opt/observability)"
+            fi
+          fi
+
+          echo "Selected ${PLAYBOOK} (${REASON})"
+          echo "playbook=${PLAYBOOK}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Ansible production convergence (with R2 checkpoint & 3-point health gate)
+        if: steps.preflight.outputs.ready == 'true'
+        working-directory: infra/ansible
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          ANSIBLE_SSH_ARGS: "-o ControlMaster=auto -o ControlPersist=60s -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/shm/heimdall-cd-${{ github.run_id }}/known_hosts -i /dev/shm/heimdall-cd-${{ github.run_id }}/id_ed25519"
+        run: |
+          ansible-playbook \
+            -i inventory/prod/hosts.yml \
+            --vault-password-file "/dev/shm/heimdall-cd-${GITHUB_RUN_ID}/vault_pass" \
+            -e "@/dev/shm/heimdall-cd-${GITHUB_RUN_ID}/extra_vars.json" \
+            -e "release_tag=${{ needs.build-ghcr.outputs.release_tag }}" \
+            -e "ghcr_namespace=${{ needs.build-ghcr.outputs.owner_lc }}" \
+            -e "force_render_global_config=${{ inputs.force_render_global_config || false }}" \
+            "${{ steps.select_pb.outputs.playbook }}"
+
+      - name: Shred ephemeral /dev/shm credentials
+        if: always()
+        run: rm -rf "/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"

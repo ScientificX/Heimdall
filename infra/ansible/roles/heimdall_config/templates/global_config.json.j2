@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "mediaStore": {
+    "driver": "r2",
+    "r2Bucket": {{ (r2_bucket | default('heimdall')) | to_json }},
+    "r2Endpoint": "",
+    "r2Region": {{ (r2_region | default('auto')) | to_json }},
+    "ramCacheMaxMb": {{ ram_cache_max_mb | default(128) | int }}
+  },
+  "auth": {
+    "sessionTtlDays": 30,
+    "forceSecureCookies": true,
+    "trustedHeader": "",
+    "trustCloudflareAccess": false,
+    "trustedHeaderUserMap": {},
+    "loginRateLimitPer15Min": 15,
+    "inviteRateLimitPer15Min": 15,
+    "apiRateLimitPerMin": 240
+  },
+  "enrichment": {
+    "workerUrl": {{ (enrichment_worker_url | default('http://enrichment-worker:8090')) | to_json }},
+    "vlmModel": {{ (enrichment_vlm_model | default('gemini-2.5-flash')) | to_json }},
+    "maxZipMb": {{ enrichment_max_zip_mb | default(95) | int }},
+    "onnxModel": {{ (onnx_model_name | default('isnet-general-use')) | to_json }},
+    "onnxIdleUnloadSec": {{ onnx_idle_unload_sec | default(120) | int }}
+  },
+  "policies": {
+    "allowLiveLookbookGeneration": true,
+    "allowUserByok": true,
+    "allowUserModelSelection": false,
+    "allowedSharedModels": [
+      "gemini-3.1-flash-image",
+      "gemini-3-pro-image-preview",
+      "gemini-2.5-flash-image",
+      "gemini-3.1-flash-image-preview"
+    ],
+    "allowNightlyPreRender": false,
+    "allowCalendarAutoOccasion": true,
+    "allowMorningPushBriefing": true
+  },
+  "logging": {
+    "level": "info",
+    "retentionDays": 14,
+    "logStdout": true,
+    "captureClientErrors": true,
+    "opensearch": {
+      "enabled": {{ (manage_opensearch | default(true) | bool) | to_json }},
+      "url": {{ ('https://opensearch:9200' if (manage_opensearch | default(true) | bool) else 'http://host.docker.internal:9200') | to_json }},
+      "indexPrefix": "heimdall-logs",
+      "authType": {{ ('basic' if (manage_opensearch | default(true) | bool) else 'none') | to_json }},
+      "username": "admin",
+      "allowInsecureTls": true,
+      "flushIntervalMs": 3000,
+      "batchSize": 25
+    }
+  },
+  "integrations": {
+    "dailyAutoRenderCapDefault": {{ daily_auto_render_cap_default | default(5) | int }},
+    "imageGen": {
+      "provider": {{ (shared_image_provider | default('cli_proxy_api')) | to_json }},
+      "baseUrl": {{ (shared_image_base_url | default('http://host.docker.internal:8317')) | to_json }},
+      "protocol": {{ (shared_image_protocol | default('gemini_v1beta')) | to_json }},
+      "model": {{ (shared_image_model | default('gemini-3.1-flash-image')) | to_json }},
+      "aspectRatio": "9:16",
+      "timeoutMs": 90000
+    }
+  }
+}

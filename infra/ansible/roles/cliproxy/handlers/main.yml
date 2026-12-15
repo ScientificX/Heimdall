@@ -1,0 +1,7 @@
+---
+- name: Restart cliproxyapi
+  become: true
+  ansible.builtin.systemd:
+    name: cliproxyapi.service
+    daemon_reload: true
+    state: restarted

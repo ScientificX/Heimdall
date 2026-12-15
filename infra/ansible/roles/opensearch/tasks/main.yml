@@ -1,0 +1,66 @@
+---
+- name: Ensure /opt/observability directory exists (0700, zero .env files)
+  become: true
+  when: manage_opensearch | default(true) | bool
+  ansible.builtin.file:
+    path: "{{ opensearch_dir | default('/opt/observability') }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0700"
+
+- name: Create shared external Docker bridge network `observability`
+  when: manage_opensearch | default(true) | bool
+  community.docker.docker_network:
+    name: observability
+    driver: bridge
+    state: present
+
+- name: Detect VPS Tailscale IPv4 address for private OpenSearch port binding
+  when: manage_opensearch | default(true) | bool
+  ansible.builtin.shell: |
+    if command -v tailscale >/dev/null 2>&1; then
+      tailscale ip -4 2>/dev/null | head -n 1 || true
+    fi
+  args:
+    executable: /bin/bash
+  register: ts_ip_probe
+  changed_when: false
+
+- name: Resolve OpenSearch bind IP (Tailscale IPv4 if active, else 127.0.0.1 loopback)
+  when: manage_opensearch | default(true) | bool
+  ansible.builtin.set_fact:
+    opensearch_bind_ip: "{{ (ts_ip_probe.stdout | trim) if ((ts_ip_probe.stdout | default('') | trim | length) > 0) else '127.0.0.1' }}"
+
+- name: Render zero-.env /opt/observability/docker-compose.yml (0600)
+  when: manage_opensearch | default(true) | bool
+  no_log: true
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ opensearch_dir | default('/opt/observability') }}/docker-compose.yml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0600"
+
+- name: Launch OpenSearch and OpenSearch Dashboards stack
+  when: manage_opensearch | default(true) | bool
+  ansible.builtin.command:
+    cmd: docker compose up -d --remove-orphans
+    chdir: "{{ opensearch_dir | default('/opt/observability') }}"
+  changed_when: true
+
+- name: Wait for OpenSearch HTTPS cluster health endpoint to become ready
+  when: manage_opensearch | default(true) | bool
+  no_log: true
+  ansible.builtin.uri:
+    url: "https://{{ opensearch_bind_ip }}:9200/_cluster/health"
+    method: GET
+    url_username: "admin"
+    url_password: "{{ vault_opensearch_admin_password | string }}"
+    force_basic_auth: true
+    validate_certs: false
+    status_code: 200
+  register: os_health
+  until: os_health.status == 200
+  retries: 30
+  delay: 3

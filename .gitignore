@@ -47,3 +47,20 @@ __pycache__/
 Thumbs.db
 *.pem
 *.swp
+
+# OpenTofu / Terraform state, provider binaries & local secret var files
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/*.tfplan
+infra/terraform/*.tfvars
+!infra/terraform/*.tfvars.example
+infra/terraform/backend.local.hcl
+infra/terraform/.state_passphrase
+infra/terraform/crash.log
+infra/terraform/crash.*.log
+
+# Ansible local Vault password & transient runtime files (encrypted vault.yml stays tracked!)
+infra/ansible/.vault_pass
+infra/ansible/*.retry
+docker-compose.release.yml

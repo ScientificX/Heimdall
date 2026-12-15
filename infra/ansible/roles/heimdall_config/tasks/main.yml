@@ -1,0 +1,87 @@
+---
+- name: Create Heimdall root and runtime data directory hierarchy
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default(ansible_user) }}"
+    group: "{{ item.group | default(ansible_user) }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ heimdall_root | default('/opt/heimdall') }}", mode: "0755" }
+    - { path: "{{ heimdall_root | default('/opt/heimdall') }}/scripts", mode: "0755" }
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}", mode: "0755" }
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system", mode: "0700" }
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/users", mode: "0755" }
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/cache", mode: "0755" }
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/cache/media", mode: "0755" }
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/models", mode: "0755" }
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/logs", mode: "0755" }
+    # Distroless cloudflare/cloudflared runs as nonroot UID/GID 65532 (group read-only 0750/0640)
+    - { path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/cloudflared", owner: "{{ ansible_user }}", group: "65532", mode: "0750" }
+
+- name: Render /opt/heimdall/data/system/global_config.json (preserves live /admin edits unless force_render_global_config=true)
+  become: true
+  ansible.builtin.template:
+    src: global_config.json.j2
+    dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/global_config.json"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0640"
+    force: "{{ force_render_global_config | default(false) | bool }}"
+    validate: "python3 -m json.tool %s"
+
+- name: Render /opt/heimdall/data/system/secrets.local.json from Ansible Vault (zero .env files)
+  become: true
+  no_log: true
+  ansible.builtin.template:
+    src: secrets.local.json.j2
+    dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/secrets.local.json"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0600"
+    validate: "python3 -m json.tool %s"
+
+- name: Render /opt/heimdall/data/system/cloudflared/config.yml (group 65532 read-only)
+  become: true
+  ansible.builtin.template:
+    src: cloudflared.config.yml.j2
+    dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/cloudflared/config.yml"
+    owner: "{{ ansible_user }}"
+    group: "65532"
+    mode: "0640"
+  notify: Restart cloudflared container
+
+- name: Render /opt/heimdall/data/system/cloudflared/credentials.json from Ansible Vault (group 65532 read-only)
+  become: true
+  no_log: true
+  ansible.builtin.copy:
+    content: "{{ vault_tunnel_credentials_json | trim }}\n"
+    dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/cloudflared/credentials.json"
+    owner: "{{ ansible_user }}"
+    group: "65532"
+    mode: "0640"
+    validate: "python3 -m json.tool %s"
+  notify: Restart cloudflared container
+
+- name: Ensure ~/.config/rclone directory exists for deploy user
+  ansible.builtin.file:
+    path: "/home/{{ ansible_user }}/.config/rclone"
+    state: directory
+    mode: "0700"
+  when: ansible_user != 'root'
+
+- name: Ensure /root/.config/rclone directory exists when running as root
+  become: true
+  ansible.builtin.file:
+    path: "/root/.config/rclone"
+    state: directory
+    mode: "0700"
+  when: ansible_user == 'root'
+
+- name: Render rclone.conf for R2 state hydration and nightly backups
+  no_log: true
+  ansible.builtin.template:
+    src: rclone.conf.j2
+    dest: "{{ '/root/.config/rclone/rclone.conf' if ansible_user == 'root' else '/home/' ~ ansible_user ~ '/.config/rclone/rclone.conf' }}"
+    mode: "0600"

@@ -1,0 +1,15 @@
+---
+# Fast Continuous Delivery playbook invoked automatically by GitHub Actions after a green `main` build
+# (or manually via `make deploy`). Skips OS APT/swap tasks; converges zero-.env secrets/tunnel files,
+# checkpoints SQLite WAL DBs to R2, swaps pre-built GHCR containers, and enforces 3-point health gates.
+#
+# Usage:
+#   ansible-playbook playbooks/deploy.yml -e release_tag=sha-404eb11
+- name: Deploy immutable Heimdall GHCR release to Production VPS
+  hosts: heimdall_vps
+  gather_facts: false
+  roles:
+    - role: heimdall_config
+      tags: [config]
+    - role: heimdall_app
+      tags: [app, deploy]

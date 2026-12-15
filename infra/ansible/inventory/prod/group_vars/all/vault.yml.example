@@ -1,0 +1,60 @@
+---
+# Example schema for `infra/ansible/inventory/prod/group_vars/all/vault.yml`.
+# Heimdall uses per-variable `!vault` AES-256 encryption (`ansible-vault encrypt_string`)
+# so variable names stay readable in Git/PRs and rotating a single secret produces a
+# surgical 1-key `git diff` without re-encrypting sibling secrets.
+#
+# To set or rotate any single variable safely in-place:
+#   make vault-set NAME=vault_ghcr_read_token
+#
+# To audit that zero plaintext secrets exist in vault.yml:
+#   make vault-check
+
+vault_session_secret: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_r2_endpoint: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_r2_access_key_id: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_r2_secret_access_key: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_cliproxy_api_key: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_cliproxy_oauth_json: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_gemini_api_key: ""
+
+vault_tunnel_credentials_json: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_ghcr_username: "ScientificX"
+vault_ghcr_read_token: ""
+
+vault_opensearch_admin_password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_cloudflare_api_token: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_cloudflare_r2_api_token: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET
+
+vault_tofu_state_passphrase: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          REPLACE_VIA_MAKE_VAULT_SET

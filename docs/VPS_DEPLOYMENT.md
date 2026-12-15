@@ -120,15 +120,83 @@ sudo usermod -aG docker "$USER"
 # Re-login (or run `newgrp docker`) so docker works without sudo.
 ```
 
-### 5.3 Clone Private Repo into `/opt/heimdall`
+### 5.3 Install & Configure `CLIProxyAPI` (`systemd` Service on `:8317`)
+Install `router-for-me/CLIProxyAPI` (`v8.0.79`) on the VPS host, bind `:8317` (protected externally by `ufw` in Step 5.1 while reachable by Docker via `host.docker.internal:8317`), and generate a dedicated shared bearer key (`$CLIPROXY_KEY`) reused in `secrets.local.json`:
+
+```bash
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64)  CPA_ARCH="amd64" ;;
+  aarch64|arm64) CPA_ARCH="arm64" ;;
+  *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+esac
+
+CPA_VER="8.0.79"
+TMP_CPA="$(mktemp -d)"
+curl -fL "https://github.com/router-for-me/CLIProxyAPI/releases/download/v${CPA_VER}/CLIProxyAPI_${CPA_VER}_linux_${CPA_ARCH}.tar.gz" \
+  -o "${TMP_CPA}/cliproxyapi.tar.gz"
+tar -xzf "${TMP_CPA}/cliproxyapi.tar.gz" -C "$TMP_CPA"
+CPA_BIN="$(find "$TMP_CPA" -maxdepth 2 -type f \( -name 'cli-proxy-api' -o -name 'cliproxyapi' \) | head -n 1)"
+sudo install -m 0755 "$CPA_BIN" /usr/local/bin/cliproxyapi
+rm -rf "$TMP_CPA"
+
+# Generate a shared local gateway bearer key (saved for Step 5.6 secrets.local.json)
+CLIPROXY_KEY="$(openssl rand -hex 24)"
+mkdir -p ~/.cli-proxy-api && chmod 700 ~/.cli-proxy-api
+cat > ~/.cli-proxy-api/config.yaml <<EOF
+config-version: 8
+server:
+  host: ""
+  port: 8317
+management:
+  allow-remote: false
+access:
+  api-keys:
+    - "${CLIPROXY_KEY}"
+oauth:
+  auth-dir: "${HOME}/.cli-proxy-api"
+  providers:
+    antigravity:
+      antigravity-credits: true
+EOF
+chmod 600 ~/.cli-proxy-api/config.yaml
+
+# Copy your authenticated OAuth token JSON from your Mac (or run `cliproxyapi -config ~/.cli-proxy-api/config.yaml -antigravity-login -no-browser`)
+# From your Mac:
+#   scp ~/.cli-proxy-api/antigravity-*.json <VPS_USER>@<VPS_IP>:~/.cli-proxy-api/
+
+sudo tee /etc/systemd/system/cliproxyapi.service >/dev/null <<EOF
+[Unit]
+Description=CLIProxyAPI AI Gateway (:8317)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${USER}
+WorkingDirectory=${HOME}/.cli-proxy-api
+ExecStart=/usr/local/bin/cliproxyapi -config ${HOME}/.cli-proxy-api/config.yaml
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now cliproxyapi.service
+systemctl status cliproxyapi.service --no-pager
+```
+
+### 5.4 Clone Private Repo into `/opt/heimdall`
 ```bash
 sudo mkdir -p /opt/heimdall
 sudo chown "$USER:$USER" /opt/heimdall
-git clone <YOUR_PRIVATE_GIT_REPO_URL> /opt/heimdall
+git clone git@github.com:ScientificX/Heimdall.git /opt/heimdall
 cd /opt/heimdall
 ```
 
-### 5.4 Configure `rclone` Remote `r2` (For R2 State Hydrate & Nightly Backups)
+### 5.5 Configure `rclone` Remote `r2` (For R2 State Hydrate & Nightly Backups)
 ```bash
 mkdir -p ~/.config/rclone
 chmod 700 ~/.config/rclone
@@ -138,7 +206,7 @@ type = s3
 provider = Cloudflare
 access_key_id = <YOUR_R2_ACCESS_KEY_ID>
 secret_access_key = <YOUR_R2_SECRET_ACCESS_KEY>
-endpoint = https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com
+endpoint = https://<ACCOUNT_ID>.r2.cloudflarestorage.com
 acl = private
 no_check_bucket = true
 EOF
@@ -148,14 +216,15 @@ chmod 600 ~/.config/rclone/rclone.conf
 rclone lsd r2:heimdall/live
 ```
 
-### 5.5 Populate Zero-`.env` Config & Secrets Under `/opt/heimdall/data/system/`
+### 5.6 Populate Zero-`.env` Config & Secrets Under `/opt/heimdall/data/system/`
+*(Uses Tunnel UUID `6bfc3809-2890-4902-8044-d9edb9ce280b` and `$CLIPROXY_KEY` from Step 5.3)*
 ```bash
 mkdir -p /opt/heimdall/data/system/cloudflared \
          /opt/heimdall/data/users \
          /opt/heimdall/data/cache/media \
          /opt/heimdall/data/models \
          /opt/heimdall/data/logs
-chmod 700 /opt/heimdall/data/system /opt/heimdall/data/system/cloudflared
+chmod 700 /opt/heimdall/data/system
 
 # 1. Production runtime config (workerUrl, forceSecureCookies: true, 120s ONNX idle unload, 95 MB ZIP cap)
 cp /opt/heimdall/deploy/templates/global_config.prod.json /opt/heimdall/data/system/global_config.json
@@ -165,16 +234,16 @@ cp /opt/heimdall/deploy/templates/secrets.local.example.json /opt/heimdall/data/
 chmod 600 /opt/heimdall/data/system/secrets.local.json
 nano /opt/heimdall/data/system/secrets.local.json
 
-# 3. Cloudflare Tunnel config + credentials (owned by distroless cloudflared UID 65532)
+# 3. Cloudflare Tunnel config + credentials (tunnel 6bfc3809-2890-4902-8044-d9edb9ce280b; group 65532 = distroless cloudflared)
 cp /opt/heimdall/deploy/templates/cloudflared.config.example.yml /opt/heimdall/data/system/cloudflared/config.yml
-nano /opt/heimdall/data/system/cloudflared/config.yml   # set tunnel: "<TUNNEL_UUID>"
-# Paste/scp your <TUNNEL_UUID>.json to /opt/heimdall/data/system/cloudflared/credentials.json
-chmod 644 /opt/heimdall/data/system/cloudflared/config.yml
-chmod 600 /opt/heimdall/data/system/cloudflared/credentials.json
-sudo chown -R 65532:65532 /opt/heimdall/data/system/cloudflared
+# scp ~/.cloudflared/6bfc3809-2890-4902-8044-d9edb9ce280b.json from Mac -> /opt/heimdall/data/system/cloudflared/credentials.json
+sudo chown -R "$USER:65532" /opt/heimdall/data/system/cloudflared
+chmod 750 /opt/heimdall/data/system/cloudflared
+chmod 640 /opt/heimdall/data/system/cloudflared/config.yml \
+          /opt/heimdall/data/system/cloudflared/credentials.json
 ```
 
-### 5.6 Hydrate Multi-Tenant DBs & Pre-Warm ONNX Model
+### 5.7 Hydrate Multi-Tenant DBs & Pre-Warm ONNX Model
 ```bash
 cd /opt/heimdall
 
@@ -188,7 +257,7 @@ curl -fL "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-ge
 ls -lh /opt/heimdall/data/models/isnet-general-use.onnx
 ```
 
-### 5.7 Launch the Production Stack & Verify
+### 5.8 Launch the Production Stack & Verify
 ```bash
 cd /opt/heimdall
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
@@ -269,13 +338,51 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 ---
 
-## 8. Next Phase Blueprint: Terraform + Ansible Mapping
+## 8. Automated IaC & GitHub Actions Continuous Delivery (`infra/` + `.github/workflows/`)
 
-Because all configuration is cleanly isolated into declarative JSON/YAML files under `/opt/heimdall/data/system/`, automating this stack after your first push requires **zero application or Docker Compose changes**:
+Sections 4–7 above are fully automated by **OpenTofu `>= 1.9`**, **Ansible + Ansible Vault**, and **GitHub Actions** (`Makefile` shortcuts at the repo root):
 
-| Layer | Future IaC Module | Resources / Files Managed |
+| Layer | Path | What It Manages |
 | :--- | :--- | :--- |
-| **Cloudflare Edge (Terraform)** | `infra/terraform/cloudflare/` (`cloudflare` provider v5) | `cloudflare_zero_trust_tunnel_cloudflared` (`heimdall-vps`), `cloudflare_dns_record` (`heimdall.toesk.uk` CNAME), `cloudflare_ruleset` (`http_request_cache_settings` bypass on `/api/*` + `http_ratelimit` on `/api/auth/*`), `cloudflare_r2_bucket_lifecycle` (`backups/daily/` 60d expiry) |
-| **VPS Host Baseline (Ansible)** | `infra/ansible/roles/base/` | `2 GB` `/swapfile`, `sysctl` (`vm.swappiness=10`), `ufw` (`OpenSSH` + `172.16.0.0/12 -> 8317`), Docker Engine + Compose v2, `sqlite3`, `rclone`, `nodejs` |
-| **Secrets & Config (Ansible Vault)** | `infra/ansible/roles/heimdall/` | Templates `global_config.json`, Vault-encrypted `secrets.local.json` (`0600`), `cloudflared/config.yml` (`65532:65532`, `0644`), Vault-encrypted `cloudflared/credentials.json` (`65532:65532`, `0600`), `~/.config/rclone/rclone.conf` (`0600`) |
-| **App Lifecycle (Ansible)** | `infra/ansible/roles/heimdall/` | Git checkout `/opt/heimdall`, downloads `isnet-general-use.onnx` (`creates:` guard), runs `hydrate-state-from-r2.sh --yes` only when `data/system/users.db` is absent, runs `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`, enables `heimdall-r2-sync.timer` |
+| **Cloudflare Edge & R2 (OpenTofu)** | `infra/terraform/` + `.github/workflows/infra-cloudflare.yml` | Client-side `AES-GCM` encrypted state + native `.tflock` locking on `r2:heimdall/infra/tfstate/prod/terraform.tfstate`; Tunnel (`cloudflare_zero_trust_tunnel_cloudflared`, `ignore_changes = [tunnel_secret]` for safe import of `6bfc3809-2890-4902-8044-d9edb9ce280b`), DNS `CNAME` (`heimdall.toesk.uk`), `/api/*` Cache Bypass ruleset, `/api/auth/*` Rate-Limit ruleset, and 60-day R2 `backups/daily/` lifecycle rule |
+| **VPS OS & Firewall (Ansible)** | `infra/ansible/roles/host_base/` | `2 GB` `/swapfile`, `vm.swappiness=10`, Ed25519 key-only SSH hardening, `ufw` (`limit` SSH + `172.16.0.0/12 -> 8317`), Docker Engine + Compose v2, `sqlite3`, `rclone`, `nodejs` |
+| **CLIProxyAPI Gateway (Ansible)** | `infra/ansible/roles/cliproxy/` | Downloads `router-for-me/CLIProxyAPI` `v8.0.79` to `/usr/local/bin/cliproxyapi`, renders `~/.cli-proxy-api/config.yaml` (`0600`) + optional Vault OAuth JSON, manages `cliproxyapi.service` (`MemoryMax=256M`) |
+| **Zero-`.env` Secrets (Ansible Vault)** | `infra/ansible/roles/heimdall_config/` | Renders `global_config.json`, `secrets.local.json` (`0600`), `cloudflared/{config.yml,credentials.json}` (`$USER:65532`, `0750`/`0640`), and `~/.config/rclone/rclone.conf` (`0600`) with `no_log: true` and JSON syntax validation |
+| **App Rollout & CI/CD (GitHub Actions -> Ansible)** | `.github/workflows/ci-cd.yml` + `infra/ansible/roles/heimdall_app/` | On every green `main` push: verifies Web + Python Worker + IaC, compiles SHA-tagged images to private `ghcr.io/scientificx/*` (zero build RAM spike on the `4 GB` VPS), runs pre-deploy R2 `VACUUM INTO` sync, swaps containers via `docker-compose.release.yml`, enforces 3-point health gates, and auto-rolls back on failure |
+
+### 8.1 Activating Automated IaC & `main -> prod` Continuous Deployment
+
+1. **Adopt or Provision Cloudflare Edge via OpenTofu:**
+   ```bash
+   cp infra/terraform/backend.hcl.example infra/terraform/backend.local.hcl
+   cp infra/terraform/terraform.tfvars.example infra/terraform/prod.auto.tfvars
+   # Fill in Cloudflare account_id, zone_id, R2 keys, API token, and 16+ char state_passphrase
+   make tf-init
+
+   # If tunnel 6bfc3809-2890-4902-8044-d9edb9ce280b already exists, import it so OpenTofu adopts it cleanly:
+   # tofu -chdir=infra/terraform import cloudflare_zero_trust_tunnel_cloudflared.heimdall <ACCOUNT_ID>/6bfc3809-2890-4902-8044-d9edb9ce280b
+   make tf-apply
+   ```
+
+2. **Initialize & Encrypt Ansible Vault (`vault.yml` is safe to commit once encrypted):**
+   ```bash
+   make ansible-deps
+   make vault-init
+   # Edit infra/ansible/inventory/prod/group_vars/all/vault.yml with secrets + tunnel credentials.json + read:packages GHCR token
+   make vault-encrypt
+   ```
+
+3. **Run One-Time VPS Convergence (`bootstrap`) if Not Already Bootstrapped:**
+   ```bash
+   VPS_HOST=<VPS_IP> VPS_USER=<VPS_USER> make bootstrap
+   ```
+
+4. **Configure the 5 GitHub `production` Environment Secrets (`Settings -> Environments -> production`):**
+   - `VPS_HOST` — VPS IPv4 address
+   - `VPS_USER` — Deploy SSH user on the VPS
+   - `VPS_SSH_PRIVATE_KEY` — Dedicated Ed25519 private key authorized on the VPS
+   - `VPS_SSH_KNOWN_HOSTS` — Output of `ssh-keyscan -t ed25519 <VPS_IP>` (`StrictHostKeyChecking=yes`)
+   - `ANSIBLE_VAULT_PASSWORD` — Passphrase used in `make vault-encrypt`
+
+   Once encrypted `vault.yml` is committed and those 5 secrets are saved, **every commit pushed or merged to `main` that passes CI automatically builds to private GHCR and deploys to `https://heimdall.toesk.uk`**.
+   For instant rollbacks: `make rollback TAG=sha-<7char>` (or add `FROM_DAILY=YYYY-MM-DD` to also roll back SQLite state from R2).

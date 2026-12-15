@@ -1,0 +1,106 @@
+---
+- name: Determine CLIProxyAPI release architecture
+  when: manage_cliproxy | default(true) | bool
+  ansible.builtin.set_fact:
+    cliproxy_arch: "{{ 'amd64' if ansible_architecture == 'x86_64' else ('arm64' if ansible_architecture in ['aarch64', 'arm64'] else ansible_architecture) }}"
+    cliproxy_home: "{{ '/root/.cli-proxy-api' if ansible_user == 'root' else (cliproxy_config_dir | default('/home/' ~ ansible_user ~ '/.cli-proxy-api')) }}"
+
+- name: Check whether /usr/local/bin/cliproxyapi is already installed
+  become: true
+  when: manage_cliproxy | default(true) | bool
+  ansible.builtin.stat:
+    path: "{{ cliproxy_exec_path | default('/usr/local/bin/cliproxyapi') }}"
+  register: cliproxy_bin_stat
+
+- name: Download and install router-for-me/CLIProxyAPI v{{ cliproxy_version | default('8.0.79') }}
+  become: true
+  when:
+    - manage_cliproxy | default(true) | bool
+    - not cliproxy_bin_stat.stat.exists
+  block:
+    - name: Create temporary extraction folder for CLIProxyAPI
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: cliproxyapi-
+      register: cliproxy_tmp
+
+    - name: Unarchive CLIProxyAPI v{{ cliproxy_version | default('8.0.79') }} release tarball
+      ansible.builtin.unarchive:
+        src: "https://github.com/router-for-me/CLIProxyAPI/releases/download/v{{ cliproxy_version | default('8.0.79') }}/CLIProxyAPI_{{ cliproxy_version | default('8.0.79') }}_linux_{{ cliproxy_arch }}.tar.gz"
+        dest: "{{ cliproxy_tmp.path }}"
+        remote_src: true
+
+    - name: Locate extracted CLIProxyAPI executable
+      ansible.builtin.find:
+        paths: "{{ cliproxy_tmp.path }}"
+        patterns:
+          - "cli-proxy-api"
+          - "cliproxyapi"
+        recurse: true
+        file_type: file
+      register: cliproxy_found
+
+    - name: Install CLIProxyAPI binary to {{ cliproxy_exec_path | default('/usr/local/bin/cliproxyapi') }}
+      ansible.builtin.copy:
+        src: "{{ cliproxy_found.files[0].path }}"
+        dest: "{{ cliproxy_exec_path | default('/usr/local/bin/cliproxyapi') }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart cliproxyapi
+
+  always:
+    - name: Clean up temporary CLIProxyAPI extraction folder
+      when: cliproxy_tmp.path is defined
+      ansible.builtin.file:
+        path: "{{ cliproxy_tmp.path }}"
+        state: absent
+
+- name: Ensure ~/.cli-proxy-api config & OAuth directory exists (0700)
+  when: manage_cliproxy | default(true) | bool
+  ansible.builtin.file:
+    path: "{{ cliproxy_home }}"
+    state: directory
+    mode: "0700"
+
+- name: Render ~/.cli-proxy-api/config.yaml synced with vault_cliproxy_api_key
+  when: manage_cliproxy | default(true) | bool
+  no_log: true
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ cliproxy_home }}/config.yaml"
+    mode: "0600"
+  notify: Restart cliproxyapi
+
+- name: Seed Antigravity OAuth token JSON into ~/.cli-proxy-api/ when provided in Vault
+  when:
+    - manage_cliproxy | default(true) | bool
+    - (vault_cliproxy_oauth_json | default('') | trim | length) > 0
+  no_log: true
+  ansible.builtin.copy:
+    content: "{{ vault_cliproxy_oauth_json | trim }}\n"
+    dest: "{{ cliproxy_home }}/{{ cliproxy_oauth_filename | default('antigravity-oauth.json') }}"
+    mode: "0600"
+    validate: "python3 -m json.tool %s"
+  notify: Restart cliproxyapi
+
+- name: Render and enable /etc/systemd/system/cliproxyapi.service
+  become: true
+  when: manage_cliproxy | default(true) | bool
+  block:
+    - name: Render /etc/systemd/system/cliproxyapi.service
+      ansible.builtin.template:
+        src: cliproxy.service.j2
+        dest: /etc/systemd/system/cliproxyapi.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart cliproxyapi
+
+    - name: Enable and start cliproxyapi.service
+      ansible.builtin.systemd:
+        name: cliproxyapi.service
+        daemon_reload: true
+        enabled: true
+        state: started

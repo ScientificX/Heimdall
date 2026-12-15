@@ -1,0 +1,82 @@
+SHELL := /bin/bash
+export PATH := $(HOME)/.local/bin:$(PATH)
+.DEFAULT_GOAL := help
+
+TOFU ?= tofu
+TF_DIR := infra/terraform
+ANSIBLE_DIR := infra/ansible
+VAULT_FILE := $(ANSIBLE_DIR)/inventory/prod/group_vars/all/vault.yml
+VAULT_PASS_FILE ?= $(ANSIBLE_DIR)/.vault_pass
+TAG ?= main
+FROM_DAILY ?=
+
+VAULT_ARG := $(if $(wildcard $(VAULT_PASS_FILE)),--vault-password-file .vault_pass,--ask-vault-pass)
+
+.PHONY: help tf-init tf-validate tf-plan tf-apply tf-tunnel-creds \
+        ansible-deps vault-set vault-check vault-encrypt vault-edit \
+        bootstrap deploy config-sync rollback r2-sync r2-list-daily
+
+help: ## Show available OpenTofu, Ansible, and R2 operations
+	@awk 'BEGIN {FS = ":.*##"; printf "\nHeimdall Infrastructure & Deployment Targets:\n\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 } END {printf "\n"}' $(MAKEFILE_LIST)
+
+# -----------------------------------------------------------------------------
+# OpenTofu (Cloudflare Tunnel, DNS, Cache/WAF Rulesets & R2 60d Lifecycle)
+# -----------------------------------------------------------------------------
+tf-init: ## Initialize OpenTofu against private Cloudflare R2 backend (backend.local.hcl)
+	@test -f $(TF_DIR)/backend.local.hcl || (echo "Error: Copy $(TF_DIR)/backend.hcl.example -> $(TF_DIR)/backend.local.hcl first." >&2 && exit 1)
+	$(TOFU) -chdir=$(TF_DIR) init -backend-config=backend.local.hcl
+
+tf-validate: ## Format-check and offline-validate OpenTofu Cloudflare configuration
+	$(TOFU) -chdir=$(TF_DIR) fmt -check
+	TF_VAR_state_passphrase="ci-syntax-validation-dummy-passphrase" $(TOFU) -chdir=$(TF_DIR) init -backend=false
+	TF_VAR_state_passphrase="ci-syntax-validation-dummy-passphrase" $(TOFU) -chdir=$(TF_DIR) validate
+
+tf-plan: ## Preview Cloudflare Edge & R2 changes against encrypted R2 tfstate
+	$(TOFU) -chdir=$(TF_DIR) plan
+
+tf-apply: ## Apply Cloudflare Tunnel, DNS, Edge Rulesets & R2 lifecycle changes
+	$(TOFU) -chdir=$(TF_DIR) apply
+
+tf-tunnel-creds: ## Print synthesized cloudflared credentials.json for vault.yml
+	@$(TOFU) -chdir=$(TF_DIR) output -raw tunnel_credentials_json && echo ""
+
+# -----------------------------------------------------------------------------
+# Ansible & Vault (Zero-.env 4 GB VPS Bootstrap, Rollout & Auto-Rollback)
+# -----------------------------------------------------------------------------
+ansible-deps: ## Install required Ansible Galaxy collections
+	ansible-galaxy collection install -r $(ANSIBLE_DIR)/requirements.yml
+
+vault-set: ## Encrypt/update ONE variable in vault.yml (usage: make vault-set NAME=vault_ghcr_read_token)
+	@test -n "$(NAME)" || (echo "Error: Pass NAME=<vault_var>, e.g. make vault-set NAME=vault_ghcr_read_token" >&2 && exit 1)
+	python3 $(ANSIBLE_DIR)/scripts/vault-set.py --name "$(NAME)"
+
+vault-check: ## Audit vault.yml AST to ensure every non-empty secret uses AES-256 !vault encryption
+	python3 $(ANSIBLE_DIR)/scripts/verify-vault-encrypted.py $(VAULT_FILE)
+
+vault-encrypt: ## Encrypt vault.yml with AES-256 Ansible Vault so it is safe to commit
+	cd $(ANSIBLE_DIR) && ansible-vault encrypt inventory/prod/group_vars/all/vault.yml $(VAULT_ARG)
+
+vault-edit: ## Decrypt and edit vault.yml in $EDITOR
+	cd $(ANSIBLE_DIR) && ansible-vault edit inventory/prod/group_vars/all/vault.yml $(VAULT_ARG)
+
+bootstrap: ## Full initial 4 GB VPS convergence (swap, ufw, SSH, Docker, CLIProxyAPI, R2 hydrate, ONNX, Compose, timer)
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/site.yml $(VAULT_ARG) -e "release_tag=$(TAG)"
+
+deploy: ## Fast release rollout (<20s): R2 SQLite checkpoint + GHCR pull + container swap + 3-point health gate
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml $(VAULT_ARG) -e "release_tag=$(TAG)"
+
+config-sync: ## Push updated vars.yml + vault.yml into /opt/heimdall/data/system/* (overwriting global_config.json)
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml --tags config $(VAULT_ARG) -e "force_render_global_config=true"
+
+rollback: ## Roll back to TAG=sha-XXXXXXX (and optionally FROM_DAILY=YYYY-MM-DD R2 state backup)
+	@test "$(TAG)" != "main" || (echo "Error: Pass an explicit release SHA tag, e.g. make rollback TAG=sha-404eb11" >&2 && exit 1)
+	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/rollback.yml $(VAULT_ARG) -e "rollback_tag=$(TAG)" -e "restore_from_daily=$(FROM_DAILY)"
+
+# -----------------------------------------------------------------------------
+# Local R2 Multi-Tenant State Helpers
+# -----------------------------------------------------------------------------
+r2-sync: ## Snapshot local multi-tenant SQLite WAL DBs & state to r2:heimdall/live/ + backups/daily/
+	./scripts/sync-state-to-r2.sh --daily
+
+r2-list-daily: ## List dated daily state backups stored in r2:heimdall/backups/daily/
+	./scripts/hydrate-state-from-r2.sh --list-daily

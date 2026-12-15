@@ -1,0 +1,202 @@
+---
+- name: Ensure base system packages are installed
+  become: true
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    name:
+      - ca-certificates
+      - curl
+      - gnupg
+      - ufw
+      - sqlite3
+      - rclone
+      - nodejs
+      - git
+      - python3
+      - unattended-upgrades
+    state: present
+
+- name: Create /etc/apt/keyrings directory for Docker GPG key
+  become: true
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Download official Docker APT GPG key
+  become: true
+  ansible.builtin.get_url:
+    url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Configure official Docker APT repository
+  become: true
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch={{ 'amd64' if ansible_architecture == 'x86_64' else ('arm64' if ansible_architecture == 'aarch64' else ansible_architecture) }}
+      signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/{{ ansible_distribution | lower }}
+      {{ ansible_distribution_release }} stable
+    filename: docker
+    state: present
+
+- name: Install Docker Engine and Docker Compose v2 plugin
+  become: true
+  ansible.builtin.apt:
+    update_cache: true
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+
+- name: Ensure Docker service is enabled and running
+  become: true
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Ensure deploy user belongs to the docker group
+  become: true
+  ansible.builtin.user:
+    name: "{{ ansible_user }}"
+    groups: docker
+    append: true
+  register: docker_group_membership
+
+- name: Reset SSH multiplex connection so new docker group membership applies immediately
+  when: docker_group_membership is changed
+  ansible.builtin.meta: reset_connection
+
+- name: Check if /swapfile already exists
+  become: true
+  ansible.builtin.stat:
+    path: /swapfile
+  register: swapfile_stat
+
+- name: Allocate and format 2 GB /swapfile on 4 GB VPS
+  become: true
+  when: not swapfile_stat.stat.exists
+  block:
+    - name: Allocate swapfile ({{ swap_size_mb | default(2048) }} MB)
+      ansible.builtin.command: "fallocate -l {{ swap_size_mb | default(2048) }}M /swapfile"
+      changed_when: true
+
+    - name: Restrict /swapfile permissions to 0600
+      ansible.builtin.file:
+        path: /swapfile
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Format /swapfile
+      ansible.builtin.command: mkswap /swapfile
+      changed_when: true
+
+- name: Persist /swapfile in /etc/fstab
+  become: true
+  ansible.posix.mount:
+    name: none
+    src: /swapfile
+    fstype: swap
+    opts: sw
+    passno: 0
+    dump: 0
+    state: present
+
+- name: Activate swap if not already active
+  become: true
+  ansible.builtin.shell: |
+    if ! swapon --show | grep -q '/swapfile'; then
+      swapon /swapfile
+      echo "ENABLED"
+    fi
+  args:
+    executable: /bin/bash
+  register: swapon_res
+  changed_when: "'ENABLED' in swapon_res.stdout"
+
+- name: Tune vm.swappiness={{ vm_swappiness | default(10) }}
+  become: true
+  ansible.posix.sysctl:
+    name: vm.swappiness
+    value: "{{ vm_swappiness | default(10) | string }}"
+    sysctl_file: /etc/sysctl.d/99-heimdall-swap.conf
+    reload: true
+    state: present
+
+- name: Set vm.max_map_count=262144 for OpenSearch memory-mapped indices
+  become: true
+  ansible.posix.sysctl:
+    name: vm.max_map_count
+    value: "262144"
+    sysctl_file: /etc/sysctl.d/99-heimdall-swap.conf
+    reload: true
+    state: present
+
+- name: Harden SSH daemon (key-only Ed25519 authentication, disable root & password login)
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/99-heimdall-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (Heimdall host_base)
+      PubkeyAuthentication yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      ChallengeResponseAuthentication no
+      PermitEmptyPasswords no
+      PermitRootLogin no
+      X11Forwarding no
+    validate: "/usr/sbin/sshd -t -f %s"
+  notify: Reload sshd
+
+- name: Set UFW default incoming policy to deny
+  become: true
+  community.general.ufw:
+    direction: incoming
+    default: deny
+
+- name: Set UFW default outgoing policy to allow
+  become: true
+  community.general.ufw:
+    direction: outgoing
+    default: allow
+
+- name: Allow rate-limited SSH through UFW (zero public web ports opened)
+  become: true
+  community.general.ufw:
+    rule: limit
+    port: "{{ ansible_port | default(22) | string }}"
+    proto: tcp
+    comment: "Ansible & GitHub Actions pinned-key SSH"
+
+- name: Allow local Docker bridge containers to reach host CLIProxyAPI (:{{ cliproxy_port | default(8317) }})
+  become: true
+  community.general.ufw:
+    rule: allow
+    direction: in
+    from_ip: "{{ docker_bridge_cidr | default('172.16.0.0/12') }}"
+    to_port: "{{ cliproxy_port | default(8317) | string }}"
+    proto: tcp
+    comment: "Docker bridge -> host CLIProxyAPI"
+
+- name: Allow private Tailscale mesh traffic on tailscale0 (for OpenSearch Dashboards :5601 & API :9200)
+  become: true
+  community.general.ufw:
+    rule: allow
+    direction: in
+    interface: tailscale0
+    comment: "Tailscale private mesh (OpenSearch Dashboards & SSH)"
+
+- name: Enable UFW firewall
+  become: true
+  community.general.ufw:
+    state: enabled

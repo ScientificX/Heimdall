@@ -1,0 +1,10 @@
+---
+- name: Restart cloudflared container
+  become: true
+  ansible.builtin.shell: |
+    if docker ps -a --format '{{ "{{" }}.Names{{ "}}" }}' | grep -qx 'heimdall-cloudflared'; then
+      docker restart heimdall-cloudflared
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: true

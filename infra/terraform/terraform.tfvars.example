@@ -1,0 +1,19 @@
+# Copy to infra/terraform/prod.auto.tfvars (gitignored — never committed).
+
+cloudflare_api_token  = "cfat_REPLACE_WITH_SCOPED_CLOUDFLARE_API_TOKEN"
+cloudflare_account_id = "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID"
+cloudflare_zone_id    = "REPLACE_WITH_TOESK_UK_ZONE_ID"
+
+hostname        = "heimdall.toesk.uk"
+tunnel_name     = "heimdall-vps"
+r2_bucket_name  = "heimdall"
+r2_jurisdiction = "default" # Set to "eu" only if bucket was created with explicit EU jurisdiction
+
+daily_backup_retention_days   = 60
+enable_auth_ratelimit         = true
+auth_ratelimit_requests       = 15
+auth_ratelimit_period_sec     = 10
+auth_ratelimit_mitigation_sec = 10
+
+# Minimum 16+ characters — encrypts .tfstate and plan files via PBKDF2 + AES-GCM before R2 upload
+state_passphrase = "REPLACE_WITH_LONG_RANDOM_PASSPHRASE_FROM_PASSWORD_MANAGER"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Heimdall R2 State Backup Daily at 03:30 UTC
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,43 @@
+---
+# One-command release & optional R2 state rollback playbook.
+#
+# Examples:
+#   1. Container-only rollback to a known-good GHCR commit SHA (keeps live SQLite DBs):
+#      ansible-playbook playbooks/rollback.yml -e rollback_tag=sha-404eb11
+#
+#   2. Full container + dated R2 SQLite state rollback:
+#      ansible-playbook playbooks/rollback.yml -e rollback_tag=sha-404eb11 -e restore_from_daily=2026-12-15
+- name: Roll back Heimdall release (and optionally restore dated R2 state snapshot)
+  hosts: heimdall_vps
+  gather_facts: false
+  vars:
+    release_tag: "{{ rollback_tag }}"
+  pre_tasks:
+    - name: Assert rollback_tag (-e rollback_tag=sha-XXXXXXX) was provided
+      ansible.builtin.assert:
+        that:
+          - rollback_tag is defined
+          - (rollback_tag | trim | length) > 0
+        fail_msg: "Pass -e rollback_tag=sha-<7char> to specify the target GHCR image tag."
+
+    - name: Optional R2 state rollback (--from-daily {{ restore_from_daily | default('') }})
+      when: (restore_from_daily | default('') | trim | length) > 0
+      block:
+        - name: Stop Heimdall container cleanly before restoring SQLite WAL databases
+          ansible.builtin.command:
+            cmd: docker compose -f docker-compose.yml -f docker-compose.prod.yml stop heimdall
+            chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+          changed_when: true
+
+        - name: Hydrate multi-tenant SQLite state from r2:heimdall/backups/daily/{{ restore_from_daily }}
+          ansible.builtin.command:
+            cmd: >-
+              {{ heimdall_root | default('/opt/heimdall') }}/scripts/hydrate-state-from-r2.sh
+              --from-daily {{ restore_from_daily }} --yes
+            chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+          changed_when: true
+
+  roles:
+    - role: heimdall_app
+      vars:
+        run_predeploy_r2_sync: "{{ (restore_from_daily | default('') | trim | length) == 0 }}"

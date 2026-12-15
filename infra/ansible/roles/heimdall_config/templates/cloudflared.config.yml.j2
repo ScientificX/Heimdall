@@ -1,0 +1,11 @@
+# Managed by Ansible (Heimdall heimdall_config — zero .env files)
+tunnel: {{ cloudflared_tunnel_id | to_json }}
+credentials-file: /etc/cloudflared/credentials.json
+
+ingress:
+  - hostname: {{ heimdall_domain | default('heimdall.toesk.uk') }}
+    service: http://heimdall:3000
+    originRequest:
+      connectTimeout: 10s
+      keepAliveTimeout: 90s
+  - service: http_status:404

@@ -1,0 +1,18 @@
+---
+# Full VPS convergence playbook (initial bootstrap + OS/firewall hardening + OpenSearch + CLIProxyAPI + config + app).
+# Usage:
+#   ansible-playbook playbooks/site.yml --vault-password-file .vault_pass
+- name: Bootstrap and converge Heimdall 4 GB Production VPS
+  hosts: heimdall_vps
+  gather_facts: true
+  roles:
+    - role: host_base
+      tags: [base]
+    - role: opensearch
+      tags: [opensearch]
+    - role: cliproxy
+      tags: [cliproxy]
+    - role: heimdall_config
+      tags: [config]
+    - role: heimdall_app
+      tags: [app, deploy]

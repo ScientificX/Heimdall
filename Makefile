@@ -93,7 +93,7 @@ uat-up: ## Start local :5050 OCI registry + Lima UAT VM (deploy@127.0.0.1:2222) 
 uat-seed-r2: ## Clone r2:heimdall/live/ state & media into isolated r2:heimdall/uat/
 	./infra/uat/uat-ctl.sh seed-r2 --yes
 
-uat: ## Run full local GitHub Actions workflow via act against UAT (uat-heimdall.toesk.uk)
+uat: ## Run full local GitHub Actions workflow via act (auto-starts UAT box & seeds R2 on first run)
 	./infra/uat/uat-ctl.sh act
 
 uat-fast: ## Build/push to localhost:5050 and run UAT Ansible deploy.yml (skips verify & tofu apply)

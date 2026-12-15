@@ -407,15 +407,15 @@ Heimdall includes a first-class **`uat`** environment (`https://uat-heimdall.toe
 
 ### 9.2 UAT Commands & First-Run Order
 
-Ensure `infra/ansible/.vault_pass` exists locally (gitignored), then initialize UAT in this order:
+Ensure `infra/ansible/.vault_pass` exists locally (gitignored) and Docker Desktop is running, then run:
 
 ```bash
-make uat-seed-r2   # 1. Clone r2:heimdall/live/ -> r2:heimdall/uat/ (excluding /backups/**)
-make uat-up        # 2. Start localhost:5050 registry + Lima VM + write infra/uat/.act.secrets
-make uat           # 3. Run full .github/workflows/ci-cd.yml via act (target_env=uat)
+make uat           # Auto-starts Lima VM + :5050 registry, seeds r2:heimdall/uat/ if missing, and runs ci-cd.yml via act
 ```
 
-Other day-to-day targets:
+Standalone & day-to-day targets:
+- `make uat-up` — start/refresh the local `:5050` registry, Lima VM, and `infra/uat/.act.secrets` standalone.
+- `make uat-seed-r2` — manually re-clone `r2:heimdall/live/` → `r2:heimdall/uat/` (excluding `/backups/**`) to refresh UAT data.
 - `make uat-fast` — rebuild/push local `:5050` images and run Ansible `deploy.yml` against `inventory/uat/hosts.yml` (skips `verify-*` and `tofu apply`).
 - `make uat-clean` — delete and recreate a virgin Lima UAT VM, then run `make uat` (`site.yml` convergence from scratch).
 - `make uat-status` — print VM status, `:5050` registry status, and HTTP checks for `:3100/login`, `:5602`, and `https://uat-heimdall.toesk.uk/login`.

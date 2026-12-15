@@ -265,9 +265,34 @@ cmd_seed_r2() {
   echo "OK: ${dst} seeded and verified."
 }
 
+ensure_uat_up() {
+  require_cmd limactl
+
+  local reg_running="false"
+  local vm_status=""
+  reg_running="$(docker inspect -f '{{.State.Running}}' "${REGISTRY_CONTAINER}" 2>/dev/null || true)"
+  vm_status="$(limactl list --format '{{.Status}}' "${VM}" 2>/dev/null || true)"
+
+  if [[ ! -f "${SECRETS}" || ! -f "${KH}" || "${reg_running}" != "true" || "${vm_status}" != "Running" ]]; then
+    echo "==> UAT box/registry/secrets not fully ready; running 'up' automatically..."
+    cmd_up
+  fi
+}
+
+ensure_r2_seeded() {
+  require_cmd rclone
+
+  if ! rclone lsf "r2:heimdall/uat/system/users.db" 2>/dev/null | grep -qx "users.db"; then
+    echo "==> r2:heimdall/uat/ is not seeded yet; cloning live/ -> uat/ once..."
+    cmd_seed_r2 --yes
+  fi
+}
+
 cmd_act() {
   require_docker
   require_cmd act
+  ensure_uat_up
+  ensure_r2_seeded
   [[ -f "${SECRETS}" ]] || die "Missing ${SECRETS}. Run './infra/uat/uat-ctl.sh up' first."
 
   local sock
@@ -406,7 +431,7 @@ Usage: ./infra/uat/uat-ctl.sh <command> [args]
 Commands:
   up                 Start local :5050 registry + Lima Ubuntu 26.04 VM and generate .act.secrets
   seed-r2 [--yes]    Clone r2:heimdall/live -> r2:heimdall/uat (excluding /backups/**)
-  act [act args...]  Run full GitHub Actions pipeline locally via nektos/act (target_env=uat)
+  act [act args...]  Run full GitHub Actions pipeline via act (auto-starts UAT box & seeds R2 on first run)
   fast               Build/push local :5050 images and run Ansible deploy.yml without verify/tofu apply
   reset              Delete & recreate the Lima VM cleanly (make uat-clean calls reset then act)
   down               Stop the Lima VM and local OCI registry container

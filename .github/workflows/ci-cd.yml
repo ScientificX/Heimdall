@@ -127,8 +127,10 @@ jobs:
 
       - name: Install Ansible & required Galaxy collections
         run: |
-          python3 -m pip install --upgrade ansible-core
-          ansible-galaxy collection install -r infra/ansible/requirements.yml
+          python3 -m venv /tmp/ansible-venv
+          /tmp/ansible-venv/bin/pip install --upgrade pip ansible-core
+          echo "/tmp/ansible-venv/bin" >> "$GITHUB_PATH"
+          /tmp/ansible-venv/bin/ansible-galaxy collection install -r infra/ansible/requirements.yml
 
       - name: Guard against accidentally committed plaintext secrets in vault.yml
         run: |
@@ -325,14 +327,20 @@ jobs:
             exit 1
           fi
 
-          python3 infra/ansible/scripts/verify-vault-encrypted.py "$VAULT_FILE"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Install Ansible & Galaxy collections
         if: steps.preflight.outputs.ready == 'true'
         run: |
-          python3 -m pip install --upgrade ansible-core
-          ansible-galaxy collection install -r infra/ansible/requirements.yml
+          python3 -m venv /tmp/ansible-venv
+          /tmp/ansible-venv/bin/pip install --upgrade pip ansible-core
+          echo "/tmp/ansible-venv/bin" >> "$GITHUB_PATH"
+          /tmp/ansible-venv/bin/ansible-galaxy collection install -r infra/ansible/requirements.yml
+
+      - name: Guard against unencrypted secrets in ${{ env.TARGET_ENV }} vault.yml
+        if: steps.preflight.outputs.ready == 'true'
+        run: |
+          python3 infra/ansible/scripts/verify-vault-encrypted.py "infra/ansible/inventory/${TARGET_ENV}/group_vars/all/vault.yml"
 
       - name: Set up OpenTofu 1.10 for Cloudflare Edge convergence
         if: steps.preflight.outputs.ready == 'true'

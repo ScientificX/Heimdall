@@ -15,6 +15,7 @@ import type {
   GarmentCategory,
   PatternType,
   StylePackId,
+  VisionRetagQueueState,
 } from "@/lib/types";
 
 interface OnboardingEnrichmentViewProps {
@@ -105,6 +106,8 @@ export function OnboardingEnrichmentView({
 
   const [workerHealth, setWorkerHealth] = useState<EnrichmentWorkerHealth | null>(null);
   const [jobs, setJobs] = useState<EnrichmentJobRecord[]>([]);
+  const [retagQueue, setRetagQueue] = useState<VisionRetagQueueState | null>(null);
+  const [triptychRefreshVersion, setTriptychRefreshVersion] = useState(0);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -133,6 +136,7 @@ export function OnboardingEnrichmentView({
       const data = await res.json();
       if (data?.ok) {
         setWorkerHealth(data.workerHealth || null);
+        if (data.retagQueue) setRetagQueue(data.retagQueue);
         const list: EnrichmentJobRecord[] = Array.isArray(data.jobs) ? data.jobs : [];
         setJobs(list);
         setSelectedJobId((cur) =>
@@ -235,7 +239,12 @@ export function OnboardingEnrichmentView({
         setError(data?.error || `Action failed (HTTP ${res.status})`);
         return null;
       }
-      if (data.job) {
+      if (data.retagQueue) {
+        setRetagQueue(data.retagQueue);
+      }
+      if (Array.isArray(data.jobs)) {
+        setJobs(data.jobs);
+      } else if (data.job) {
         setJobs((prev) => {
           const idx = prev.findIndex((j) => j.jobId === data.job.jobId);
           if (idx >= 0) {
@@ -286,6 +295,7 @@ export function OnboardingEnrichmentView({
       if (res?.ok) {
         const count = Array.isArray(res.garments) ? res.garments.length : 0;
         setNotice(`Committed ${count} garments directly into your wardrobe & MediaStore.`);
+        setTriptychRefreshVersion((v) => v + 1);
         await onCommitted();
       }
     } finally {
@@ -293,8 +303,27 @@ export function OnboardingEnrichmentView({
     }
   }
 
+  async function handleBatchRetagDrafts() {
+    if (!activeJob) return;
+    setNotice(null);
+    const res = await runJobAction(
+      { action: "retag_job", jobId: activeJob.jobId },
+      `retag:${activeJob.jobId}`
+    );
+    if (res?.ok) {
+      setNotice(
+        `Re-tagged ${res.retagCount || 0} item(s) via ${res.modelUsed || "Vision AI"}${
+          res.retagError ? ` (${res.retagError})` : ""
+        }.`
+      );
+    }
+  }
+
   const includedCount = activeJob
     ? activeJob.items.filter((i) => i.included && !i.committedGarmentId).length
+    : 0;
+  const fallbackDraftCount = activeJob
+    ? activeJob.items.filter((i) => i.tagSource === "fallback").length
     : 0;
 
   return (
@@ -510,6 +539,28 @@ export function OnboardingEnrichmentView({
               <span>[ROTATE · DEDUP · EDIT BEFORE COMMIT]</span>
             </div>
 
+            {(activeJob.vlmWarning || fallbackDraftCount > 0) && (
+              <div className="px-3.5 py-2.5 border-b border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--signal-orange)]">
+                <div>
+                  <strong>VISION FALLBACK QUEUED ({fallbackDraftCount} ITEM{fallbackDraftCount === 1 ? "" : "S"}) //</strong>{" "}
+                  {activeJob.vlmWarning || "Items used fallback defaults and were added to your Vision Re-Tag Queue."}
+                  {retagQueue && retagQueue.items.length > 0
+                    ? ` (${retagQueue.items.length} total in queue)`
+                    : ""}
+                </div>
+                <button
+                  type="button"
+                  disabled={busyItemKey === `retag:${activeJob.jobId}`}
+                  onClick={() => void handleBatchRetagDrafts()}
+                  className="action-cell action-cell--volt px-3 py-1.5 text-[11px] font-bold"
+                >
+                  {busyItemKey === `retag:${activeJob.jobId}`
+                    ? "[RE-TAGGING SHEETS...]"
+                    : `BATCH RE-RUN VISION AI (${fallbackDraftCount}) ->`}
+                </button>
+              </div>
+            )}
+
             <div className="p-3 sm:p-4 border-b border-[var(--border-grid)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-void)]">
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -578,6 +629,15 @@ export function OnboardingEnrichmentView({
                         {item.isMultiItemPhoto && (
                           <span className="border border-[var(--signal-orange)] px-1.5 py-0.5 text-[var(--signal-orange)]">
                             MULTI-ITEM
+                          </span>
+                        )}
+                        {item.tagSource === "fallback" ? (
+                          <span className="border border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] px-1.5 py-0.5 text-[var(--signal-orange)]">
+                            FALLBACK QUEUED
+                          </span>
+                        ) : (
+                          <span className="border border-[var(--signal-primary-ink)] px-1.5 py-0.5 text-[var(--signal-primary-ink)]">
+                            VISION AI
                           </span>
                         )}
                       </div>
@@ -695,6 +755,7 @@ export function OnboardingEnrichmentView({
                       <div className="col-span-2">
                         <label className="text-[9px] uppercase text-[var(--ink-muted)]">NAME</label>
                         <input
+                          key={`${item.itemId}:name:${item.name}`}
                           defaultValue={item.name}
                           onBlur={(e) => {
                             if (e.target.value.trim() !== item.name) {
@@ -745,6 +806,7 @@ export function OnboardingEnrichmentView({
                       <div>
                         <label className="text-[9px] uppercase text-[var(--ink-muted)]">SUBCATEGORY</label>
                         <input
+                          key={`${item.itemId}:sub:${item.category}:${item.subcategory}`}
                           defaultValue={item.subcategory}
                           onBlur={(e) => {
                             if (e.target.value.trim() !== item.subcategory) {
@@ -909,6 +971,7 @@ export function OnboardingEnrichmentView({
       {/* Step 2: Automated 3-Up Starter Triptych Baker & Taste Calibration Seeder */}
       <StarterTriptychPanel
         mode="onboarding"
+        refreshVersion={triptychRefreshVersion}
         onLookbooksGenerated={onCommitted}
         onOpenCalibrator={onOpenCalibrator}
         onViewWardrobe={onViewWardrobe}

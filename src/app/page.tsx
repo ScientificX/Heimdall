@@ -37,6 +37,7 @@ import type {
   InstancePolicySummary,
   LaundryState,
   ScoredOutfit,
+  VisionRetagQueueState,
 } from "@/lib/types";
 
 const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string; sub: string }[] = [
@@ -59,6 +60,7 @@ interface AppStatePayload {
   activeBakingHashes?: string[];
   todayLiveRendersCount: number;
   bakeQueue: BakeQueueItem[];
+  retagQueue?: VisionRetagQueueState;
   archivedCombinations: ArchivedCombination[];
   formalityAudit?: FormalityCombinationAudit;
   calibrationOverview?: CalibrationOverviewPayload;
@@ -449,6 +451,26 @@ export default function HomePage() {
     return () => clearInterval(timer);
   }, [hasRunningJobs, fetchFullState, notify]);
 
+  const autoRelaxedCasualRef = useRef(false);
+  useEffect(() => {
+    if (!state || autoRelaxedCasualRef.current) return;
+    if (
+      state.garments.length > 0 &&
+      state.todayOutfits.length === 0 &&
+      mode === "office_smart" &&
+      lockedIds.length === 0 &&
+      state.weekPlan.some((d) => d.outfit !== null)
+    ) {
+      const hasExplicitMode =
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).has("mode");
+      if (!hasExplicitMode) {
+        autoRelaxedCasualRef.current = true;
+        navigate({ mode: "casual_weekend" }, { replace: true });
+      }
+    }
+  }, [state, mode, lockedIds.length, navigate]);
+
   const byId = useMemo(
     () => new Map((state?.garments || []).map((g) => [g.id, g])),
     [state?.garments]
@@ -486,8 +508,43 @@ export default function HomePage() {
   const { config, todayWeather, garments, todayOutfits, weekPlan } = state;
   const activeModeMeta = DAY_MODES.find((m) => m.id === mode) || DAY_MODES[0];
   const archivedCombinations = state.archivedCombinations || [];
-  const totalQueueCount = archivedCombinations.length + (state.bakeQueue?.length || 0);
+  const retagQueueCount = state.retagQueue?.items?.length || 0;
+  const totalQueueCount =
+    archivedCombinations.length + (state.bakeQueue?.length || 0) + retagQueueCount;
   const canDirectRender = config.features.liveLookbookGeneration || antigravityBridge.connected;
+
+  const activeWearableGarments = garments.filter(
+    (g) =>
+      g.category !== "accessory" &&
+      (g.status === "owned" || (g.status === "incoming" && config.features.includeIncomingOrders))
+  );
+  const ownedTopsCount = activeWearableGarments.filter(
+    (g) => g.category === "shirt" || g.category === "polo_tee" || g.category === "knitwear"
+  ).length;
+  const ownedOnePieceCount = activeWearableGarments.filter(
+    (g) => g.category === "dress_jumpsuit"
+  ).length;
+  const ownedBottomsCount = activeWearableGarments.filter(
+    (g) => g.category === "trousers" || g.category === "skirt"
+  ).length;
+  const ownedFootwearCount = activeWearableGarments.filter(
+    (g) => g.category === "footwear"
+  ).length;
+  const missingCoreSlots: string[] = [];
+  if (ownedFootwearCount === 0) missingCoreSlots.push("Footwear");
+  if (ownedOnePieceCount === 0 && ownedBottomsCount === 0) {
+    missingCoreSlots.push("Trousers / Skirt / One-Piece");
+  }
+  if (ownedOnePieceCount === 0 && ownedTopsCount === 0) {
+    missingCoreSlots.push("Top / Knitwear");
+  }
+  const hasCasualFallbackOutfits =
+    mode !== "casual_weekend" && weekPlan.some((d) => d.outfit !== null);
+  const hasFallbackTaggedInCloset = garments.some(
+    (g) =>
+      g.notes === "Cataloged via Heimdall enrichment pipeline" ||
+      g.notes.startsWith("Fallback metadata")
+  );
 
   const handleWearOutfit = async (o: ScoredOutfit, briefOnly?: boolean) => {
     await postAction(
@@ -1505,9 +1562,58 @@ export default function HomePage() {
                 {todayOutfits.length === 0 ? (
                   <div className="swiss-cell reg-mark text-center space-y-3 border border-[var(--border-grid)]">
                     <p className="text-xs text-[var(--ink-secondary)] uppercase tracking-[0.06em]">
-                      NO CLEAN OUTFITS MATCH YOUR ACTIVE CONSTRAINTS.
+                      {garments.length === 0
+                        ? "YOUR CLOSET IS EMPTY — IMPORT A GARMENT ZIP OR PHOTOS TO GENERATE DAILY OUTFITS."
+                        : missingCoreSlots.length > 0
+                          ? `MISSING REQUIRED OUTFIT SLOTS IN CLOSET: ${missingCoreSlots.join(" + ").toUpperCase()}.`
+                          : hasCasualFallbackOutfits
+                            ? `ZERO OFFICE-FORMAL LOOKS MATCH ${activeModeMeta.label.toUpperCase()} — CASUAL WEEKEND OUTFITS ARE READY.`
+                            : "NO CLEAN OUTFITS MATCH YOUR ACTIVE CONSTRAINTS."}
                     </p>
+                    {(hasFallbackTaggedInCloset || retagQueueCount > 0) && missingCoreSlots.length > 0 && (
+                      <p className="text-[11px] text-[var(--signal-orange)]">
+                        Detected fallback-tagged garments in your closet — run Vision Re-Tag to restore Footwear &amp; Bottom categories automatically.
+                      </p>
+                    )}
                     <div className="flex flex-wrap justify-center gap-2">
+                      {garments.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ tab: "closet" }, { scrollTop: true })}
+                          className="action-cell action-cell--volt"
+                        >
+                          IMPORT WARDROBE -&gt;
+                        </button>
+                      )}
+                      {(hasFallbackTaggedInCloset || retagQueueCount > 0) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate({ tab: "queues", queueView: "retag" }, { scrollTop: true })
+                          }
+                          className="action-cell action-cell--volt"
+                        >
+                          OPEN VISION RE-TAG QUEUE -&gt;
+                        </button>
+                      )}
+                      {missingCoreSlots.length > 0 && garments.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ tab: "closet" }, { scrollTop: true })}
+                          className="action-cell action-cell--cyan"
+                        >
+                          OPEN CLOSET -&gt;
+                        </button>
+                      )}
+                      {hasCasualFallbackOutfits && (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ mode: "casual_weekend", locked: [], look: 1 })}
+                          className="action-cell action-cell--volt"
+                        >
+                          SWITCH TO CASUAL WEEKEND -&gt;
+                        </button>
+                      )}
                       {lockedIds.length > 0 && (
                         <button
                           type="button"
@@ -1739,6 +1845,7 @@ export default function HomePage() {
         {tab === "closet" && (
           <ClosetAndSimulator
             garments={garments}
+            retagQueue={state.retagQueue}
             studioCutoutDefault={config.features.studioCutoutView}
             stylePack={config.userProfile.stylePack}
             query={route.closetQuery}
@@ -1830,6 +1937,7 @@ export default function HomePage() {
             onQueueViewChange={(qv) => navigate({ queueView: qv })}
             archivedCombinations={archivedCombinations}
             bakeQueue={state.bakeQueue || []}
+            retagQueue={state.retagQueue}
             garmentsById={byId}
             tasteProfile={config.tasteProfile}
             calibrationOverview={state.calibrationOverview}
@@ -1845,6 +1953,11 @@ export default function HomePage() {
               mutationEpochRef.current += 1;
               clientCacheRef.current.clear();
               notify("New 9:16 triptych lookbooks saved to MediaStore!");
+              await fetchFullState();
+            }}
+            onRetagCompleted={async () => {
+              mutationEpochRef.current += 1;
+              clientCacheRef.current.clear();
               await fetchFullState();
             }}
             onResetTasteCalibration={handleResetTasteCalibration}

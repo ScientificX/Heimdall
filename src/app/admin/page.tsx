@@ -83,6 +83,13 @@ const MODEL_PRESETS = [
   "gemini-3.1-flash-image-preview",
 ];
 
+const VLM_MODEL_PRESETS = [
+  "gemini-3-flash",
+  "gemini-3.8-flash-tiered",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash",
+];
+
 function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
@@ -113,6 +120,7 @@ export default function AdminPage() {
   const [allowedModelsInput, setAllowedModelsInput] = useState("");
   const [gwBaseUrlInput, setGwBaseUrlInput] = useState("http://127.0.0.1:8317");
   const [gwModelInput, setGwModelInput] = useState("gemini-3-pro-image-preview");
+  const [vlmModelInput, setVlmModelInput] = useState("gemini-3-flash");
   const [gwDefaultCapInput, setGwDefaultCapInput] = useState("5");
   const [sharedGeminiInput, setSharedGeminiInput] = useState("");
   const [sharedCliProxyInput, setSharedCliProxyInput] = useState("");
@@ -172,6 +180,7 @@ export default function AdminPage() {
       setAllowedModelsInput((gc.policies?.allowedSharedModels || []).join(", "));
       setGwBaseUrlInput(gc.integrations.imageGen.baseUrl || "http://127.0.0.1:8317");
       setGwModelInput(gc.integrations.imageGen.model || "gemini-3-pro-image-preview");
+      setVlmModelInput(gc.enrichment?.vlmModel || "gemini-3-flash");
       setGwDefaultCapInput(String(gc.integrations.dailyAutoRenderCapDefault ?? 5));
     } catch {
       setError("Network error loading admin telemetry.");
@@ -997,6 +1006,57 @@ export default function AdminPage() {
                             }}
                             className={`px-2 py-0.5 border text-[10px] ${
                               imgCfg.model === preset
+                                ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
+                                : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)]"
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                        VISION AI TAGGER MODEL (ZIP ENRICHMENT &amp; RE-TAG QUEUE)
+                      </label>
+                      <div className="flex gap-1.5 mt-1">
+                        <input
+                          value={vlmModelInput}
+                          onChange={(e) => setVlmModelInput(e.target.value)}
+                          className="telemetry-input flex-1 px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextM = vlmModelInput.trim();
+                            if (!nextM) return;
+                            const res = await runAdminAction(
+                              { action: "update_global_image_gen", vlmModel: nextM },
+                              "update_vlm_model"
+                            );
+                            if (res) setNotice(`Set Vision AI tagger model to ${nextM}.`);
+                          }}
+                          className="action-cell px-2.5 py-1.5 text-[11px]"
+                        >
+                          APPLY
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {VLM_MODEL_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={async () => {
+                              setVlmModelInput(preset);
+                              const res = await runAdminAction(
+                                { action: "update_global_image_gen", vlmModel: preset },
+                                "update_vlm_model"
+                              );
+                              if (res) setNotice(`Set Vision AI tagger model to ${preset}.`);
+                            }}
+                            className={`px-2 py-0.5 border text-[10px] ${
+                              (globalCfg.enrichment?.vlmModel || "gemini-3-flash") === preset
                                 ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
                                 : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)]"
                             }`}

@@ -8,13 +8,19 @@ import {
   deleteEnrichmentJob,
   listEnrichmentJobs,
   resumeEnrichmentJob,
+  retagEnrichmentJobItems,
   rotateEnrichmentItem,
   updateEnrichmentItem,
 } from "@/lib/enrichment-jobs";
 import { createTraceId, logError, logInfo } from "@/lib/logger";
 import { detectImageMagic, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
+import {
+  enqueueAndRunScopedVisionRetag,
+  getVisionRetagQueue,
+  removeRetagQueueItems,
+} from "@/lib/retag-queue";
 import { runWithTenant } from "@/lib/tenant-context";
-import type { EnrichmentSegmentationMethod } from "@/lib/types";
+import type { EnrichmentSegmentationMethod, VisionRetagScope } from "@/lib/types";
 
 function getMaxZipUploadBytes(): { bytes: number; mb: number } {
   const mb = isMultiUserInitialized()
@@ -43,11 +49,13 @@ export async function GET(req: NextRequest) {
       Promise.resolve(listEnrichmentJobs()),
     ]);
     const maxZip = getMaxZipUploadBytes();
+    const retagQueue = getVisionRetagQueue(auth.user.slug);
     return NextResponse.json({
       ok: true,
       workerHealth,
       maxZipMb: maxZip.mb,
       jobs,
+      retagQueue,
     });
   });
 }
@@ -152,12 +160,77 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // JSON review & commit actions
+      // JSON review, commit & Vision Re-Tag Queue actions
       const body = await req.json();
       const action = String(body?.action || "");
+
+      if (action === "run_retag_queue" || action === "enqueue_retag_scope") {
+        const rawScope = String(body?.scope || "fallback_queue");
+        const scope: VisionRetagScope =
+          rawScope === "selected" || rawScope === "filtered" || rawScope === "all"
+            ? rawScope
+            : "fallback_queue";
+        const garmentIds = Array.isArray(body?.garmentIds)
+          ? body.garmentIds.map((x: unknown) => String(x)).filter(Boolean)
+          : undefined;
+        const itemIds = Array.isArray(body?.itemIds)
+          ? body.itemIds.map((x: unknown) => String(x)).filter(Boolean)
+          : undefined;
+        const targetJobId = body?.jobId ? String(body.jobId) : undefined;
+        const runNow = action === "run_retag_queue" && body?.runNow !== false;
+
+        const outcome = await enqueueAndRunScopedVisionRetag({
+          user: auth.user,
+          scope,
+          garmentIds,
+          jobId: targetJobId,
+          itemIds,
+          runNow,
+          traceId,
+        });
+        return NextResponse.json({
+          ok: true,
+          ...outcome,
+          jobs: listEnrichmentJobs(),
+          traceId,
+        });
+      }
+
+      if (action === "remove_retag_queue_item") {
+        const ids = Array.isArray(body?.ids)
+          ? body.ids.map((x: unknown) => String(x)).filter(Boolean)
+          : body?.id
+            ? [String(body.id)]
+            : [];
+        const clearAll = Boolean(body?.clearAll);
+        const queue = await removeRetagQueueItems(auth.user.slug, { ids, clearAll });
+        return NextResponse.json({ ok: true, queue, traceId });
+      }
+
       const jobId = String(body?.jobId || "");
       if (!jobId) {
         return NextResponse.json({ ok: false, error: "jobId is required", traceId }, { status: 400 });
+      }
+
+      if (action === "retag_job") {
+        const itemIds = Array.isArray(body?.itemIds)
+          ? body.itemIds.map((x: unknown) => String(x)).filter(Boolean)
+          : undefined;
+        const outcome = await retagEnrichmentJobItems({
+          user: auth.user,
+          jobId,
+          itemIds,
+          traceId,
+        });
+        return NextResponse.json({
+          ok: true,
+          job: outcome.job,
+          retagCount: outcome.succeededItemIds.size,
+          modelUsed: outcome.modelUsed,
+          retagError: outcome.error,
+          retagQueue: getVisionRetagQueue(auth.user.slug),
+          traceId,
+        });
       }
 
       if (action === "update_item") {

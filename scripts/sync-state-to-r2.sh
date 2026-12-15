@@ -168,6 +168,7 @@ STATE_FILES=(
   "antigravity_jobs.json"
   "enrichment_jobs.json"
   "triptych_jobs.json"
+  "retag_queue.json"
 )
 
 TENANT_SLUGS=()

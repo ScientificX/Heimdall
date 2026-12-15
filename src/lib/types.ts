@@ -771,9 +771,43 @@ export interface EnrichmentJobRecord {
   sheetImagePaths: string[];
   items: EnrichmentItemDraft[];
   committedIds: string[];
+  vlmModelUsed?: string;
+  vlmWarning?: string;
   error?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type VisionRetagScope = "fallback_queue" | "filtered" | "selected" | "all";
+
+export interface VisionRetagQueueItem {
+  id: string;
+  targetType: "committed_garment" | "draft_item";
+  garmentId?: string;
+  jobId?: string;
+  itemId?: string;
+  name: string;
+  originalFilename?: string;
+  currentCategory: GarmentCategory;
+  currentSubcategory: string;
+  cardImage: string;
+  reason: string;
+  attempts: number;
+  lastError?: string;
+  queuedAt: string;
+  updatedAt: string;
+}
+
+export interface VisionRetagQueueState {
+  items: VisionRetagQueueItem[];
+  running: boolean;
+  processed: number;
+  total: number;
+  updatedCount: number;
+  failedCount: number;
+  modelUsed?: string;
+  lastRunAt?: string;
+  lastError?: string;
 }
 
 export type TriptychJobStatus =

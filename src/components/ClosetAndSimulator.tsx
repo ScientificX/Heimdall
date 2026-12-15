@@ -16,10 +16,13 @@ import type {
   PatternType,
   ScoredOutfit,
   StylePackId,
+  VisionRetagQueueState,
+  VisionRetagScope,
 } from "@/lib/types";
 
 interface ClosetAndSimulatorProps {
   garments: Garment[];
+  retagQueue?: VisionRetagQueueState;
   studioCutoutDefault: boolean;
   stylePack?: StylePackId;
   query?: string;
@@ -283,6 +286,7 @@ const BATCH_STEP = 36;
 
 export function ClosetAndSimulator({
   garments,
+  retagQueue,
   studioCutoutDefault,
   stylePack = "menswear",
   query: controlledQuery,
@@ -347,6 +351,14 @@ export function ClosetAndSimulator({
   const [priceEditId, setPriceEditId] = useState<string>("");
   const [priceEditVal, setPriceEditVal] = useState<string>("85");
   const [savingPrice, setSavingPrice] = useState(false);
+
+  // Scoped Vision AI Re-Tag State
+  const [showRetagBar, setShowRetagBar] = useState(false);
+  const [retagScope, setRetagScope] = useState<VisionRetagScope>("fallback_queue");
+  const [selectedGarmentIds, setSelectedGarmentIds] = useState<Set<string>>(new Set());
+  const [retagBusy, setRetagBusy] = useState(false);
+  const [retagMsg, setRetagMsg] = useState<string | null>(null);
+  const [retagErr, setRetagErr] = useState<string | null>(null);
 
   const query = controlledQuery ?? internalQuery;
   const catFilter = controlledCatFilter ?? internalCatFilter;
@@ -500,6 +512,91 @@ export function ClosetAndSimulator({
       return true;
     });
   }, [garments, catFilter, statusFilter, query]);
+
+  const fallbackClosetCount = useMemo(
+    () =>
+      garments.filter(
+        (g) =>
+          g.status !== "wishlist" &&
+          (g.notes === "Cataloged via Heimdall enrichment pipeline" ||
+            g.notes.startsWith("Fallback metadata"))
+      ).length,
+    [garments]
+  );
+  const queuedRetagCount = retagQueue?.items?.length || 0;
+  const effectiveFallbackScopeCount = Math.max(fallbackClosetCount, queuedRetagCount);
+  const nonWishlistAllCount = useMemo(
+    () => garments.filter((g) => g.status !== "wishlist").length,
+    [garments]
+  );
+
+  function toggleSelectGarment(id: string) {
+    setSelectedGarmentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function handleScopedRetag(runNow: boolean) {
+    setRetagBusy(true);
+    setRetagErr(null);
+    setRetagMsg(null);
+    try {
+      const scopedGarmentIds =
+        retagScope === "selected"
+          ? Array.from(selectedGarmentIds)
+          : retagScope === "filtered"
+            ? filtered.filter((g) => g.status !== "wishlist").map((g) => g.id)
+            : undefined;
+      if (
+        (retagScope === "selected" || retagScope === "filtered") &&
+        (!scopedGarmentIds || scopedGarmentIds.length === 0)
+      ) {
+        setRetagErr(
+          retagScope === "selected"
+            ? "Select at least one garment card first."
+            : "No non-wishlist garments match your current filter."
+        );
+        return;
+      }
+
+      const res = await fetch("/api/enrichment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: runNow ? "run_retag_queue" : "enqueue_retag_scope",
+          scope: retagScope,
+          garmentIds: scopedGarmentIds,
+          runNow,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setRetagErr(data?.error || `Vision re-tag failed (HTTP ${res.status})`);
+        return;
+      }
+      if (!runNow) {
+        setRetagMsg(
+          `Queued items into Vision Re-Tag Queue (${data.queue?.items?.length || 0} total queued).`
+        );
+      } else {
+        const totalUpdated =
+          Number(data.updatedGarmentsCount || 0) + Number(data.updatedDraftsCount || 0);
+        setRetagMsg(
+          `Re-tagged ${totalUpdated} item(s) via ${data.modelUsed || "Vision AI"}${
+            data.failedCount ? ` (${data.failedCount} kept in queue for retry)` : ""
+          }.`
+        );
+      }
+      await onUploaded();
+    } catch {
+      setRetagErr("Network error calling Vision AI re-tag queue.");
+    } finally {
+      setRetagBusy(false);
+    }
+  }
 
   useEffect(() => {
     setVisibleCount(INITIAL_BATCH);
@@ -1656,6 +1753,17 @@ export function ClosetAndSimulator({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => setShowRetagBar((v) => !v)}
+                className={`action-cell py-2 px-3 text-xs ${
+                  effectiveFallbackScopeCount > 0 ? "action-cell--orange" : ""
+                }`}
+              >
+                {showRetagBar
+                  ? "CLOSE VISION RE-TAG [X]"
+                  : `VISION RE-TAG${effectiveFallbackScopeCount > 0 ? ` (${effectiveFallbackScopeCount} FALLBACK)` : ""}`}
+              </button>
+              <button
+                type="button"
                 onClick={() => setClosetSection("enrich")}
                 className="action-cell action-cell--cyan py-2 px-3 text-xs"
               >
@@ -1670,6 +1778,119 @@ export function ClosetAndSimulator({
               </button>
             </div>
           </div>
+
+          {(showRetagBar || effectiveFallbackScopeCount > 0) && (
+            <section className="swiss-grid">
+              <div className="swiss-cell swiss-cell--panel p-0">
+                <div className="cap-strip cap-strip--cyan">
+                  <span>VISION AI RE-TAG QUEUE // SCOPED 3×3 CONTACT-SHEET RE-CLASSIFICATION</span>
+                  <span>[{queuedRetagCount} IN QUEUE]</span>
+                </div>
+                <div className="p-3.5 sm:p-4 space-y-3">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mr-1">
+                        SCOPE:
+                      </span>
+                      {(
+                        [
+                          {
+                            id: "fallback_queue" as const,
+                            label: `FALLBACK / QUEUED (${effectiveFallbackScopeCount})`,
+                          },
+                          {
+                            id: "filtered" as const,
+                            label: `CURRENT FILTER (${filtered.filter((g) => g.status !== "wishlist").length})`,
+                          },
+                          {
+                            id: "selected" as const,
+                            label: `SELECTED CARDS (${selectedGarmentIds.size})`,
+                          },
+                          {
+                            id: "all" as const,
+                            label: `ENTIRE CLOSET (${nonWishlistAllCount})`,
+                          },
+                        ]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={retagBusy}
+                          onClick={() => setRetagScope(opt.id)}
+                          className={`px-2.5 py-1 text-[10px] font-semibold uppercase border ${
+                            retagScope === opt.id
+                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
+                              : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:border-[var(--signal-primary)]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+
+                      {retagScope === "selected" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedGarmentIds(
+                                new Set(
+                                  filtered
+                                    .filter((g) => g.status !== "wishlist")
+                                    .map((g) => g.id)
+                                )
+                              )
+                            }
+                            className="action-cell px-2 py-1 text-[10px]"
+                          >
+                            SELECT FILTERED
+                          </button>
+                          {selectedGarmentIds.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedGarmentIds(new Set())}
+                              className="action-cell px-2 py-1 text-[10px]"
+                            >
+                              CLEAR
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={retagBusy}
+                        onClick={() => void handleScopedRetag(false)}
+                        className="action-cell px-3 py-1.5 text-xs disabled:opacity-50"
+                      >
+                        QUEUE SCOPE
+                      </button>
+                      <button
+                        type="button"
+                        disabled={retagBusy}
+                        onClick={() => void handleScopedRetag(true)}
+                        className="action-cell action-cell--volt px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
+                      >
+                        {retagBusy ? "[RE-TAGGING VIA VISION AI...]" : "BATCH RE-TAG NOW ->"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {retagErr && (
+                    <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] px-3 py-2 text-xs text-[var(--signal-crimson)]">
+                      ERR // {retagErr}
+                    </div>
+                  )}
+                  {retagMsg && (
+                    <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-3 py-2 text-xs text-[var(--signal-primary-ink)]">
+                      OK // {retagMsg}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
 
           {showUpload && (
             <section className="swiss-grid">
@@ -1908,6 +2129,24 @@ export function ClosetAndSimulator({
                     </span>
 
                     <div className="absolute top-1.5 left-1.5 flex flex-col gap-1">
+                      {(showRetagBar || retagScope === "selected" || selectedGarmentIds.size > 0) &&
+                        g.status !== "wishlist" && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRetagScope("selected");
+                              toggleSelectGarment(g.id);
+                            }}
+                            className={`px-1.5 py-0.5 text-[9px] font-bold uppercase border ${
+                              selectedGarmentIds.has(g.id)
+                                ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
+                                : "bg-[#090A0D]/85 text-[#F2F4F0] border-[var(--border-strong)]"
+                            }`}
+                          >
+                            {selectedGarmentIds.has(g.id) ? "[✓ SELECTED]" : "[SELECT]"}
+                          </button>
+                        )}
                       {g.status === "incoming" && (
                         <span className="px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-[var(--signal-cyan)] text-[var(--ink-on-cyan)]">
                           INCOMING

@@ -217,7 +217,8 @@ export function scoreOutfitCandidate(
   lookbooks: LookbookEntry[],
   lockedIds: Set<string> = new Set(),
   archiveSignals?: ArchiveTasteSignals,
-  twinMap?: Map<string, string>
+  twinMap?: Map<string, string>,
+  allowPinFallback = false
 ): ScoredOutfit | null {
   const cfg = loadConfig();
   const { baseTop, midLayer, blazer, outerwear, trousers, footwear } = slots;
@@ -387,7 +388,12 @@ export function scoreOutfitCandidate(
   const activeRainRisk =
     mode === "evening_drinks" ? weather.commuteRainRisk && eveningRainRisk : weather.commuteRainRisk;
 
-  if (activeRainRisk && cfg.careBudgets.footwear?.blockSuedeInRain !== false && footwear.suede) {
+  if (
+    activeRainRisk &&
+    cfg.careBudgets.footwear?.blockSuedeInRain !== false &&
+    footwear.suede &&
+    !allowPinFallback
+  ) {
     return null;
   }
   if (!pack.passesDelicateHemRainGate(slots, activeRainRisk, lockedIds)) {
@@ -746,6 +752,7 @@ export function generateRankedOutfits(
     excludeHashes?: Set<string>;
     archivedFilter?: ArchivedFilter;
     overrideWishlist?: boolean;
+    allowPinFallback?: boolean;
   } = {}
 ): ScoredOutfit[] {
   const cfg = loadConfig();
@@ -812,9 +819,18 @@ export function generateRankedOutfits(
   };
 
   // Balanced baseTop pool: never let polo_tee starve dress shirts!
+  // Allow standalone knitwear tops when a closet has 0 shirts/polos, or on an explicit UI Style pin fallback.
+  const allowPinFallback = Boolean(options.allowPinFallback && lockedSet.size > 0);
+  const soloKnitTops =
+    shirts.length === 0 && polosAndTees.length === 0
+      ? midLayers.filter((m) => m.subcategory !== "waistcoat")
+      : allowPinFallback
+        ? midLayers.filter((m) => m.subcategory !== "waistcoat" && lockedSet.has(m.id))
+        : [];
   const topCandidates = [
     ...prioritizeLocked(shirts, 16),
     ...prioritizeLocked(polosAndTees, 14),
+    ...prioritizeLocked(soloKnitTops, 10),
   ];
   const trCandidates = prioritizeLocked(trousersList, 24);
   const shoeCandidates = prioritizeLocked(footwearList, 5);
@@ -846,6 +862,7 @@ export function generateRankedOutfits(
     for (const top of topCandidates) {
       for (const tr of trCandidates) {
         for (const lc of layerCombos) {
+          if (top.category === "knitwear" && lc.mid) continue;
           if (lockedSet.size > 0) {
             const branchIds = [top.id, tr.id, lc.mid?.id, lc.blz?.id, lc.out?.id];
             const ok = [...lockedSet].every(
@@ -869,7 +886,8 @@ export function generateRankedOutfits(
               lookbooks,
               lockedSet,
               archiveSignals,
-              twinMap
+              twinMap,
+              allowPinFallback && lockedSet.has(shoe.id)
             );
             if (
               candidate &&
@@ -997,6 +1015,10 @@ export function generateRankedOutfits(
     }
   }
 
+  if (diverse.length === 0 && allowPinFallback && mode !== "casual_weekend") {
+    return generateRankedOutfits(allGarments, "casual_weekend", weather, affinityMap, lookbooks, options);
+  }
+
   return diverse;
 }
 
@@ -1033,14 +1055,33 @@ export function solveFiveDayWeek(
       }
     }
 
-    const picks = generateRankedOutfits(simPool, mode, dayWeather, affinityMap, lookbooks, {
+    let effectiveMode: DayMode = mode;
+    let picks = generateRankedOutfits(simPool, mode, dayWeather, affinityMap, lookbooks, {
       limit: 8,
       excludeHashes: usedHashes,
       archivedFilter,
     });
+    if (picks.length === 0 && mode !== "casual_weekend") {
+      const casualFallback = generateRankedOutfits(
+        simPool,
+        "casual_weekend",
+        dayWeather,
+        affinityMap,
+        lookbooks,
+        {
+          limit: 8,
+          excludeHashes: usedHashes,
+          archivedFilter,
+        }
+      );
+      if (casualFallback.length > 0) {
+        picks = casualFallback;
+        effectiveMode = "casual_weekend";
+      }
+    }
     const chosen =
       picks.find((p) => !p.lookbookImage || !usedLookbooks.has(p.lookbookImage)) || picks[0] || null;
-    plan.push({ day: dayWeather, mode, outfit: chosen });
+    plan.push({ day: dayWeather, mode: effectiveMode, outfit: chosen });
 
     if (chosen) {
       usedHashes.add(chosen.signatureHash);

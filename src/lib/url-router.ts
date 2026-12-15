@@ -6,7 +6,7 @@ import type { DayMode } from "./types";
 export type ActiveTab = "today" | "week" | "laundry" | "closet" | "queues" | "config";
 export type TodayViewMode = "top5" | "deck";
 export type ClosetAnalyticsTab = "orphans" | "cpw" | "workhorses";
-export type QueueTab = "all" | "archived" | "bake" | "calibration";
+export type QueueTab = "all" | "archived" | "bake" | "calibration" | "retag";
 
 export interface AtelierRouteState {
   tab: ActiveTab;
@@ -52,7 +52,7 @@ const VALID_MODES = new Set<DayMode>([
 ]);
 const VALID_VIEWS = new Set<TodayViewMode>(["top5", "deck"]);
 const VALID_CLOSET_PANELS = new Set<ClosetAnalyticsTab>(["orphans", "cpw", "workhorses"]);
-const VALID_QUEUE_VIEWS = new Set<QueueTab>(["all", "archived", "bake", "calibration"]);
+const VALID_QUEUE_VIEWS = new Set<QueueTab>(["all", "archived", "bake", "calibration", "retag"]);
 
 const MODE_TITLES: Record<DayMode, string> = {
   office_smart: "Office Smart-Casual",
@@ -275,6 +275,7 @@ export function formatRouteDocumentTitle(route: AtelierRouteState): string {
     if (route.queueView === "archived") return "Heimdall · Archived Queue";
     if (route.queueView === "bake") return "Heimdall · Bake Queue";
     if (route.queueView === "calibration") return "Heimdall · Calibration Lanes";
+    if (route.queueView === "retag") return "Heimdall · Vision Re-Tag Queue";
     return "Heimdall · Queues";
   }
   if (route.tab === "config") return "Heimdall · config.json";

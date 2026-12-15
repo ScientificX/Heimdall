@@ -8,9 +8,18 @@ import {
   segmentAndOklchWithWorker,
   type WorkerContactSheet,
 } from "./enrichment-client";
-import { buildFallbackTag, tagContactSheet } from "./garment-tagger";
+import {
+  buildFallbackTag,
+  getCategoryDefaults,
+  tagContactSheetDetailed,
+} from "./garment-tagger";
 import { logError, logInfo, logWarn } from "./logger";
 import { getMediaStore } from "./media-store";
+import {
+  enqueueRetagItems,
+  promoteCommittedRetagItems,
+  removeRetagQueueItems,
+} from "./retag-queue";
 import { runWithTenant } from "./tenant-context";
 import type {
   AuthUser,
@@ -125,13 +134,14 @@ function buildInitialDraft(opts: {
   jobId: string;
   itemId: string;
   originalFilename: string;
+  stylePack?: StylePackId;
   sheetIndex: number;
   cellLabel: string;
   deltaFromPrevSec: number | null;
   stagingCardPath: string;
   stagingCutoutPath: string;
 }): EnrichmentItemDraft {
-  const fb = buildFallbackTag({ filename: opts.originalFilename });
+  const fb = buildFallbackTag({ filename: opts.originalFilename, stylePack: opts.stylePack });
   return {
     itemId: opts.itemId,
     originalFilename: opts.originalFilename,
@@ -216,6 +226,9 @@ async function runTaggingAndSegmentationStages(opts: {
       { tag: ReturnType<typeof buildFallbackTag>; source: "vlm" | "fallback" }
     >();
 
+    let lastVlmModel: string | undefined;
+    const vlmErrors: string[] = [];
+
     for (const [sheetIdx, sheetItems] of grouped.entries()) {
       let sheetB64 = sheetsByIdx.get(sheetIdx)?.jpegBase64;
       if (!sheetB64 && job.sheetImagePaths[sheetIdx]) {
@@ -226,7 +239,7 @@ async function runTaggingAndSegmentationStages(opts: {
       }
       if (!sheetB64) continue;
 
-      const sheetTags = await tagContactSheet({
+      const sheetOutcome = await tagContactSheetDetailed({
         sheetJpegBase64: sheetB64,
         cells: sheetItems.map((it) => ({
           cellLabel: it.cellLabel,
@@ -238,9 +251,13 @@ async function runTaggingAndSegmentationStages(opts: {
         tenant: user,
         traceId,
       });
+      lastVlmModel = sheetOutcome.modelUsed;
+      if (sheetOutcome.error) {
+        vlmErrors.push(sheetOutcome.error);
+      }
 
       for (const it of sheetItems) {
-        const res = sheetTags.get(it.cellLabel);
+        const res = sheetOutcome.tags.get(it.cellLabel);
         if (res) {
           tagResultsByItemId.set(it.itemId, res);
         }
@@ -250,6 +267,8 @@ async function runTaggingAndSegmentationStages(opts: {
     job = await mutateJob(jobId, dataDir, (cur) => ({
       ...cur,
       status: "segmenting",
+      vlmModelUsed: lastVlmModel || cur.vlmModelUsed,
+      vlmWarning: vlmErrors.length > 0 ? vlmErrors[0] : undefined,
       stageLabel: "Running studio cutout segmentation & 3-cluster OKLCH extraction...",
       items: cur.items.map((it) => {
         const found = tagResultsByItemId.get(it.itemId);
@@ -357,6 +376,24 @@ async function runTaggingAndSegmentationStages(opts: {
     stageLabel: `Ready for review (${cur.items.filter((x) => x.included).length}/${cur.totalItems} selected)`,
   }));
 
+  const fallbackItems = finalJob.items.filter((x) => x.tagSource === "fallback");
+  if (fallbackItems.length > 0) {
+    await enqueueRetagItems(
+      user.slug,
+      fallbackItems.map((it) => ({
+        targetType: "draft_item" as const,
+        jobId: finalJob.jobId,
+        itemId: it.itemId,
+        name: it.name,
+        originalFilename: it.originalFilename,
+        currentCategory: it.category,
+        currentSubcategory: it.subcategory,
+        cardImage: `/api/media/${it.stagingCardPath}`,
+        reason: finalJob.vlmWarning || "Fallback metadata during batch import",
+      }))
+    );
+  }
+
   logInfo({
     traceId,
     category: "wardrobe.mutations",
@@ -366,6 +403,7 @@ async function runTaggingAndSegmentationStages(opts: {
       jobId,
       totalItems: finalJob.totalItems,
       segmentedCount: finalJob.items.filter((x) => x.segmented).length,
+      fallbackCount: fallbackItems.length,
     },
   });
   return finalJob;
@@ -440,6 +478,7 @@ export async function createAndRunEnrichmentJob(opts: {
             jobId,
             itemId: item.itemId,
             originalFilename: item.originalFilename,
+            stylePack,
             sheetIndex: item.sheetIndex,
             cellLabel: item.cellLabel,
             deltaFromPrevSec: item.deltaFromPrevSec,
@@ -524,25 +563,47 @@ export async function updateEnrichmentItem(
     ...cur,
     items: cur.items.map((it) => {
       if (it.itemId !== itemId) return it;
+      const nextCategory = (patch.category as GarmentCategory) || it.category;
+      const categoryChanged = nextCategory !== it.category;
+      const catDefs = categoryChanged ? getCategoryDefaults(nextCategory, cur.stylePack) : null;
       return {
         ...it,
         included: patch.included !== undefined ? Boolean(patch.included) : it.included,
         name: patch.name !== undefined ? String(patch.name).trim() || it.name : it.name,
         brand: patch.brand !== undefined ? (patch.brand ? String(patch.brand).trim() : null) : it.brand,
-        category: (patch.category as GarmentCategory) || it.category,
+        category: nextCategory,
         subcategory:
-          patch.subcategory !== undefined ? String(patch.subcategory).trim() || it.subcategory : it.subcategory,
+          patch.subcategory !== undefined
+            ? String(patch.subcategory).trim() || it.subcategory
+            : catDefs
+              ? catDefs.subcategory
+              : it.subcategory,
         primaryColor:
           patch.primaryColor !== undefined ? String(patch.primaryColor).trim() || it.primaryColor : it.primaryColor,
         colorFamily: (patch.colorFamily as ColorFamily) || it.colorFamily,
         pattern: (patch.pattern as PatternType) || it.pattern,
-        fabric: patch.fabric !== undefined ? String(patch.fabric).trim() || it.fabric : it.fabric,
-        fitSilhouette: (patch.fitSilhouette as FitSilhouette) || it.fitSilhouette,
-        sleeveType: patch.sleeveType || it.sleeveType,
+        fabric:
+          patch.fabric !== undefined
+            ? String(patch.fabric).trim() || it.fabric
+            : catDefs
+              ? catDefs.fabric
+              : it.fabric,
+        fitSilhouette:
+          (patch.fitSilhouette as FitSilhouette) || (catDefs ? catDefs.fitSilhouette : it.fitSilhouette),
+        sleeveType: patch.sleeveType || (catDefs ? catDefs.sleeveType : it.sleeveType),
         collarType:
-          patch.collarType !== undefined ? String(patch.collarType).trim() || it.collarType : it.collarType,
-        careLevel: patch.careLevel || it.careLevel,
-        careTrack: patch.careTrack !== undefined ? String(patch.careTrack).trim() || it.careTrack : it.careTrack,
+          patch.collarType !== undefined
+            ? String(patch.collarType).trim() || it.collarType
+            : catDefs
+              ? catDefs.collarType
+              : it.collarType,
+        careLevel: patch.careLevel || (catDefs ? catDefs.careLevel : it.careLevel),
+        careTrack:
+          patch.careTrack !== undefined
+            ? String(patch.careTrack).trim() || it.careTrack
+            : catDefs
+              ? catDefs.careTrack
+              : it.careTrack,
         formality:
           patch.formality !== undefined
             ? Math.max(1, Math.min(5, Math.round(Number(patch.formality))))
@@ -565,6 +626,134 @@ export async function updateEnrichmentItem(
       };
     }),
   }));
+}
+
+export async function retagEnrichmentJobItems(opts: {
+  user: AuthUser;
+  jobId: string;
+  itemIds?: string[];
+  traceId?: string;
+}): Promise<{
+  job: EnrichmentJobRecord;
+  succeededItemIds: Set<string>;
+  modelUsed?: string;
+  error?: string;
+}> {
+  const { user, jobId, traceId } = opts;
+  const dataDir = getDataDir(user.slug);
+  const cfg = loadConfig(user.slug);
+  const store = getMediaStore();
+  const job = getEnrichmentJob(jobId);
+  if (!job) throw new Error(`Enrichment job not found: ${jobId}`);
+
+  const wantedIds = opts.itemIds?.length
+    ? new Set(opts.itemIds)
+    : new Set(job.items.filter((x) => x.tagSource === "fallback").map((x) => x.itemId));
+  if (wantedIds.size === 0) {
+    // If user clicked retag when all items were already vlm, retag all non-committed items
+    for (const it of job.items) {
+      if (!it.committedGarmentId) wantedIds.add(it.itemId);
+    }
+  }
+
+  const grouped = new Map<number, EnrichmentItemDraft[]>();
+  for (const item of job.items) {
+    if (!wantedIds.has(item.itemId)) continue;
+    const arr = grouped.get(item.sheetIndex) || [];
+    arr.push(item);
+    grouped.set(item.sheetIndex, arr);
+  }
+
+  const succeededItemIds = new Set<string>();
+  const tagMap = new Map<string, ReturnType<typeof buildFallbackTag>>();
+  let modelUsed: string | undefined;
+  let lastError: string | undefined;
+
+  for (const [sheetIdx, sheetItems] of grouped.entries()) {
+    const sheetPath = job.sheetImagePaths[sheetIdx];
+    if (!sheetPath) continue;
+    const storedSheet = await store.getObject(user.slug, sheetPath);
+    if (!storedSheet) continue;
+
+    // Pass all cells of this sheet so cellLabel alignment matches the visual contact sheet
+    const allSheetCells = job.items
+      .filter((x) => x.sheetIndex === sheetIdx)
+      .map((it) => ({
+        cellLabel: it.cellLabel,
+        originalFilename: it.originalFilename,
+        deltaFromPrevSec: it.deltaFromPrevSec,
+      }));
+
+    const outcome = await tagContactSheetDetailed({
+      sheetJpegBase64: storedSheet.buffer.toString("base64"),
+      cells: allSheetCells,
+      stylePack: job.stylePack,
+      cfg,
+      tenant: user,
+      traceId,
+    });
+    modelUsed = outcome.modelUsed;
+    if (outcome.error) lastError = outcome.error;
+
+    for (const it of sheetItems) {
+      const res = outcome.tags.get(it.cellLabel);
+      if (res && res.source === "vlm") {
+        succeededItemIds.add(it.itemId);
+        tagMap.set(it.itemId, res.tag);
+      }
+    }
+  }
+
+  const updatedJob = await mutateJob(jobId, dataDir, (cur) => {
+    const nextItems = cur.items.map((it) => {
+      const tag = tagMap.get(it.itemId);
+      if (!tag) return it;
+      return {
+        ...it,
+        tagSource: "vlm" as const,
+        isDuplicateOf: tag.isDuplicateOf,
+        isMultiItemPhoto: tag.isMultiItemPhoto,
+        included: tag.isDuplicateOf ? false : it.included,
+        name: tag.name,
+        brand: tag.brand,
+        category: tag.category,
+        subcategory: tag.subcategory,
+        primaryColor: tag.primaryColor,
+        colorFamily: tag.colorFamily,
+        pattern: tag.pattern,
+        fabric: tag.fabric,
+        fitSilhouette: tag.fitSilhouette,
+        sleeveType: tag.sleeveType,
+        collarType: tag.collarType,
+        careLevel: tag.careLevel,
+        careTrack: tag.careTrack || tag.category,
+        formality: tag.formality,
+        warmth: tag.warmth,
+        rainSafe: tag.rainSafe,
+        suede: tag.suede,
+        officeFriendly: tag.officeFriendly,
+        notes: tag.notes,
+      };
+    });
+    const remainingFallbacks = nextItems.filter((x) => x.tagSource === "fallback").length;
+    return {
+      ...cur,
+      vlmModelUsed: modelUsed || cur.vlmModelUsed,
+      vlmWarning:
+        remainingFallbacks > 0
+          ? lastError || `${remainingFallbacks} item(s) still awaiting Vision AI tags`
+          : undefined,
+      items: nextItems,
+    };
+  });
+
+  if (succeededItemIds.size > 0) {
+    await removeRetagQueueItems(user.slug, {
+      ids: Array.from(succeededItemIds).map((itemId) => `draft:${jobId}:${itemId}`),
+    });
+  }
+
+  return { job: updatedJob, succeededItemIds, modelUsed, error: lastError };
 }
 
 export async function rotateEnrichmentItem(
@@ -701,6 +890,13 @@ export async function commitEnrichmentJob(
 
   insertGarmentsBatch(garmentsToInsert);
 
+  const itemToCommittedGarment = new Map<string, Garment>();
+  for (const [itemId, garmentId] of committedMap.entries()) {
+    const g = garmentsToInsert.find((x) => x.id === garmentId);
+    if (g) itemToCommittedGarment.set(itemId, g);
+  }
+  await promoteCommittedRetagItems(user.slug, jobId, itemToCommittedGarment);
+
   // Best-effort cleanup of staging objects once DB + MediaStore commit succeeded
   try {
     const stagedKeys = await store.listPrefix(user.slug, `garments/staging/${jobId}`);
@@ -736,6 +932,7 @@ export async function commitEnrichmentJob(
 export async function deleteEnrichmentJob(user: AuthUser, jobId: string): Promise<boolean> {
   const dataDir = getDataDir(user.slug);
   const store = getMediaStore();
+  await removeRetagQueueItems(user.slug, { jobId });
   try {
     const stagedKeys = await store.listPrefix(user.slug, `garments/staging/${jobId}`);
     for (const k of stagedKeys) {

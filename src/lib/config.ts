@@ -454,14 +454,14 @@ export const GlobalConfigSchema = z.object({
   enrichment: z
     .object({
       workerUrl: z.string().default(""),
-      vlmModel: z.string().default("gemini-2.5-flash"),
+      vlmModel: z.string().default("gemini-3-flash"),
       maxZipMb: z.number().int().min(10).max(200).default(95),
       onnxModel: z.string().default("isnet-general-use"),
       onnxIdleUnloadSec: z.number().int().min(15).max(3600).default(180),
     })
     .default({
       workerUrl: "",
-      vlmModel: "gemini-2.5-flash",
+      vlmModel: "gemini-3-flash",
       maxZipMb: 95,
       onnxModel: "isnet-general-use",
       onnxIdleUnloadSec: 180,
@@ -508,7 +508,7 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
   },
   enrichment: {
     workerUrl: "",
-    vlmModel: "gemini-2.5-flash",
+    vlmModel: "gemini-3-flash",
     maxZipMb: 95,
     onnxModel: "isnet-general-use",
     onnxIdleUnloadSec: 180,

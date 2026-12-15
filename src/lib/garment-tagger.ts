@@ -114,7 +114,7 @@ const VlmTagItemSchema = z.object({
 
 export type VlmGarmentTag = z.infer<typeof VlmTagItemSchema>;
 
-interface EffectiveVlmSettings {
+export interface EffectiveVlmSettings {
   provider: ImageGenProvider;
   baseUrl: string;
   protocol: ImageGenProtocol;
@@ -122,7 +122,96 @@ interface EffectiveVlmSettings {
   apiKey: string | null;
 }
 
-function resolveVlmSettings(
+const CLI_PROXY_MODEL_PREFERENCE = [
+  "gemini-3-flash",
+  "gemini-3.8-flash-tiered",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.5-pro",
+];
+
+const proxyModelListCache = new Map<string, { fetchedAtMs: number; models: string[] }>();
+const PROXY_MODEL_CACHE_TTL_MS = 60_000;
+
+async function fetchCliProxyModels(baseUrl: string, apiKey: string | null): Promise<string[]> {
+  const resolvedBase = resolveGatewayBaseUrl(baseUrl);
+  const cached = proxyModelListCache.get(resolvedBase);
+  if (cached && Date.now() - cached.fetchedAtMs < PROXY_MODEL_CACHE_TTL_MS) {
+    return cached.models;
+  }
+
+  const headers: Record<string, string> = {};
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+    headers["x-goog-api-key"] = apiKey;
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4500);
+  try {
+    const res = await fetch(`${resolvedBase}/v1/models`, {
+      headers,
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return cached?.models || [];
+    const json = (await res.json()) as { data?: Array<{ id?: string }> };
+    const models = Array.isArray(json?.data)
+      ? json.data
+          .map((m) => (typeof m?.id === "string" ? m.id.trim() : ""))
+          .filter(Boolean)
+      : [];
+    if (models.length > 0) {
+      proxyModelListCache.set(resolvedBase, { fetchedAtMs: Date.now(), models });
+    }
+    return models;
+  } catch {
+    return cached?.models || [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function negotiateVlmModel(settings: EffectiveVlmSettings): Promise<EffectiveVlmSettings> {
+  const envOverride = process.env.HEIMDALL_VLM_TAGGER_MODEL?.trim();
+  if (envOverride) {
+    return { ...settings, model: envOverride };
+  }
+
+  if (settings.provider === "gemini_direct") {
+    // Official Google Gemini API defaults cleanly to gemini-2.5-flash if proxy-only model ID was stored
+    const directModel =
+      !settings.model || settings.model === "gemini-3-flash"
+        ? "gemini-2.5-flash"
+        : settings.model;
+    return { ...settings, model: directModel };
+  }
+
+  const available = await fetchCliProxyModels(settings.baseUrl, settings.apiKey);
+  if (available.length === 0) {
+    return settings;
+  }
+  const nonImageModels = available.filter((id) => !/-image\b/i.test(id));
+  if (settings.model && nonImageModels.includes(settings.model)) {
+    return settings;
+  }
+
+  for (const candidate of CLI_PROXY_MODEL_PREFERENCE) {
+    if (nonImageModels.includes(candidate)) {
+      return { ...settings, model: candidate };
+    }
+  }
+  const anyGeminiFlash = nonImageModels.find((id) => /gemini.*flash/i.test(id));
+  if (anyGeminiFlash) {
+    return { ...settings, model: anyGeminiFlash };
+  }
+  if (nonImageModels.length > 0) {
+    return { ...settings, model: nonImageModels[0] };
+  }
+  return settings;
+}
+
+export function resolveVlmSettings(
   cfg: AppConfig,
   tenant: AuthUser | null | undefined
 ): EffectiveVlmSettings {
@@ -130,7 +219,7 @@ function resolveVlmSettings(
     ? loadGlobalConfig().enrichment.vlmModel?.trim()
     : "";
   const defaultModel =
-    process.env.HEIMDALL_VLM_TAGGER_MODEL?.trim() || globalVlmModel || "gemini-2.5-flash";
+    process.env.HEIMDALL_VLM_TAGGER_MODEL?.trim() || globalVlmModel || "gemini-3-flash";
 
   if (!isMultiUserInitialized()) {
     const gemKey = getGeminiApiKey();
@@ -139,7 +228,7 @@ function resolveVlmSettings(
         provider: "gemini_direct",
         baseUrl: "",
         protocol: "gemini_v1beta",
-        model: defaultModel,
+        model: defaultModel === "gemini-3-flash" ? "gemini-2.5-flash" : defaultModel,
         apiKey: gemKey,
       };
     }
@@ -162,7 +251,7 @@ function resolveVlmSettings(
         provider: "gemini_direct",
         baseUrl: "",
         protocol: "gemini_v1beta",
-        model: defaultModel,
+        model: defaultModel === "gemini-3-flash" ? "gemini-2.5-flash" : defaultModel,
         apiKey: byokGemini,
       };
     }
@@ -195,7 +284,7 @@ function resolveVlmSettings(
       provider: "gemini_direct",
       baseUrl: "",
       protocol: "gemini_v1beta",
-      model: defaultModel,
+      model: defaultModel === "gemini-3-flash" ? "gemini-2.5-flash" : defaultModel,
       apiKey: sysGemini,
     };
   }
@@ -239,36 +328,109 @@ function normalizeTagObject(raw: Record<string, unknown>): Record<string, unknow
   };
 }
 
-function extractTextFromGatewayPayload(payload: unknown): string {
+export function extractTextFromGatewayPayload(payload: unknown): string {
   if (!payload || typeof payload !== "object") return "";
   const obj = payload as Record<string, unknown>;
   const candidates = Array.isArray(obj.candidates) ? obj.candidates : [];
   for (const c of candidates) {
-    const parts = (c as { content?: { parts?: Array<{ text?: string }> } })?.content?.parts;
+    const parts = (
+      c as { content?: { parts?: Array<{ text?: string; thought?: boolean }> } }
+    )?.content?.parts;
     if (Array.isArray(parts)) {
-      const joined = parts
-        .map((p) => (typeof p?.text === "string" ? p.text : ""))
-        .filter(Boolean)
-        .join("\n");
-      if (joined) return joined;
+      // Exclude reasoning/thinking parts (`thought: true`) so they never corrupt JSON output
+      const answerParts = parts
+        .filter((p) => !p?.thought && typeof p?.text === "string" && p.text.trim().length > 0)
+        .map((p) => p.text!.trim());
+      if (answerParts.length > 0) {
+        return answerParts.join("\n");
+      }
+      const anyTextParts = parts
+        .map((p) => (typeof p?.text === "string" ? p.text.trim() : ""))
+        .filter(Boolean);
+      if (anyTextParts.length > 0) {
+        return anyTextParts.join("\n");
+      }
     }
   }
   const choices = Array.isArray(obj.choices) ? obj.choices : [];
   for (const ch of choices) {
     const content = (ch as { message?: { content?: unknown } })?.message?.content;
     if (typeof content === "string" && content.trim()) return content;
+    if (Array.isArray(content)) {
+      const blocks = content
+        .filter(
+          (b): b is { type?: string; text?: string } =>
+            Boolean(b && typeof b === "object" && (b as { type?: string }).type !== "thinking")
+        )
+        .map((b) => (typeof b.text === "string" ? b.text.trim() : ""))
+        .filter(Boolean);
+      if (blocks.length > 0) return blocks.join("\n");
+    }
   }
   if (typeof obj.text === "string") return obj.text;
   return "";
 }
 
-function parseJsonPayloadLoose(rawText: string): unknown {
+function extractBalancedJsonSubstring(input: string): string | null {
+  let startIdx = -1;
+  let openChar = "";
+  let closeChar = "";
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "[" || ch === "{") {
+      startIdx = i;
+      openChar = ch;
+      closeChar = ch === "[" ? "]" : "}";
+      break;
+    }
+  }
+  if (startIdx < 0) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIdx; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) {
+        return input.slice(startIdx, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+export function parseJsonPayloadLoose(rawText: string): unknown {
   const cleaned = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
-  return JSON.parse(cleaned);
+  try {
+    return JSON.parse(cleaned);
+  } catch (firstErr) {
+    const extracted = extractBalancedJsonSubstring(cleaned);
+    if (extracted) {
+      return JSON.parse(extracted);
+    }
+    throw firstErr;
+  }
 }
 
 function buildStylePackPromptContext(stylePack: StylePackId): string {
@@ -295,31 +457,32 @@ function buildStylePackPromptContext(stylePack: StylePackId): string {
   );
 }
 
-export function buildFallbackTag(opts: {
-  filename: string;
-  category?: GarmentCategory;
-  colorFamily?: ColorFamily;
-  primaryColor?: string;
-}): VlmGarmentTag {
-  const stem = opts.filename
-    .replace(/\.[^.]+$/, "")
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const titleName = stem
-    ? stem.replace(/\b\w/g, (ch) => ch.toUpperCase()).slice(0, 80)
-    : "Wardrobe Garment";
-  const category: GarmentCategory = opts.category || "shirt";
+export interface CategoryDefaultMetadata {
+  subcategory: string;
+  fitSilhouette: FitSilhouette;
+  sleeveType: "long" | "short" | "sleeveless" | "na";
+  collarType: string;
+  careLevel: Garment["careLevel"];
+  careTrack: string;
+  formality: number;
+  warmth: number;
+  fabric: string;
+}
+
+export function getCategoryDefaults(
+  category: GarmentCategory,
+  stylePack: StylePackId = "menswear"
+): CategoryDefaultMetadata {
   const subByCat: Record<GarmentCategory, string> = {
     outerwear: "casual_jacket",
     blazer_suit: "blazer",
-    knitwear: "crewneck_sweater",
-    shirt: "dress_shirt",
-    polo_tee: "pique_polo",
+    knitwear: stylePack === "womenswear" ? "cardigan" : "crewneck_sweater",
+    shirt: stylePack === "womenswear" ? "blouse" : "dress_shirt",
+    polo_tee: stylePack === "womenswear" ? "t_shirt" : "pique_polo",
     dress_jumpsuit: "midi_dress",
     skirt: "midi_skirt",
     trousers: "tailored_trousers",
-    footwear: "chelsea_boots",
+    footwear: stylePack === "womenswear" ? "ankle_boots" : "chelsea_boots",
     accessory: "leather_belt",
   };
   const silhouetteByCat: Record<GarmentCategory, FitSilhouette> = {
@@ -334,16 +497,8 @@ export function buildFallbackTag(opts: {
     footwear: "na",
     accessory: "na",
   };
-
   return {
-    name: titleName,
-    brand: null,
-    category,
     subcategory: subByCat[category],
-    primaryColor: opts.primaryColor || "mid grey",
-    colorFamily: opts.colorFamily || "grey",
-    pattern: "solid" as PatternType,
-    fabric: category === "trousers" ? "wool_flannel" : "cotton_twill",
     fitSilhouette: silhouetteByCat[category],
     sleeveType:
       category === "trousers" ||
@@ -351,16 +506,113 @@ export function buildFallbackTag(opts: {
       category === "footwear" ||
       category === "accessory"
         ? "na"
-        : "long",
+        : category === "polo_tee"
+          ? "short"
+          : "long",
     collarType: category === "shirt" ? "classic_spread" : "na",
-    careLevel: category === "blazer_suit" || category === "outerwear" ? "dry_clean_only" : "low_crease",
-    careTrack: category,
+    careLevel:
+      category === "blazer_suit" || category === "outerwear"
+        ? "dry_clean_only"
+        : category === "footwear" || category === "accessory"
+          ? "wipe_brush"
+          : "low_crease",
+    careTrack:
+      category === "trousers"
+        ? "wool_trousers"
+        : category === "skirt" || category === "dress_jumpsuit"
+          ? "wool_delicates"
+          : category,
     formality: category === "blazer_suit" ? 4 : 3,
     warmth: category === "outerwear" ? 4 : 3,
+    fabric:
+      category === "trousers"
+        ? "wool_flannel"
+        : category === "footwear" || category === "accessory"
+          ? "calf_leather"
+          : category === "knitwear"
+            ? "merino_wool"
+            : "cotton_twill",
+  };
+}
+
+export function inferCategoryFromFilename(
+  filename: string,
+  stylePack: StylePackId = "menswear"
+): GarmentCategory | undefined {
+  const lower = filename.toLowerCase();
+  if (/\b(boot|boots|shoe|shoes|sneaker|sneakers|trainer|loafer|loafers|heel|heels|pump|pumps|slingback|flat|flats|mule|mules|sandal|derby|brogue|chelsea)\b/.test(lower)) {
+    return "footwear";
+  }
+  if (/\b(dress|jumpsuit|romper|gown)\b/.test(lower) && !/\bdress[_\s-]?shirt\b/.test(lower)) {
+    return "dress_jumpsuit";
+  }
+  if (/\b(skirt|kilts?)\b/.test(lower)) {
+    return "skirt";
+  }
+  if (/\b(trouser|trousers|pant|pants|chino|chinos|jean|jeans|denim|jogger|joggers|short|shorts|cargo|slacks|flannel_trouser)\b/.test(lower)) {
+    return "trousers";
+  }
+  if (/\b(blazer|sport[_\s-]?coat|suit[_\s-]?jacket|boucle)\b/.test(lower)) {
+    return "blazer_suit";
+  }
+  if (/\b(coat|overcoat|trench|parka|jacket|bomber|windbreaker|anorak|gilet|puffer|raincoat)\b/.test(lower)) {
+    return "outerwear";
+  }
+  if (/\b(knit|sweater|jumper|cardigan|pullover|turtleneck|rollneck|hoodie|sweatshirt|quarter[_\s-]?zip|waistcoat)\b/.test(lower)) {
+    return "knitwear";
+  }
+  if (/\b(polo|tee|t[_\s-]?shirt|tshirt|henley|tank)\b/.test(lower)) {
+    return "polo_tee";
+  }
+  if (/\b(belt|scarf|tie|bag|tote|watch|hat|cap)\b/.test(lower)) {
+    return "accessory";
+  }
+  if (/\b(shirt|blouse|oxford|camisole|top|shell)\b/.test(lower)) {
+    return "shirt";
+  }
+  void stylePack;
+  return undefined;
+}
+
+export function buildFallbackTag(opts: {
+  filename: string;
+  category?: GarmentCategory;
+  stylePack?: StylePackId;
+  colorFamily?: ColorFamily;
+  primaryColor?: string;
+}): VlmGarmentTag {
+  const stem = opts.filename
+    .replace(/\.[^.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const titleName = stem
+    ? stem.replace(/\b\w/g, (ch) => ch.toUpperCase()).slice(0, 80)
+    : "Wardrobe Garment";
+  const category: GarmentCategory =
+    opts.category || inferCategoryFromFilename(opts.filename, opts.stylePack) || "shirt";
+  const defs = getCategoryDefaults(category, opts.stylePack);
+
+  return {
+    name: titleName,
+    brand: null,
+    category,
+    subcategory: defs.subcategory,
+    primaryColor: opts.primaryColor || "mid grey",
+    colorFamily: opts.colorFamily || "grey",
+    pattern: "solid" as PatternType,
+    fabric: defs.fabric,
+    fitSilhouette: defs.fitSilhouette,
+    sleeveType: defs.sleeveType,
+    collarType: defs.collarType,
+    careLevel: defs.careLevel,
+    careTrack: defs.careTrack,
+    formality: defs.formality,
+    warmth: defs.warmth,
     rainSafe: true,
     suede: false,
     officeFriendly: true,
-    notes: "Cataloged via Heimdall enrichment pipeline",
+    notes: "Fallback metadata (queued for Vision AI re-tag)",
     rotationNeededCw: 0,
     isDuplicateOf: null,
     isMultiItemPhoto: false,
@@ -444,9 +696,17 @@ async function callVisionJsonGateway(opts: {
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    const json = await res.json();
+    const rawText = await res.text();
+    let json: unknown = {};
+    try {
+      json = JSON.parse(rawText);
+    } catch {
+      throw new Error(`VLM gateway returned non-JSON response (HTTP ${res.status})`);
+    }
     if (!res.ok) {
-      throw new Error(`VLM gateway returned HTTP ${res.status}`);
+      const errDetail =
+        (json as { error?: { message?: string } })?.error?.message || `HTTP ${res.status}`;
+      throw new Error(`VLM gateway (${settings.model}) failed: ${errDetail}`);
     }
     const text = extractTextFromGatewayPayload(json);
     return parseJsonPayloadLoose(text);
@@ -455,25 +715,38 @@ async function callVisionJsonGateway(opts: {
   }
 }
 
-export async function tagContactSheet(opts: {
+export interface SheetTaggingOutcome {
+  tags: Map<string, { tag: VlmGarmentTag; source: "vlm" | "fallback" }>;
+  modelUsed: string;
+  fallbackCount: number;
+  error?: string;
+}
+
+export async function tagContactSheetDetailed(opts: {
   sheetJpegBase64: string;
   cells: Array<{ cellLabel: string; originalFilename: string; deltaFromPrevSec: number | null }>;
   stylePack: StylePackId;
   cfg: AppConfig;
   tenant: AuthUser | null | undefined;
   traceId?: string;
-}): Promise<Map<string, { tag: VlmGarmentTag; source: "vlm" | "fallback" }>> {
+}): Promise<SheetTaggingOutcome> {
   const results = new Map<string, { tag: VlmGarmentTag; source: "vlm" | "fallback" }>();
-  const settings = resolveVlmSettings(opts.cfg, opts.tenant);
+  const baseSettings = resolveVlmSettings(opts.cfg, opts.tenant);
+  const settings = await negotiateVlmModel(baseSettings);
 
   if (!settings.apiKey && settings.provider !== "cli_proxy_api") {
     for (const c of opts.cells) {
       results.set(c.cellLabel, {
-        tag: buildFallbackTag({ filename: c.originalFilename }),
+        tag: buildFallbackTag({ filename: c.originalFilename, stylePack: opts.stylePack }),
         source: "fallback",
       });
     }
-    return results;
+    return {
+      tags: results,
+      modelUsed: settings.model,
+      fallbackCount: opts.cells.length,
+      error: "No Vision AI gateway key configured",
+    };
   }
 
   const cellHints = opts.cells
@@ -488,7 +761,7 @@ export async function tagContactSheet(opts: {
     buildStylePackPromptContext(opts.stylePack),
     `Cells present: ${cellHints}.`,
     "Return a strict JSON array with ONE object per cell containing:",
-    `cellLabel ("#01"..), name, brand (string|null), category (${VALID_CATEGORIES.join("|")}), subcategory, primaryColor, colorFamily (${VALID_COLORS.join("|")}), pattern (${VALID_PATTERNS.join("|")}), fabric, fitSilhouette (${VALID_SILHOUETTES.join("|")}), sleeveType ("long"|"short"|"sleeveless"|"na"), collarType, careLevel (${VALID_CARE_LEVELS.join("|")}), careTrack, formality (1..5), warmth (1..5), rainSafe (bool), suede (bool), officeFriendly (bool), notes, rotationNeededCw (0|90|180|270 clockwise to stand garment upright), isDuplicateOf (previous cellLabel string like "#01" if same garment photographed in a burst, else null), isMultiItemPhoto (bool).`,
+    `cellLabel ("#01"..), name, brand (string|null), category (${VALID_CATEGORIES.join("|")}), subcategory, primaryColor, colorFamily (${VALID_COLORS.join("|")}), pattern (${VALID_PATTERNS.join("|")}), fabric, fitSilhouette (${VALID_SILHOUETTES.join("|")}), sleeveType ("long"|"short"|"sleeveless"|"na"), collarType, careLevel (${VALID_CARE_LEVELS.join("|")}), careTrack ("shirt"|"polo_tee"|"knitwear"|"wool_trousers"|"chinos"|"denim"|"blazer_suit"|"outerwear"|"footwear"), formality (1..5), warmth (1..5), rainSafe (bool), suede (bool), officeFriendly (bool), notes, rotationNeededCw (0|90|180|270 clockwise to stand garment upright), isDuplicateOf (previous cellLabel string like "#01" if same garment photographed in a burst, else null), isMultiItemPhoto (bool).`,
   ].join("\n");
 
   const started = Date.now();
@@ -504,6 +777,7 @@ export async function tagContactSheet(opts: {
         ? (parsed as { items: unknown[] }).items
         : [];
 
+    let fallbackCount = 0;
     for (let i = 0; i < opts.cells.length; i++) {
       const cell = opts.cells[i];
       const match =
@@ -511,19 +785,25 @@ export async function tagContactSheet(opts: {
           (row) =>
             row &&
             typeof row === "object" &&
-            String((row as Record<string, unknown>).cellLabel ?? (row as Record<string, unknown>).cell_label ?? "").trim() ===
-              cell.cellLabel
+            String(
+              (row as Record<string, unknown>).cellLabel ??
+                (row as Record<string, unknown>).cell_label ??
+                ""
+            ).trim() === cell.cellLabel
         ) || list[i];
 
       if (match && typeof match === "object") {
-        const zodRes = VlmTagItemSchema.safeParse(normalizeTagObject(match as Record<string, unknown>));
+        const zodRes = VlmTagItemSchema.safeParse(
+          normalizeTagObject(match as Record<string, unknown>)
+        );
         if (zodRes.success) {
           results.set(cell.cellLabel, { tag: zodRes.data, source: "vlm" });
           continue;
         }
       }
+      fallbackCount += 1;
       results.set(cell.cellLabel, {
-        tag: buildFallbackTag({ filename: cell.originalFilename }),
+        tag: buildFallbackTag({ filename: cell.originalFilename, stylePack: opts.stylePack }),
         source: "fallback",
       });
     }
@@ -534,26 +814,54 @@ export async function tagContactSheet(opts: {
       event: "vlm.sheet_tagged",
       ok: true,
       durationMs: Date.now() - started,
-      meta: { cellCount: opts.cells.length, model: settings.model },
+      meta: { cellCount: opts.cells.length, fallbackCount, model: settings.model },
     });
+
+    return {
+      tags: results,
+      modelUsed: settings.model,
+      fallbackCount,
+      error:
+        fallbackCount > 0
+          ? `${fallbackCount}/${opts.cells.length} cell(s) used fallback metadata`
+          : undefined,
+    };
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "VLM sheet tagging failed";
     logWarn({
       traceId: opts.traceId,
       category: "imgen.gateway",
       event: "vlm.sheet_fallback",
       ok: false,
       durationMs: Date.now() - started,
-      error: err instanceof Error ? err.message : "VLM sheet tagging failed",
+      error: errMsg,
+      meta: { model: settings.model },
     });
     for (const c of opts.cells) {
       results.set(c.cellLabel, {
-        tag: buildFallbackTag({ filename: c.originalFilename }),
+        tag: buildFallbackTag({ filename: c.originalFilename, stylePack: opts.stylePack }),
         source: "fallback",
       });
     }
+    return {
+      tags: results,
+      modelUsed: settings.model,
+      fallbackCount: opts.cells.length,
+      error: errMsg,
+    };
   }
+}
 
-  return results;
+export async function tagContactSheet(opts: {
+  sheetJpegBase64: string;
+  cells: Array<{ cellLabel: string; originalFilename: string; deltaFromPrevSec: number | null }>;
+  stylePack: StylePackId;
+  cfg: AppConfig;
+  tenant: AuthUser | null | undefined;
+  traceId?: string;
+}): Promise<Map<string, { tag: VlmGarmentTag; source: "vlm" | "fallback" }>> {
+  const outcome = await tagContactSheetDetailed(opts);
+  return outcome.tags;
 }
 
 export async function tagSingleGarment(opts: {
@@ -565,12 +873,19 @@ export async function tagSingleGarment(opts: {
   cfg: AppConfig;
   tenant: AuthUser | null | undefined;
   traceId?: string;
-}): Promise<{ tag: VlmGarmentTag; source: "vlm" | "fallback" }> {
-  const settings = resolveVlmSettings(opts.cfg, opts.tenant);
+}): Promise<{ tag: VlmGarmentTag; source: "vlm" | "fallback"; error?: string; modelUsed?: string }> {
+  const baseSettings = resolveVlmSettings(opts.cfg, opts.tenant);
+  const settings = await negotiateVlmModel(baseSettings);
   if (!settings.apiKey && settings.provider !== "cli_proxy_api") {
     return {
-      tag: buildFallbackTag({ filename: opts.filename, category: opts.hintCategory }),
+      tag: buildFallbackTag({
+        filename: opts.filename,
+        category: opts.hintCategory,
+        stylePack: opts.stylePack,
+      }),
       source: "fallback",
+      modelUsed: settings.model,
+      error: "No Vision AI gateway key configured",
     };
   }
 
@@ -579,12 +894,13 @@ export async function tagSingleGarment(opts: {
     buildStylePackPromptContext(opts.stylePack),
     opts.hintCategory ? `Category hint: ${opts.hintCategory}.` : "",
     "Return ONE strict JSON object with:",
-    `name, brand (string|null), category (${VALID_CATEGORIES.join("|")}), subcategory, primaryColor, colorFamily (${VALID_COLORS.join("|")}), pattern (${VALID_PATTERNS.join("|")}), fabric, fitSilhouette (${VALID_SILHOUETTES.join("|")}), sleeveType ("long"|"short"|"sleeveless"|"na"), collarType, careLevel (${VALID_CARE_LEVELS.join("|")}), careTrack, formality (1..5), warmth (1..5), rainSafe (bool), suede (bool), officeFriendly (bool), notes, rotationNeededCw (0|90|180|270), isDuplicateOf (null), isMultiItemPhoto (bool).`,
+    `name, brand (string|null), category (${VALID_CATEGORIES.join("|")}), subcategory, primaryColor, colorFamily (${VALID_COLORS.join("|")}), pattern (${VALID_PATTERNS.join("|")}), fabric, fitSilhouette (${VALID_SILHOUETTES.join("|")}), sleeveType ("long"|"short"|"sleeveless"|"na"), collarType, careLevel (${VALID_CARE_LEVELS.join("|")}), careTrack ("shirt"|"polo_tee"|"knitwear"|"wool_trousers"|"chinos"|"denim"|"blazer_suit"|"outerwear"|"footwear"), formality (1..5), warmth (1..5), rainSafe (bool), suede (bool), officeFriendly (bool), notes, rotationNeededCw (0|90|180|270), isDuplicateOf (null), isMultiItemPhoto (bool).`,
   ]
     .filter(Boolean)
     .join("\n");
 
   const started = Date.now();
+  let lastError: string | undefined;
   try {
     const parsed = await callVisionJsonGateway({
       settings,
@@ -593,7 +909,9 @@ export async function tagSingleGarment(opts: {
     });
     const obj = Array.isArray(parsed) ? parsed[0] : parsed;
     if (obj && typeof obj === "object") {
-      const zodRes = VlmTagItemSchema.safeParse(normalizeTagObject(obj as Record<string, unknown>));
+      const zodRes = VlmTagItemSchema.safeParse(
+        normalizeTagObject(obj as Record<string, unknown>)
+      );
       if (zodRes.success) {
         logInfo({
           traceId: opts.traceId,
@@ -603,22 +921,31 @@ export async function tagSingleGarment(opts: {
           durationMs: Date.now() - started,
           meta: { model: settings.model, category: zodRes.data.category },
         });
-        return { tag: zodRes.data, source: "vlm" };
+        return { tag: zodRes.data, source: "vlm", modelUsed: settings.model };
       }
     }
+    lastError = "Vision AI output did not match garment schema";
   } catch (err) {
+    lastError = err instanceof Error ? err.message : "VLM single garment tag failed";
     logWarn({
       traceId: opts.traceId,
       category: "imgen.gateway",
       event: "vlm.single_fallback",
       ok: false,
       durationMs: Date.now() - started,
-      error: err instanceof Error ? err.message : "VLM single garment tag failed",
+      error: lastError,
+      meta: { model: settings.model },
     });
   }
 
   return {
-    tag: buildFallbackTag({ filename: opts.filename, category: opts.hintCategory }),
+    tag: buildFallbackTag({
+      filename: opts.filename,
+      category: opts.hintCategory,
+      stylePack: opts.stylePack,
+    }),
     source: "fallback",
+    modelUsed: settings.model,
+    error: lastError,
   };
 }

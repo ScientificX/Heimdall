@@ -463,14 +463,32 @@ export function getAllGarments(): Garment[] {
 
 export function getBudgetForGarment(g: Garment) {
   const cfg = loadConfig();
-  const trackKey =
-    g.careTrack === "wool_trousers"
-      ? "wool_trousers"
-      : g.careTrack === "denim"
-        ? "denim"
-        : g.careTrack === "chinos"
-          ? "chinos"
-          : g.category;
+  let trackKey = g.category as string;
+  if (
+    g.careTrack === "wool_trousers" ||
+    g.careTrack === "denim" ||
+    g.careTrack === "chinos"
+  ) {
+    trackKey = g.careTrack;
+  } else if (g.category === "trousers" || g.category === "skirt") {
+    const subAndFabric = `${g.subcategory} ${g.fabric}`.toLowerCase();
+    if (subAndFabric.includes("jean") || subAndFabric.includes("denim")) {
+      trackKey = "denim";
+    } else if (
+      subAndFabric.includes("wool") ||
+      subAndFabric.includes("flannel") ||
+      subAndFabric.includes("tweed") ||
+      subAndFabric.includes("crepe") ||
+      subAndFabric.includes("tailored") ||
+      subAndFabric.includes("pleated")
+    ) {
+      trackKey = "wool_trousers";
+    } else {
+      trackKey = "chinos";
+    }
+  } else if (g.category === "dress_jumpsuit") {
+    trackKey = "chinos";
+  }
   const b = cfg.careBudgets[trackKey] || cfg.careBudgets[g.category] || {
     maxWears: 1,
     restHours: 0,

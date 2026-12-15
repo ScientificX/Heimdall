@@ -8,6 +8,7 @@ import { segmentAndOklchWithWorker } from "@/lib/enrichment-client";
 import { tagSingleGarment } from "@/lib/garment-tagger";
 import { createTraceId, logError, logInfo, logWarn } from "@/lib/logger";
 import { detectImageMagic, getMediaStore, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
+import { enqueueRetagItems } from "@/lib/retag-queue";
 import { runWithTenant } from "@/lib/tenant-context";
 import type {
   ColorFamily,
@@ -271,6 +272,20 @@ export async function POST(req: NextRequest) {
       };
 
       insertGarmentsBatch([garment]);
+      if (autoTag && vlmTag?.source === "fallback") {
+        await enqueueRetagItems(auth.user.slug, [
+          {
+            targetType: "committed_garment",
+            garmentId: garment.id,
+            name: garment.name,
+            originalFilename: file.name || fname,
+            currentCategory: garment.category,
+            currentSubcategory: garment.subcategory,
+            cardImage: garment.cardImage,
+            reason: vlmTag.error || "Fallback tag during single upload",
+          },
+        ]);
+      }
 
       logInfo({
         traceId,

@@ -23,6 +23,7 @@ interface TriptychQuotaPayload {
 interface StarterTriptychPanelProps {
   mode?: "onboarding" | "queue_hub";
   bakeQueueCount?: number;
+  refreshVersion?: number;
   onLookbooksGenerated?: () => Promise<void>;
   onOpenCalibrator?: (lane?: CalibrationLaneId) => void;
   onViewWardrobe?: () => void;
@@ -38,6 +39,7 @@ const LANE_SHORT_LABELS: Record<StyleLaneId, string> = {
 export function StarterTriptychPanel({
   mode = "onboarding",
   bakeQueueCount = 0,
+  refreshVersion = 0,
   onLookbooksGenerated,
   onOpenCalibrator,
   onViewWardrobe,
@@ -88,7 +90,7 @@ export function StarterTriptychPanel({
 
   useEffect(() => {
     void fetchTriptychState(tripletCount);
-  }, [fetchTriptychState, tripletCount]);
+  }, [fetchTriptychState, tripletCount, refreshVersion]);
 
   useEffect(() => {
     if (!isRunning) return;
@@ -454,6 +456,21 @@ export function StarterTriptychPanel({
                   </button>
                 )}
             </div>
+
+            {!loading &&
+              !isRunning &&
+              (!workerHealth?.ok ||
+                (quota ? !quota.canRender : false) ||
+                !preview ||
+                preview.tripletCount === 0) && (
+                <div className="text-[11px] text-[var(--signal-orange)]">
+                  {!workerHealth?.ok
+                    ? "CV Slicer sidecar (:8090) is offline — start enrichment-worker to bake triptychs."
+                    : quota && !quota.canRender
+                      ? quota.blockedReason || "0 shared credits remaining today (or configure BYOK in Settings)."
+                      : "Requires at least 3 combinable outfits (Top/One-Piece + Bottom + Footwear) in your closet — commit a batch or run Vision Re-Tag first."}
+                </div>
+              )}
 
             {onOpenCalibrator &&
               ((activeJob && activeJob.unlockedCalibrationLanes.length > 0) ||

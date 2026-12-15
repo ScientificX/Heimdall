@@ -19,7 +19,7 @@
   },
   "enrichment": {
     "workerUrl": "http://enrichment-worker:8090",
-    "vlmModel": "gemini-2.5-flash",
+    "vlmModel": "gemini-3-flash",
     "maxZipMb": 95,
     "onnxModel": "isnet-general-use",
     "onnxIdleUnloadSec": 120

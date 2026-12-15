@@ -24,6 +24,7 @@ import {
 import { generateRankedOutfits, solveFiveDayWeek } from "@/lib/engine";
 import { createTraceId, logEvent } from "@/lib/logger";
 import { getOpenSearchSinkStats } from "@/lib/opensearch-sink";
+import { getVisionRetagQueue } from "@/lib/retag-queue";
 import {
   buildCalibrationOverview,
   buildFormalityCombinationAudit,
@@ -107,6 +108,7 @@ export async function GET(req: NextRequest) {
         limit: 75,
         lockedIds,
         archivedFilter,
+        allowPinFallback: lockedIds.length > 0,
       });
       if (todaySolveCache.size > 96) {
         const oldest = todaySolveCache.keys().next().value;
@@ -240,6 +242,7 @@ export async function GET(req: NextRequest) {
         activeBakingHashes: isAdmin ? (syncedJobs?.activeHashes ?? []) : [],
         todayLiveRendersCount: getTodayLiveRendersCount(),
         bakeQueue: getBakeQueue(),
+        retagQueue: getVisionRetagQueue(auth.user.slug),
         archivedCombinations,
         formalityAudit,
         calibrationOverview,

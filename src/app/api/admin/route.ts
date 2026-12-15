@@ -259,7 +259,17 @@ export async function POST(req: NextRequest) {
       if (action === "update_global_image_gen") {
         const current = loadGlobalConfig();
         const incomingImg = (body.imageGen || {}) as Record<string, unknown>;
+        const incomingVlmModel =
+          typeof body.vlmModel === "string" ? body.vlmModel.trim() : "";
         const updated = saveGlobalConfig({
+          ...(incomingVlmModel
+            ? {
+                enrichment: {
+                  ...current.enrichment,
+                  vlmModel: incomingVlmModel,
+                },
+              }
+            : {}),
           integrations: {
             ...current.integrations,
             ...(typeof body.dailyAutoRenderCapDefault === "number"

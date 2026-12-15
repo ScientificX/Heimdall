@@ -41,10 +41,10 @@ CELL_HEIGHT = 680
 
 def _read_global_enrichment_config() -> dict[str, Any]:
     """Read shared enrichment config from mounted /app/config/global_config.json (or local repo data)."""
-    candidates = [
-        Path("/app/config/global_config.json"),
-        Path(__file__).resolve().parents[2] / "data" / "system" / "global_config.json",
-    ]
+    candidates: list[Path] = [Path("/app/config/global_config.json")]
+    here = Path(__file__).resolve()
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "data" / "system" / "global_config.json")
     for p in candidates:
         try:
             if p.is_file():

@@ -376,3 +376,12 @@ def test_global_config_enrichment_hydration(monkeypatch: pytest.MonkeyPatch) -> 
     mgr = OnnxSessionManager()
     assert mgr.model_name == "u2net_cloth_seg"
     assert mgr.idle_unload_sec == 120.0
+
+
+def test_read_global_enrichment_config_shallow_container_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pipeline
+
+    # Inside Docker container, __file__ is /app/pipeline.py (len(parents) == 2 -> no parents[2])
+    monkeypatch.setattr(pipeline, "__file__", "/app/pipeline.py")
+    cfg = pipeline._read_global_enrichment_config()
+    assert isinstance(cfg, dict)

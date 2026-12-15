@@ -54,6 +54,7 @@ infra/terraform/*.tfstate
 infra/terraform/*.tfstate.*
 infra/terraform/*.tfplan
 infra/terraform/*.tfvars
+infra/terraform/*.tfvars.json
 !infra/terraform/*.tfvars.example
 infra/terraform/backend.local.hcl
 infra/terraform/.state_passphrase

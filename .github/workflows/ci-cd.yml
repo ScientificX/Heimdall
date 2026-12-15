@@ -302,13 +302,20 @@ jobs:
           CI_GHCR_USERNAME: ${{ github.actor }}
           CI_GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          umask 077
           SHM_DIR="/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"
           python3 infra/ansible/scripts/prepare-tofu-from-vault.py \
             --emit-config \
             --shm-dir "$SHM_DIR"
 
+          # Copy to *.auto.tfvars.json + export TF_VAR_state_passphrase so `tofu init`, `tofu apply`,
+          # and `tofu output` all evaluate the OpenTofu `encryption {}` block seamlessly.
+          cp "${SHM_DIR}/prod.tfvars.json" infra/terraform/prod.auto.tfvars.json
+          chmod 600 infra/terraform/prod.auto.tfvars.json
+          export TF_VAR_state_passphrase="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state_passphrase"])' "${SHM_DIR}/prod.tfvars.json")"
+
           tofu -chdir=infra/terraform init -input=false -backend-config="${SHM_DIR}/backend.hcl"
-          tofu -chdir=infra/terraform apply -input=false -auto-approve -var-file="${SHM_DIR}/prod.tfvars.json"
+          tofu -chdir=infra/terraform apply -input=false -auto-approve
 
           tofu -chdir=infra/terraform output -json | python3 infra/ansible/scripts/prepare-tofu-from-vault.py \
             --merge-outputs \
@@ -370,4 +377,4 @@ jobs:
 
       - name: Shred ephemeral /dev/shm credentials
         if: always()
-        run: rm -rf "/dev/shm/heimdall-cd-${GITHUB_RUN_ID}"
+        run: rm -rf "/dev/shm/heimdall-cd-${GITHUB_RUN_ID}" infra/terraform/prod.auto.tfvars.json

@@ -109,7 +109,6 @@ uat-down: ## Stop Lima UAT VM and local OCI registry container
 uat-status: ## Show UAT VM, local registry container, and endpoint HTTP status codes
 	./infra/uat/uat-ctl.sh status
 
-uat-hook-install: ## Install opt-in .git/hooks/pre-push hook that runs 'make uat' before git push
-	@printf '#!/usr/bin/env bash\nset -euo pipefail\necho "==> Running pre-push UAT CI/CD verification (make uat)..."\nexec make uat\n' > .git/hooks/pre-push
-	@chmod +x .git/hooks/pre-push
-	@echo "Installed .git/hooks/pre-push (runs 'make uat' on git push). Remove anytime with: rm -f .git/hooks/pre-push"
+uat-hook-install: ## Install .git/hooks/pre-push hook that runs 'make uat' when pushing to main
+	@install -m 0755 scripts/git-hooks/pre-push .git/hooks/pre-push
+	@echo "Installed .git/hooks/pre-push (runs 'make uat' on push to main). Remove anytime with: rm -f .git/hooks/pre-push"

@@ -429,10 +429,10 @@ Standalone & day-to-day targets:
 
 ### 9.4 Opt-In Pre-Push Hook
 
-To require `make uat` automatically before every `git push`:
+To automatically run `make uat` before pushes targeting `main` (feature branches are skipped):
 
 ```bash
 make uat-hook-install
 ```
 
-This creates an executable `.git/hooks/pre-push` script invoking `make uat`. Remove it anytime with `rm -f .git/hooks/pre-push`.
+This installs `scripts/git-hooks/pre-push` to `.git/hooks/pre-push`. In an emergency, bypass once with `SKIP_UAT=1 git push` or `git push --no-verify`, or remove it anytime with `rm -f .git/hooks/pre-push`.

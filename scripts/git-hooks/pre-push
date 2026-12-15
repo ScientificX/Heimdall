@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+
+if [[ "${SKIP_UAT:-0}" == "1" ]]; then
+  echo "==> SKIP_UAT=1 set; skipping pre-push UAT verification."
+  exit 0
+fi
+
+zero_sha="0000000000000000000000000000000000000000"
+pushing_main="false"
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -n "${remote_ref:-}" || -n "${local_ref:-}" ]] || continue
+  if [[ "${remote_ref}" == "refs/heads/main" || "${local_ref}" == "refs/heads/main" ]]; then
+    if [[ "${local_sha}" != "${zero_sha}" ]]; then
+      pushing_main="true"
+    fi
+  fi
+done
+
+if [[ "${pushing_main}" != "true" ]]; then
+  exit 0
+fi
+
+echo "==> Push to main detected — running UAT CI/CD verification (make uat)..."
+echo "    (Emergency bypass: SKIP_UAT=1 git push  or  git push --no-verify)"
+exec make uat </dev/null

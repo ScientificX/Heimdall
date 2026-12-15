@@ -2,7 +2,7 @@
 - name: Determine CLIProxyAPI release architecture
   when: manage_cliproxy | default(true) | bool
   ansible.builtin.set_fact:
-    cliproxy_arch: "{{ 'amd64' if ansible_architecture == 'x86_64' else ('arm64' if ansible_architecture in ['aarch64', 'arm64'] else ansible_architecture) }}"
+    cliproxy_arch: "{{ 'amd64' if ansible_architecture == 'x86_64' else ('aarch64' if ansible_architecture in ['aarch64', 'arm64'] else ansible_architecture) }}"
     cliproxy_home: "{{ '/root/.cli-proxy-api' if ansible_user == 'root' else (cliproxy_config_dir | default('/home/' ~ ansible_user ~ '/.cli-proxy-api')) }}"
 
 - name: Check whether /usr/local/bin/cliproxyapi is already installed

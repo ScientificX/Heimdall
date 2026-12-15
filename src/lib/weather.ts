@@ -5,10 +5,13 @@ import type { DailyForecastSummary, WeatherSlice } from "./types";
 const WEATHER_CACHE_GLOBAL = "__heimdallWeatherCacheMap";
 const MAX_WEATHER_CACHE_ENTRIES = 64;
 
-function getWeatherCache(): Map<string, { ts: number; days: DailyForecastSummary[] }> {
+const LIVE_WEATHER_TTL_MS = 15 * 60 * 1000;
+const FALLBACK_WEATHER_TTL_MS = 60 * 1000;
+
+function getWeatherCache(): Map<string, { ts: number; ttlMs: number; days: DailyForecastSummary[] }> {
   const g = globalThis as unknown as Record<
     string,
-    Map<string, { ts: number; days: DailyForecastSummary[] }> | undefined
+    Map<string, { ts: number; ttlMs: number; days: DailyForecastSummary[] }> | undefined
   >;
   if (!g[WEATHER_CACHE_GLOBAL]) {
     g[WEATHER_CACHE_GLOBAL] = new Map();
@@ -16,13 +19,13 @@ function getWeatherCache(): Map<string, { ts: number; days: DailyForecastSummary
   return g[WEATHER_CACHE_GLOBAL]!;
 }
 
-function setWeatherCache(key: string, days: DailyForecastSummary[]): void {
+function setWeatherCache(key: string, days: DailyForecastSummary[], ttlMs = LIVE_WEATHER_TTL_MS): void {
   const cache = getWeatherCache();
   if (cache.size >= MAX_WEATHER_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest) cache.delete(oldest);
   }
-  cache.set(key, { ts: Date.now(), days });
+  cache.set(key, { ts: Date.now(), ttlMs, days });
 }
 
 function summarizeSlice(
@@ -67,7 +70,8 @@ function buildFallbackForecast(officeTempC: number): DailyForecastSummary[] {
     const d = new Date(base);
     d.setDate(base.getDate() + idx);
     const dateStr = d.toISOString().slice(0, 10);
-    const dayName = idx === 0 ? "Today" : dayNames[d.getDay()];
+    const utcMidday = new Date(`${dateStr}T12:00:00Z`);
+    const dayName = idx === 0 ? "Today" : dayNames[utcMidday.getUTCDay()];
     const morningCommute = summarizeSlice("Morning Commute", [p.am], [p.am - 2], [p.rain], [p.mm], [p.wind]);
     const eveningReturn = summarizeSlice("Evening Return", [p.pm], [p.pm - 1.5], [p.rain], [p.mm * 0.6], [p.wind]);
     const officeIndoor: WeatherSlice = {
@@ -87,10 +91,10 @@ function buildFallbackForecast(officeTempC: number): DailyForecastSummary[] {
 
 export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[]> {
   const cfg = loadConfig();
-  const cacheKey = `${cfg.location.lat.toFixed(2)},${cfg.location.lon.toFixed(2)},${cfg.location.officeTempC},${cfg.commuteWindows.morningStartHour}-${cfg.commuteWindows.morningEndHour},${cfg.commuteWindows.eveningStartHour}-${cfg.commuteWindows.eveningEndHour}`;
+  const cacheKey = `${cfg.location.lat.toFixed(2)},${cfg.location.lon.toFixed(2)},${cfg.location.timezone},${cfg.location.officeTempC},${cfg.commuteWindows.morningStartHour}-${cfg.commuteWindows.morningEndHour},${cfg.commuteWindows.eveningStartHour}-${cfg.commuteWindows.eveningEndHour}`;
   const cache = getWeatherCache();
   const hit = cache.get(cacheKey);
-  if (hit && Date.now() - hit.ts < 15 * 60 * 1000) {
+  if (hit && Date.now() - hit.ts < hit.ttlMs) {
     return hit.days;
   }
 
@@ -103,13 +107,27 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
-    clearTimeout(timer);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    let data: {
+      hourly?: {
+        time?: string[];
+        temperature_2m?: number[];
+        apparent_temperature?: number[];
+        precipitation_probability?: number[];
+        precipitation?: number[];
+        wind_speed_10m?: number[];
+      };
+    };
+    try {
+      const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      data = await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
 
-    const times: string[] = data?.hourly?.time || [];
-    if (!times.length) throw new Error("Empty hourly array");
+    const hourly = data?.hourly;
+    const times: string[] = hourly?.time || [];
+    if (!hourly || !times.length) throw new Error("Empty hourly array");
 
     const byDate = new Map<string, number[]>();
     times.forEach((t, idx) => {
@@ -133,22 +151,22 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
       const amIdx = pickWindow(cfg.commuteWindows.morningStartHour, cfg.commuteWindows.morningEndHour);
       const pmIdx = pickWindow(cfg.commuteWindows.eveningStartHour, cfg.commuteWindows.eveningEndHour);
 
-      const mapArr = (arr: number[], idxs: number[]) => idxs.map((i) => Number(arr?.[i] ?? 0));
+      const mapArr = (arr: number[] | undefined, idxs: number[]) => idxs.map((i) => Number(arr?.[i] ?? 0));
       const morningCommute = summarizeSlice(
         "Morning Commute",
-        mapArr(data.hourly.temperature_2m, amIdx),
-        mapArr(data.hourly.apparent_temperature, amIdx),
-        mapArr(data.hourly.precipitation_probability, amIdx),
-        mapArr(data.hourly.precipitation, amIdx),
-        mapArr(data.hourly.wind_speed_10m, amIdx)
+        mapArr(hourly.temperature_2m, amIdx),
+        mapArr(hourly.apparent_temperature, amIdx),
+        mapArr(hourly.precipitation_probability, amIdx),
+        mapArr(hourly.precipitation, amIdx),
+        mapArr(hourly.wind_speed_10m, amIdx)
       );
       const eveningReturn = summarizeSlice(
         "Evening Return",
-        mapArr(data.hourly.temperature_2m, pmIdx),
-        mapArr(data.hourly.apparent_temperature, pmIdx),
-        mapArr(data.hourly.precipitation_probability, pmIdx),
-        mapArr(data.hourly.precipitation, pmIdx),
-        mapArr(data.hourly.wind_speed_10m, pmIdx)
+        mapArr(hourly.temperature_2m, pmIdx),
+        mapArr(hourly.apparent_temperature, pmIdx),
+        mapArr(hourly.precipitation_probability, pmIdx),
+        mapArr(hourly.precipitation, pmIdx),
+        mapArr(hourly.wind_speed_10m, pmIdx)
       );
       const officeIndoor: WeatherSlice = {
         label: "Heated Office",
@@ -168,10 +186,10 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
       const effectiveTempC =
         Math.round(((morningCommute.feelsLikeC + eveningReturn.feelsLikeC) / 2) * 10) / 10;
 
-      const parsedDate = new Date(`${dateStr}T12:00:00`);
+      const parsedDate = new Date(`${dateStr}T12:00:00Z`);
       days.push({
         date: dateStr,
-        dayName: dayIdx === 0 ? "Today" : dayNames[parsedDate.getDay()],
+        dayName: dayIdx === 0 ? "Today" : dayNames[parsedDate.getUTCDay()],
         morningCommute,
         officeIndoor,
         eveningReturn,
@@ -181,7 +199,7 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
       dayIdx++;
     }
 
-    setWeatherCache(cacheKey, days);
+    setWeatherCache(cacheKey, days, LIVE_WEATHER_TTL_MS);
     logInfo({
       category: "weather.sync",
       event: "forecast.live_fetched",
@@ -196,7 +214,7 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
     return days;
   } catch (err) {
     const fb = buildFallbackForecast(cfg.location.officeTempC);
-    setWeatherCache(cacheKey, fb);
+    setWeatherCache(cacheKey, fb, FALLBACK_WEATHER_TTL_MS);
     logWarn({
       category: "weather.sync",
       event: "forecast.fallback_used",

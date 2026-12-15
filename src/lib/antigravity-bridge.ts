@@ -860,7 +860,12 @@ export async function dispatchBakeToAntigravity(
 
   const { activeHashes } = await syncAntigravityJobs(traceId);
   const activeSet = new Set(activeHashes);
-  const eligible = items.filter((item) => !activeSet.has(item.signatureHash));
+  const seenEligible = new Set<string>();
+  const eligible = items.filter((item) => {
+    if (activeSet.has(item.signatureHash) || seenEligible.has(item.signatureHash)) return false;
+    seenEligible.add(item.signatureHash);
+    return true;
+  });
   const skippedHashes = items
     .filter((item) => activeSet.has(item.signatureHash))
     .map((item) => item.signatureHash);

@@ -205,6 +205,7 @@ export function ControlPlaneView({
 
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
   const [savedGeminiMsg, setSavedGeminiMsg] = useState(false);
+  const [savingGeminiKey, setSavingGeminiKey] = useState(false);
 
   const [profileDisplayName, setProfileDisplayName] = useState(config.userProfile.displayName);
   const [profileStylePack, setProfileStylePack] = useState<StylePackId>(config.userProfile.stylePack);
@@ -267,10 +268,18 @@ export function ControlPlaneView({
     setAppearanceNotes(config.userProfile.appearanceNotes);
     setBuildSummary(config.userProfile.buildSummary);
     setBackdropSetting(config.userProfile.backdropSetting);
-  }, [config.userProfile]);
+  }, [
+    config.userProfile.displayName,
+    config.userProfile.stylePack,
+    config.userProfile.subjectDescription,
+    config.userProfile.appearanceNotes,
+    config.userProfile.buildSummary,
+    config.userProfile.backdropSetting,
+  ]);
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
+    if (savingProfile) return;
     setSavingProfile(true);
     try {
       await onUpdateConfig({
@@ -292,6 +301,7 @@ export function ControlPlaneView({
 
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
+    if (pwBusy) return;
     setPwMsg(null);
     setPwErr(null);
     if (!curPassword || newPassword.length < 8) {
@@ -379,6 +389,8 @@ export function ControlPlaneView({
       setPhotoVersion((v) => v + 1);
       setPhotoMsg("Likeness photo removed.");
       await onProfilePhotoChanged?.();
+    } catch {
+      setPhotoErr("Network error removing likeness photo.");
     } finally {
       setPhotoUploading(false);
     }
@@ -642,7 +654,7 @@ export function ControlPlaneView({
           <div className="cap-strip">
             <span>USER.FLAGS // PERSONAL PREFERENCES</span>
             {isAdmin && isMultiUser ? (
-              <Link href="/admin?tab=gateway" className="hover:underline text-[var(--signal-primary-ink)]">
+              <Link href="/admin?tab=gateway" className="hover:underline text-[var(--ink-on-accent)]">
                 [ADMIN POLICIES PORTAL -&gt;]
               </Link>
             ) : (
@@ -1002,24 +1014,39 @@ export function ControlPlaneView({
                     />
                     <button
                       type="button"
+                      disabled={!geminiKeyInput.trim() || savingGeminiKey}
                       onClick={async () => {
-                        await onSaveApiKey(geminiKeyInput, "gemini", "user");
-                        setGeminiKeyInput("");
-                        setSavedGeminiMsg(true);
-                        setTimeout(() => setSavedGeminiMsg(false), 2200);
+                        const trimmed = geminiKeyInput.trim();
+                        if (!trimmed || savingGeminiKey) return;
+                        setSavingGeminiKey(true);
+                        try {
+                          await onSaveApiKey(trimmed, "gemini", "user");
+                          setGeminiKeyInput("");
+                          setSavedGeminiMsg(true);
+                          setTimeout(() => setSavedGeminiMsg(false), 2200);
+                        } finally {
+                          setSavingGeminiKey(false);
+                        }
                       }}
-                      className="action-cell action-cell--volt px-3 py-1.5 text-xs"
+                      className="action-cell action-cell--volt px-3 py-1.5 text-xs disabled:opacity-40"
                     >
-                      {savedGeminiMsg ? "[SAVED]" : "SAVE"}
+                      {savingGeminiKey ? "[SAVING...]" : savedGeminiMsg ? "[SAVED]" : "SAVE"}
                     </button>
                     {currentUser?.hasByokGeminiKey && (
                       <button
                         type="button"
+                        disabled={savingGeminiKey}
                         onClick={async () => {
-                          await onSaveApiKey("", "gemini", "user");
-                          setProbeResult(null);
+                          if (savingGeminiKey) return;
+                          setSavingGeminiKey(true);
+                          try {
+                            await onSaveApiKey("", "gemini", "user");
+                            setProbeResult(null);
+                          } finally {
+                            setSavingGeminiKey(false);
+                          }
                         }}
-                        className="action-cell action-cell--crimson px-2.5 py-1.5 text-xs"
+                        className="action-cell action-cell--crimson px-2.5 py-1.5 text-xs disabled:opacity-40"
                       >
                         CLEAR
                       </button>
@@ -1041,16 +1068,16 @@ export function ControlPlaneView({
                   <div className="flex items-center justify-between gap-2 font-semibold uppercase">
                     <span>
                       {probeResult.ok
-                        ? `CONNECTED (${probeResult.latencyMs}MS) · ${probeResult.models.length} MODELS`
+                        ? `CONNECTED (${probeResult.latencyMs}MS) · ${(probeResult.models || []).length} MODELS`
                         : "BYOK GEMINI CHECK FAILED"}
                     </span>
                     <span className="text-[10px] opacity-80 truncate">{probeResult.endpoint}</span>
                   </div>
                   {probeResult.error && <p className="text-[11px]">{probeResult.error}</p>}
                   {probeResult.warning && <p className="text-[11px]">{probeResult.warning}</p>}
-                  {probeResult.imageModels.length > 0 && canEditModel && (
+                  {(probeResult.imageModels || []).length > 0 && canEditModel && (
                     <div className="flex flex-wrap gap-1 pt-1">
-                      {probeResult.imageModels.map((m) => (
+                      {(probeResult.imageModels || []).map((m) => (
                         <button
                           key={m}
                           type="button"
@@ -1192,9 +1219,19 @@ export function ControlPlaneView({
                     <button
                       type="button"
                       onClick={async () => {
-                        const pLat = Number(latInput);
-                        const pLon = Number(lonInput);
-                        if (!cityInput.trim() || !Number.isFinite(pLat) || !Number.isFinite(pLon)) return;
+                        const pLat = latInput.trim() === "" ? Number.NaN : Number(latInput);
+                        const pLon = lonInput.trim() === "" ? Number.NaN : Number(lonInput);
+                        if (
+                          !cityInput.trim() ||
+                          !Number.isFinite(pLat) ||
+                          pLat < -90 ||
+                          pLat > 90 ||
+                          !Number.isFinite(pLon) ||
+                          pLon < -180 ||
+                          pLon > 180
+                        ) {
+                          return;
+                        }
                         await onUpdateConfig({
                           location: {
                             ...config.location,

@@ -93,9 +93,18 @@ function saveTriptychJobs(jobs: TriptychJobRecord[]): void {
   const p = getTriptychJobsPath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const trimmed = jobs.slice(0, MAX_STORED_TRIPTYCH_JOBS);
-  const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2), "utf8");
-  fs.renameSync(tmp, p);
+  const tmp = `${p}.tmp.${crypto.randomBytes(4).toString("hex")}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2), "utf8");
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
 }
 
 function upsertTriptychJob(job: TriptychJobRecord): TriptychJobRecord {
@@ -109,7 +118,7 @@ function upsertTriptychJob(job: TriptychJobRecord): TriptychJobRecord {
 }
 
 export async function hasTenantProfileRef(userSlug: string): Promise<boolean> {
-  const cfg = loadConfig();
+  const cfg = loadConfig(userSlug);
   const store = getMediaStore();
   const primaryRel = resolveUserProfileRefRelPath(cfg);
   if (await store.exists(userSlug, primaryRel)) return true;
@@ -122,7 +131,7 @@ export async function hasTenantProfileRef(userSlug: string): Promise<boolean> {
 async function readProfileRefImage(
   userSlug: string
 ): Promise<{ mimeType: string; data: string } | null> {
-  const cfg = loadConfig();
+  const cfg = loadConfig(userSlug);
   const store = getMediaStore();
   const candidates = [resolveUserProfileRefRelPath(cfg), "reference/profile_ref.jpg"];
   for (const rel of candidates) {
@@ -587,8 +596,9 @@ async function loadGarmentCutoutBase64(
         return obj.buffer.toString("base64");
       }
     } else if (apiUrl.startsWith("/placeholders/")) {
-      const pubPath = path.join(process.cwd(), "public", apiUrl);
-      if (fs.existsSync(pubPath)) {
+      const placeholdersRoot = path.resolve(process.cwd(), "public", "placeholders");
+      const pubPath = path.resolve(process.cwd(), "public", apiUrl.slice(1));
+      if (pubPath.startsWith(placeholdersRoot + path.sep) && fs.existsSync(pubPath)) {
         return fs.readFileSync(pubPath).toString("base64");
       }
     }

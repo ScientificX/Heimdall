@@ -218,8 +218,13 @@ function resolveScopedPath(baseDir: string, normalizedRelPath: string): string {
 async function atomicWriteFile(filePath: string, data: Buffer): Promise<void> {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp.${crypto.randomBytes(4).toString("hex")}`;
-  await fsp.writeFile(tmp, data);
-  await fsp.rename(tmp, filePath);
+  try {
+    await fsp.writeFile(tmp, data);
+    await fsp.rename(tmp, filePath);
+  } catch (err) {
+    await fsp.unlink(tmp).catch(() => {});
+    throw err;
+  }
 }
 
 function isS3NotFound(err: unknown): boolean {
@@ -533,13 +538,15 @@ export class R2MediaStore implements MediaStore {
   }
 
   async deleteObject(userSlug: string, relPath: string): Promise<void> {
-    const { r2Key, diskCachePath, cacheKey } = this.resolveTarget(userSlug, relPath);
+    const { r2Key, diskCachePath, userMirrorPath, cacheKey } = this.resolveTarget(userSlug, relPath);
     this.cache.delete(cacheKey);
     await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: r2Key }));
-    try {
-      await fsp.unlink(diskCachePath);
-    } catch {
-      // ignore missing cache file
+    for (const p of [diskCachePath, userMirrorPath]) {
+      try {
+        await fsp.unlink(p);
+      } catch {
+        // ignore missing local cache/mirror file
+      }
     }
   }
 
@@ -656,7 +663,12 @@ export function getMediaStore(): MediaStore {
     );
   }
   const r2Prefix = globalCfg.mediaStore.r2Prefix || "live";
-  const cacheKey = `r2:${creds.bucket}:${r2Prefix}:${creds.endpoint}:${creds.accessKeyId}:${globalCfg.mediaStore.ramCacheMaxMb}`;
+  const secretSig = crypto
+    .createHash("sha256")
+    .update(creds.secretAccessKey)
+    .digest("hex")
+    .slice(0, 12);
+  const cacheKey = `r2:${creds.bucket}:${r2Prefix}:${creds.region}:${creds.endpoint}:${creds.accessKeyId}:${secretSig}:${globalCfg.mediaStore.ramCacheMaxMb}`;
   const existing = g[STORE_SINGLETON_GLOBAL];
   if (existing && existing.key === cacheKey) return existing.store;
   const store = new R2MediaStore({

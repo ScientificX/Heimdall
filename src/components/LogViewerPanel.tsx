@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AppConfig,
   LogLevel,
@@ -86,6 +86,13 @@ export function LogViewerPanel({
   const [osSecretInput, setOsSecretInput] = useState("");
   const [secretStored, setSecretStored] = useState(hasOpenSearchSecret);
   const [savedSecretMsg, setSavedSecretMsg] = useState(false);
+  const savedSecretTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedSecretTimerRef.current) clearTimeout(savedSecretTimerRef.current);
+    };
+  }, []);
 
   const [osBusy, setOsBusy] = useState(false);
   const [osDiag, setOsDiag] = useState<{
@@ -273,11 +280,26 @@ export function LogViewerPanel({
           secretValue: osSecretInput,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        setOsDiag({
+          ok: false,
+          title: "OPENSEARCH SECRET UPDATE FAILED",
+          detail: json?.error || `HTTP ${res.status}`,
+        });
+        return;
+      }
       setSecretStored(Boolean(json.hasOpenSearchSecret));
       setOsSecretInput("");
       setSavedSecretMsg(true);
-      setTimeout(() => setSavedSecretMsg(false), 2200);
+      if (savedSecretTimerRef.current) clearTimeout(savedSecretTimerRef.current);
+      savedSecretTimerRef.current = setTimeout(() => setSavedSecretMsg(false), 2200);
+    } catch {
+      setOsDiag({
+        ok: false,
+        title: "OPENSEARCH SECRET UPDATE FAILED",
+        detail: "Network error saving OpenSearch credentials.",
+      });
     } finally {
       setOsBusy(false);
     }

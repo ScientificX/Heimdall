@@ -313,6 +313,20 @@ html, body {
   outline: none;
 }
 
+.action-cell--orange {
+  background-color: var(--bg-panel);
+  color: var(--signal-orange);
+  border-color: var(--signal-orange);
+}
+
+.action-cell--orange:hover:not(:disabled),
+.action-cell--orange:focus-visible {
+  background-color: var(--signal-orange);
+  color: var(--ink-on-orange);
+  border-color: var(--signal-orange);
+  outline: none;
+}
+
 .action-cell--light {
   background-color: var(--bg-polymer-light);
   color: var(--ink-on-light);

@@ -457,7 +457,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                         src: g.cutoutImage || g.cardImage,
                         alt: g.name,
                         title: g.name,
-                        subtitle: `${g.careTrack} · WEARS ${g.wearsSinceWash}/${g.maxWearsOverride ?? 2}`,
+                        subtitle: `${g.careTrack} · WEARS ${g.wearsSinceWash}${g.maxWearsOverride != null ? `/${g.maxWearsOverride}` : ""}`,
                         badge: "SYS.CARE // CLEAN SPECIMEN",
                         surface: "light",
                       })
@@ -475,7 +475,8 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                       {g.name}
                     </div>
                     <div className="text-[10px] uppercase tracking-[0.06em] text-[#4E5564] tabular-nums">
-                      WEARS {g.wearsSinceWash}/{g.maxWearsOverride ?? 2} · {g.careLevel}
+                      WEARS {g.wearsSinceWash}
+                      {g.maxWearsOverride != null ? `/${g.maxWearsOverride}` : ""} · {g.careLevel}
                     </div>
                     <div className="mt-1.5 flex items-center gap-1.5">
                       <button

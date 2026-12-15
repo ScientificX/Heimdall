@@ -7,8 +7,9 @@ import type { StylePackId } from "@/lib/types";
 
 interface InviteInfoResponse {
   ok: boolean;
-  valid: boolean;
+  valid?: boolean;
   reason?: string;
+  error?: string;
   label?: string;
   dailyRenderQuota?: number;
   expiresAt?: string;
@@ -119,6 +120,7 @@ export default function InviteRedeemPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
 
     const cleanName = displayName.trim();
@@ -140,10 +142,19 @@ export default function InviteRedeemPage() {
       return;
     }
 
-    const parsedLat = Number(lat);
-    const parsedLon = Number(lon);
-    if (!city.trim() || !Number.isFinite(parsedLat) || !Number.isFinite(parsedLon) || !timezone.trim()) {
-      setError("Enter a valid city, latitude, longitude, and timezone.");
+    const parsedLat = lat.trim() === "" ? Number.NaN : Number(lat);
+    const parsedLon = lon.trim() === "" ? Number.NaN : Number(lon);
+    if (
+      !city.trim() ||
+      !Number.isFinite(parsedLat) ||
+      parsedLat < -90 ||
+      parsedLat > 90 ||
+      !Number.isFinite(parsedLon) ||
+      parsedLon < -180 ||
+      parsedLon > 180 ||
+      !timezone.trim()
+    ) {
+      setError("Enter a valid city, latitude (-90..90), longitude (-180..180), and timezone.");
       return;
     }
 
@@ -213,7 +224,7 @@ export default function InviteRedeemPage() {
           ) : !inviteInfo?.valid ? (
             <div className="p-6 space-y-4">
               <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] p-3 text-xs text-[var(--signal-crimson)]">
-                INVITE UNAVAILABLE // {inviteInfo?.reason || "Invalid or expired invite code."}
+                INVITE UNAVAILABLE // {inviteInfo?.reason || inviteInfo?.error || "Invalid or expired invite code."}
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[var(--ink-secondary)]">ALREADY HAVE AN ACCOUNT?</span>

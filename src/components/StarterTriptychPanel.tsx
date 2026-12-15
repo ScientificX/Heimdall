@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import type {
   CalibrationLaneId,
@@ -62,15 +62,22 @@ export function StarterTriptychPanel({
   const activeJob = jobs[0] || null;
   const isRunning =
     activeJob?.status === "queued" || activeJob?.status === "running";
+  const stateReqSeqRef = useRef(0);
 
   const fetchTriptychState = useCallback(
     async (count = tripletCount) => {
+      const seq = ++stateReqSeqRef.current;
       try {
         const res = await fetch(`/api/triptych?triplets=${count}`, {
           cache: "no-store",
         });
-        if (res.status === 401) return;
-        const data = await res.json();
+        if (res.status === 401) {
+          window.location.assign("/login");
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (seq !== stateReqSeqRef.current) return;
         if (data?.ok) {
           setWorkerHealth(data.workerHealth || null);
           setHasProfileRef(Boolean(data.hasProfileRef));
@@ -82,7 +89,9 @@ export function StarterTriptychPanel({
       } catch {
         // ignore transient poll error
       } finally {
-        setLoading(false);
+        if (seq === stateReqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [tripletCount]
@@ -116,6 +125,10 @@ export function StarterTriptychPanel({
 
   async function handleProfilePhotoUpload(file: File | null) {
     if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setError("Likeness photo exceeds the 15 MB upload limit.");
+      return;
+    }
     setUploadingRef(true);
     setError(null);
     setNotice(null);
@@ -163,8 +176,9 @@ export function StarterTriptychPanel({
       if (data.job) {
         setJobs((prev) => [data.job, ...prev.filter((j) => j.jobId !== data.job.jobId)]);
       }
+      const actualCount = Number(data.job?.totalTriplets || tripletCount);
       setNotice(
-        `Dispatched ${tripletCount} triptych${tripletCount === 1 ? "" : "s"} (${tripletCount * 3} full-body 9:16 lookbooks for ${tripletCount} credit${tripletCount === 1 ? "" : "s"}).`
+        `Dispatched ${actualCount} triptych${actualCount === 1 ? "" : "s"} (${actualCount * 3} full-body 9:16 lookbooks for ${actualCount} credit${actualCount === 1 ? "" : "s"}).`
       );
     } catch {
       setError("Network error starting triptych baker.");
@@ -217,6 +231,8 @@ export function StarterTriptychPanel({
         return;
       }
       await fetchTriptychState(tripletCount);
+    } catch {
+      setError("Network error resuming triptych job.");
     } finally {
       setSubmitting(false);
     }
@@ -314,7 +330,11 @@ export function StarterTriptychPanel({
                     accept="image/jpeg,image/png,image/webp"
                     className="hidden"
                     disabled={uploadingRef}
-                    onChange={(e) => void handleProfilePhotoUpload(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      e.currentTarget.value = "";
+                      void handleProfilePhotoUpload(f);
+                    }}
                   />
                   <span>
                     {uploadingRef
@@ -477,7 +497,11 @@ export function StarterTriptychPanel({
                 (preview && preview.lanesReadyBefore.length > 0)) && (
                 <button
                   type="button"
-                  onClick={() => onOpenCalibrator(activeJob?.unlockedCalibrationLanes[0])}
+                  onClick={() =>
+                    onOpenCalibrator(
+                      activeJob?.unlockedCalibrationLanes[0] ?? preview?.lanesReadyBefore[0]
+                    )
+                  }
                   className="action-cell px-3.5 py-2 text-xs font-semibold"
                 >
                   <span>LAUNCH 30S TASTE CALIBRATION -&gt;</span>

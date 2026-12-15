@@ -303,6 +303,7 @@ function main() {
   fs.mkdirSync(fakeDataDir, { recursive: true });
   fs.symlinkSync(path.join(REPO_ROOT, "node_modules"), path.join(tmpRoot, "node_modules"), "dir");
 
+  let dbMod = null;
   try {
     execFileSync(
       TSC_BIN,
@@ -336,7 +337,7 @@ function main() {
       ? path.join(compileOut, "src/lib")
       : compileOut;
     const configMod = req(path.join(libDir, "config.js"));
-    const dbMod = req(path.join(libDir, "db.js"));
+    dbMod = req(path.join(libDir, "db.js"));
     const engineMod = req(path.join(libDir, "engine.js"));
     const triptychMod = req(path.join(libDir, "triptych-baker.js"));
 
@@ -540,18 +541,12 @@ function main() {
     console.log("[PASS] Unisex style-pack bridge archetypes & architectural scoring");
     console.log("ALL STYLE-PACK VERIFICATION CHECKS PASSED.");
   } finally {
-    dbModSafeClose(compileOut);
+    try {
+      dbMod?.closeAllTenantDbs?.();
+    } catch {
+      // ignore
+    }
     fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-}
-
-function dbModSafeClose(compileOut) {
-  try {
-    const req = createRequire(import.meta.url);
-    const dbMod = req(path.join(compileOut, "db.js"));
-    if (typeof dbMod.closeAllDbs === "function") dbMod.closeAllDbs();
-  } catch {
-    // ignore
   }
 }
 

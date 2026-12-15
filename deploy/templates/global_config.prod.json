@@ -5,6 +5,7 @@
     "r2Bucket": "heimdall",
     "r2Endpoint": "",
     "r2Region": "auto",
+    "r2Prefix": "live",
     "ramCacheMaxMb": 128
   },
   "auth": {

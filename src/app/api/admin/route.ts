@@ -5,6 +5,7 @@ import {
   deleteAllSessionsForUser,
   getTenantStorageStats,
   getTodayRenderUsage,
+  getUserById,
   listAllUsers,
   listInvites,
   requireAdminUser,
@@ -184,6 +185,9 @@ export async function POST(req: NextRequest) {
             { ok: false, error: "userId and password (>= 8 chars) required" },
             { status: 400 }
           );
+        }
+        if (!getUserById(userId)) {
+          return NextResponse.json({ ok: false, error: "User not found" }, { status: 404 });
         }
         updateUserPassword(userId, newPassword);
         deleteAllSessionsForUser(userId);

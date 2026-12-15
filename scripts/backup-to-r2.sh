@@ -289,10 +289,10 @@ fs.writeFileSync(manifestPath, content, { encoding: "utf8", mode: 0o600 });
 NODE
 
 if [[ "$SHA_MODE" == "sha256sum" ]]; then
-  (cd "$STAGING_DIR" && find . -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+  (cd "$STAGING_DIR" && find . -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum > SHA256SUMS)
   (cd "$STAGING_DIR" && sha256sum -c SHA256SUMS >/dev/null)
 else
-  (cd "$STAGING_DIR" && find . -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS)
+  (cd "$STAGING_DIR" && find . -type f ! -name 'SHA256SUMS' | sed 's|^\./||' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256 > SHA256SUMS)
   (cd "$STAGING_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null)
 fi
 

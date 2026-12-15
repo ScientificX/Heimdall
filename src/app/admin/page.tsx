@@ -264,8 +264,14 @@ export default function AdminPage() {
           },
         }),
       });
-      const json = (await res.json()) as GatewayProbeResult;
-      setSharedProbeResult(json);
+      const json = (await res.json().catch(() => null)) as GatewayProbeResult | null;
+      if (json) {
+        setSharedProbeResult(json);
+      } else {
+        setError(`Gateway probe failed (HTTP ${res.status})`);
+      }
+    } catch {
+      setError("Network error while probing shared gateway.");
     } finally {
       setProbingShared(false);
     }
@@ -273,12 +279,16 @@ export default function AdminPage() {
 
   async function handleMintInvite(e: React.FormEvent) {
     e.preventDefault();
+    if (busyAction === "create_invite") return;
+    const parsedQuota = Number.parseInt(inviteQuota, 10);
+    const parsedHours = Number.parseInt(inviteExpiryHours, 10);
+    const defaultQuota = data?.globalConfig.integrations.dailyAutoRenderCapDefault ?? 5;
     const res = await runAdminAction(
       {
         action: "create_invite",
         label: inviteLabel.trim(),
-        dailyRenderQuota: Number.parseInt(inviteQuota, 10) || 5,
-        expiresHours: Number.parseInt(inviteExpiryHours, 10) || 72,
+        dailyRenderQuota: Number.isNaN(parsedQuota) ? defaultQuota : parsedQuota,
+        expiresHours: Number.isNaN(parsedHours) ? 72 : parsedHours,
       },
       "create_invite"
     );
@@ -346,8 +356,11 @@ export default function AdminPage() {
             <button
               type="button"
               onClick={async () => {
-                await fetch("/api/auth/logout", { method: "POST" });
-                window.location.assign("/login");
+                try {
+                  await fetch("/api/auth/logout", { method: "POST" });
+                } finally {
+                  window.location.assign("/login");
+                }
               }}
               className="action-cell action-cell--crimson px-3 py-1.5 text-[11px]"
             >
@@ -524,9 +537,16 @@ export default function AdminPage() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await navigator.clipboard.writeText(latestInviteUrl);
-                          setCopiedInvite(true);
-                          setTimeout(() => setCopiedInvite(false), 2000);
+                          try {
+                            if (!navigator.clipboard?.writeText) {
+                              throw new Error("Clipboard unavailable");
+                            }
+                            await navigator.clipboard.writeText(latestInviteUrl);
+                            setCopiedInvite(true);
+                            setTimeout(() => setCopiedInvite(false), 2000);
+                          } catch {
+                            setError("Clipboard unavailable — copy the invite URL manually above.");
+                          }
                         }}
                         className="action-cell action-cell--volt px-3 py-1.5 text-[11px] shrink-0"
                       >
@@ -907,6 +927,7 @@ export default function AdminPage() {
                         <button
                           key={opt.id}
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={() =>
                             patchGlobalImageGen({ provider: opt.id }, undefined, `Shared provider set to ${opt.label}.`)
                           }
@@ -938,6 +959,7 @@ export default function AdminPage() {
                             />
                             <button
                               type="button"
+                              disabled={busyAction !== null}
                               onClick={() =>
                                 patchGlobalImageGen(
                                   { baseUrl: gwBaseUrlInput.trim() },
@@ -958,6 +980,7 @@ export default function AdminPage() {
                           </label>
                           <select
                             value={imgCfg.protocol}
+                            disabled={busyAction !== null}
                             onChange={(e) =>
                               patchGlobalImageGen({ protocol: e.target.value as ImageGenProtocol })
                             }
@@ -982,6 +1005,7 @@ export default function AdminPage() {
                         />
                         <button
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={() =>
                             gwModelInput.trim() &&
                             patchGlobalImageGen(
@@ -1000,6 +1024,7 @@ export default function AdminPage() {
                           <button
                             key={preset}
                             type="button"
+                            disabled={busyAction !== null}
                             onClick={() => {
                               setGwModelInput(preset);
                               patchGlobalImageGen({ model: preset }, undefined, `Set shared model to ${preset}.`);
@@ -1028,6 +1053,7 @@ export default function AdminPage() {
                         />
                         <button
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={async () => {
                             const nextM = vlmModelInput.trim();
                             if (!nextM) return;
@@ -1047,6 +1073,7 @@ export default function AdminPage() {
                           <button
                             key={preset}
                             type="button"
+                            disabled={busyAction !== null}
                             onClick={async () => {
                               setVlmModelInput(preset);
                               const res = await runAdminAction(
@@ -1082,6 +1109,7 @@ export default function AdminPage() {
                         />
                         <button
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={() => {
                             const n = Number.parseInt(gwDefaultCapInput, 10);
                             if (!Number.isNaN(n) && n >= 0 && n <= 100) {
@@ -1121,6 +1149,7 @@ export default function AdminPage() {
                         />
                         <button
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={async () => {
                             const res = await runAdminAction(
                               { action: "save_shared_api_key", keyType: "gemini", apiKey: sharedGeminiInput },
@@ -1161,6 +1190,7 @@ export default function AdminPage() {
                         />
                         <button
                           type="button"
+                          disabled={busyAction !== null}
                           onClick={async () => {
                             const res = await runAdminAction(
                               {
@@ -1196,16 +1226,16 @@ export default function AdminPage() {
                       <div className="flex items-center justify-between gap-2 font-semibold uppercase">
                         <span>
                           {sharedProbeResult.ok
-                            ? `CONNECTED (${sharedProbeResult.latencyMs}MS) · ${sharedProbeResult.models.length} MODELS`
+                            ? `CONNECTED (${sharedProbeResult.latencyMs}MS) · ${(sharedProbeResult.models || []).length} MODELS`
                             : "SHARED GATEWAY FAILED"}
                         </span>
                         <span className="text-[10px] opacity-80 truncate">{sharedProbeResult.endpoint}</span>
                       </div>
                       {sharedProbeResult.error && <p className="text-[11px]">{sharedProbeResult.error}</p>}
                       {sharedProbeResult.warning && <p className="text-[11px]">{sharedProbeResult.warning}</p>}
-                      {sharedProbeResult.imageModels.length > 0 && (
+                      {(sharedProbeResult.imageModels || []).length > 0 && (
                         <div className="flex flex-wrap gap-1 pt-1">
-                          {sharedProbeResult.imageModels.map((m) => (
+                          {(sharedProbeResult.imageModels || []).map((m) => (
                             <button
                               key={m}
                               type="button"

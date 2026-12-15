@@ -110,8 +110,18 @@ export async function POST(req: NextRequest) {
     let action = "unknown";
 
     try {
-      const body = await req.json();
-      action = String(body?.action || "");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let body: Record<string, any>;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        body = (await req.json()) as Record<string, any>;
+      } catch {
+        return jsonTraced({ ok: false, error: "Invalid JSON body", traceId }, traceId, 400);
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return jsonTraced({ ok: false, error: "JSON object body is required", traceId }, traceId, 400);
+      }
+      action = String(body.action || "");
 
     if (action === "wear_outfit") {
       const garmentIds = Array.isArray(body.garmentIds) ? body.garmentIds : [];
@@ -299,13 +309,16 @@ export async function POST(req: NextRequest) {
           );
         }
       }
+      if (typeof body.apiKey !== "string") {
+        return jsonTraced({ ok: false, error: "apiKey string is required", traceId }, traceId, 400);
+      }
       const scope: "user" | "system" =
         body.scope === "system" && auth.user.role === "admin" ? "system" : "user";
-      const hasValue = Boolean(String(body.apiKey || "").trim());
+      const hasValue = Boolean(body.apiKey.trim());
       if (keyType === "cli_proxy") {
-        saveCliProxyApiKey(String(body.apiKey || ""), scope);
+        saveCliProxyApiKey(body.apiKey, scope);
       } else {
-        saveGeminiApiKey(String(body.apiKey || ""), scope);
+        saveGeminiApiKey(body.apiKey, scope);
       }
       logInfo({
         traceId,
@@ -594,12 +607,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "simulate_purchase") {
+      if (!body.candidate || typeof body.candidate !== "object" || Array.isArray(body.candidate)) {
+        return jsonTraced({ ok: false, error: "candidate object is required", traceId }, traceId, 400);
+      }
       const garments = getAllGarments();
       const forecasts = await getFiveDayCommuteForecast();
       const affinity = getPairwiseAffinityMap();
       const lookbooks = getAllLookbooks();
       const sim = simulatePurchaseUnlock(garments, body.candidate, forecasts[0], affinity, lookbooks);
-      return NextResponse.json({ ok: true, simulation: sim });
+      return jsonTraced({ ok: true, simulation: sim, traceId }, traceId);
     }
 
     if (action === "generate_live_lookbook") {
@@ -1213,6 +1229,7 @@ export async function POST(req: NextRequest) {
     return jsonTraced({ ok: false, error: "Unknown action", traceId }, traceId, 400);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : "Server error";
+    const isClientErr = err instanceof Error && err.name === "ZodError";
     logError({
       traceId,
       category: "http.api",
@@ -1222,7 +1239,7 @@ export async function POST(req: NextRequest) {
       error: errMsg,
       meta: { action },
     });
-    return jsonTraced({ ok: false, error: errMsg, traceId }, traceId, 500);
+    return jsonTraced({ ok: false, error: errMsg, traceId }, traceId, isClientErr ? 400 : 500);
   }
   });
 }

@@ -30,7 +30,8 @@ export function OutfitRenderActions({
   compact = false,
   className = "",
 }: OutfitRenderActionsProps) {
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<"render" | "queue" | null>(null);
+  const busy = busyAction !== null;
 
   if (outfit.lookbookImage || outfit.garmentIds.includes("sim_candidate")) {
     return null;
@@ -51,11 +52,11 @@ export function OutfitRenderActions({
           type="button"
           disabled={busy || isBakingInAntigravity}
           onClick={async () => {
-            setBusy(true);
+            setBusyAction("render");
             try {
               await directRenderHandler(outfit);
             } finally {
-              setBusy(false);
+              setBusyAction(null);
             }
           }}
           title="Push directly to imgen without adding to queue"
@@ -65,7 +66,7 @@ export function OutfitRenderActions({
         >
           {isBakingInAntigravity
             ? "[BAKING IN AG...]"
-            : busy
+            : busyAction === "render"
               ? "[RENDERING...]"
               : "RENDER NOW ->"}
         </button>
@@ -76,11 +77,11 @@ export function OutfitRenderActions({
           type="button"
           disabled={busy || isQueuedForBake || isBakingInAntigravity}
           onClick={async () => {
-            setBusy(true);
+            setBusyAction("queue");
             try {
               await onQueueForBake(outfit);
             } finally {
-              setBusy(false);
+              setBusyAction(null);
             }
           }}
           className={`${showDirectRender ? "" : "w-full"} action-cell justify-center whitespace-nowrap ${

@@ -253,9 +253,10 @@ export function readLocalLogsForDate(dateStr?: string, userId?: string): Structu
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
-          const parsed = JSON.parse(line) as StructuredLogEntry;
+          const parsed = JSON.parse(line) as Partial<StructuredLogEntry>;
+          if (!parsed || typeof parsed["@timestamp"] !== "string") continue;
           if (userId && parsed.userId !== userId) continue;
-          entries.push(parsed);
+          entries.push(parsed as StructuredLogEntry);
         } catch {
           // skip malformed line
         }

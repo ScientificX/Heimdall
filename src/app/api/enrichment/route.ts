@@ -248,6 +248,9 @@ export async function POST(req: NextRequest) {
         if (!itemId) {
           return NextResponse.json({ ok: false, error: "itemId is required", traceId }, { status: 400 });
         }
+        if (![0, 90, 180, 270, -90, -180, -270].includes(deltaCw)) {
+          return NextResponse.json({ ok: false, error: "Invalid rotation angle", traceId }, { status: 400 });
+        }
         const job = await rotateEnrichmentItem(auth.user, jobId, itemId, deltaCw);
         return NextResponse.json({ ok: true, job, traceId });
       }

@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any, Literal, Optional
 import zipfile
+import zlib
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
@@ -28,6 +29,7 @@ Image.MAX_IMAGE_PIXELS = 45_000_000
 MAX_ZIP_BYTES = 95 * 1024 * 1024
 MAX_ZIP_ENTRY_BYTES = 15 * 1024 * 1024
 MAX_ZIP_UNCOMPRESSED_BYTES = 300 * 1024 * 1024
+MAX_ZIP_ENTRIES = 500
 MAX_BATCH_ITEMS = 60
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
@@ -73,8 +75,11 @@ class OnnxSessionManager:
         if idle_unload_sec is not None:
             self.idle_unload_sec = float(idle_unload_sec)
         elif os.getenv("ONNX_IDLE_UNLOAD_SEC"):
-            self.idle_unload_sec = float(os.getenv("ONNX_IDLE_UNLOAD_SEC", "180"))
-        elif isinstance(cfg_unload, (int, float)) and cfg_unload > 0:
+            try:
+                self.idle_unload_sec = float(os.getenv("ONNX_IDLE_UNLOAD_SEC", "180"))
+            except ValueError:
+                self.idle_unload_sec = 180.0
+        elif isinstance(cfg_unload, (int, float)) and not isinstance(cfg_unload, bool) and cfg_unload > 0:
             self.idle_unload_sec = float(cfg_unload)
         else:
             self.idle_unload_sec = 180.0
@@ -166,7 +171,14 @@ def _extract_exif_timestamp(img: Image.Image) -> tuple[Optional[float], Optional
         exif = img.getexif()
         if not exif:
             return None, None
-        raw = exif.get(36867) or exif.get(36868) or exif.get(306)
+        exif_ifd = exif.get_ifd(0x8769) or {}
+        raw = (
+            exif_ifd.get(36867)
+            or exif_ifd.get(36868)
+            or exif.get(36867)
+            or exif.get(36868)
+            or exif.get(306)
+        )
         if not raw:
             return None, None
         text = str(raw).strip()
@@ -204,6 +216,19 @@ def apply_cw_rotation(img: Image.Image, rotation_cw: int) -> Image.Image:
     return img
 
 
+def _to_opaque_rgb(
+    img: Image.Image, bg_rgb: tuple[int, int, int] = (242, 244, 240)
+) -> Image.Image:
+    if img.mode in ("RGBA", "LA", "PA") or (
+        img.mode == "P" and "transparency" in img.info
+    ):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, bg_rgb)
+        bg.paste(rgba, mask=rgba.getchannel("A"))
+        return bg
+    return img.convert("RGB")
+
+
 def normalize_image_bytes(
     raw_bytes: bytes,
     filename: str = "upload.jpg",
@@ -212,26 +237,17 @@ def normalize_image_bytes(
     """Apply EXIF transposition, convert to RGB, thumbnail <= max_edge, and encode WebP."""
     with Image.open(io.BytesIO(raw_bytes)) as opened:
         captured_ts, captured_iso = _extract_exif_timestamp(opened)
-        transposed = ImageOps.exif_transpose(opened)
-        if transposed.mode in ("RGBA", "LA") or (
-            transposed.mode == "P" and "transparency" in transposed.info
-        ):
-            rgba = transposed.convert("RGBA")
-            bg = Image.new("RGB", rgba.size, (242, 244, 240))
-            bg.paste(rgba, mask=rgba.split()[3])
-            rgb = bg
-        else:
-            rgb = transposed.convert("RGB")
-        rgb.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
-        webp_bytes = _encode_webp(rgb, quality=86)
-        return {
-            "filename": filename,
-            "width": rgb.width,
-            "height": rgb.height,
-            "webpBytes": webp_bytes,
-            "capturedTs": captured_ts,
-            "capturedAtIso": captured_iso,
-        }
+        rgb = _to_opaque_rgb(ImageOps.exif_transpose(opened))
+    rgb.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    webp_bytes = _encode_webp(rgb, quality=86)
+    return {
+        "filename": filename,
+        "width": rgb.width,
+        "height": rgb.height,
+        "webpBytes": webp_bytes,
+        "capturedTs": captured_ts,
+        "capturedAtIso": captured_iso,
+    }
 
 
 def extract_zip_images(zip_bytes: bytes, max_items: int = MAX_BATCH_ITEMS) -> list[tuple[str, bytes]]:
@@ -254,8 +270,14 @@ def extract_zip_images(zip_bytes: bytes, max_items: int = MAX_BATCH_ITEMS) -> li
         raise ValueError("Uploaded file is not a valid ZIP archive") from exc
 
     with zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(f"ZIP archive exceeds maximum of {MAX_ZIP_ENTRIES} entries")
+        for info in infos:
             if info.is_dir():
+                continue
+            # Skip Unix symlink entries
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
                 continue
             raw_name = info.filename.replace("\\", "/")
             if raw_name.startswith("/") or ":" in raw_name.split("/")[0]:
@@ -276,8 +298,11 @@ def extract_zip_images(zip_bytes: bytes, max_items: int = MAX_BATCH_ITEMS) -> li
                     f"Image '{posix.name}' exceeds {MAX_ZIP_ENTRY_BYTES // (1024 * 1024)} MB entry limit"
                 )
 
-            with zf.open(info, "r") as handle:
-                chunk = handle.read(MAX_ZIP_ENTRY_BYTES + 1)
+            try:
+                with zf.open(info, "r") as handle:
+                    chunk = handle.read(MAX_ZIP_ENTRY_BYTES + 1)
+            except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError) as exc:
+                raise ValueError(f"Unable to decompress ZIP entry '{posix.name}'") from exc
             if len(chunk) > MAX_ZIP_ENTRY_BYTES:
                 raise ValueError(f"Image '{posix.name}' exceeds decompressed 15 MB limit")
 
@@ -337,7 +362,7 @@ def build_contact_sheets(
         items_out.append(
             {
                 "itemId": item_id,
-                "originalFilename": Path(item["filename"]).name,
+                "originalFilename": PurePosixPath(str(item["filename"]).replace("\\", "/")).name or "upload.jpg",
                 "sheetIndex": sheet_index,
                 "cellLabel": cell_label,
                 "capturedAtIso": item["capturedAtIso"],
@@ -660,7 +685,7 @@ def _frame_studio_cutout(rgba: Image.Image) -> tuple[Image.Image, float]:
     canvas = Image.new("RGBA", (STUDIO_WIDTH, STUDIO_HEIGHT), (0, 0, 0, 0))
     ox = (STUDIO_WIDTH - new_w) // 2
     oy = (STUDIO_HEIGHT - new_h) // 2
-    canvas.paste(resized, (ox, oy), resized)
+    canvas.alpha_composite(resized, (ox, oy))
     return canvas, fg_ratio
 
 
@@ -752,69 +777,70 @@ def segment_and_extract_oklch(
     Rotate (if needed), normalize card WebP, generate transparent 800x960 studio cutout
     via ONNX rembg or OKLab border matte, and extract 4-iter eroded 3-cluster OKLCH swatches.
     """
+    if max_edge < 320 or max_edge > 2048:
+        raise ValueError("maxEdge must be 320..2048")
+
     with Image.open(io.BytesIO(image_bytes)) as opened:
-        rgb = ImageOps.exif_transpose(opened).convert("RGB")
-        if rotation_cw % 360 != 0:
-            rgb = apply_cw_rotation(rgb, rotation_cw)
-        rgb.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
-        card_bytes = _encode_webp(rgb, quality=86)
+        rgb = _to_opaque_rgb(ImageOps.exif_transpose(opened))
 
-        segmented = False
-        used_method = "none"
-        fg_ratio = 0.0
-        cutout_img: Image.Image = rgb
+    if rotation_cw % 360 != 0:
+        rgb = apply_cw_rotation(rgb, rotation_cw)
+    rgb.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    card_bytes = _encode_webp(rgb, quality=86)
 
-        if method in ("auto", "onnx"):
-            session = onnx_manager.get_session()
-            if session is not None:
-                try:
-                    from rembg import remove  # type: ignore
+    segmented = False
+    used_method = "none"
+    fg_ratio = 0.0
+    cutout_img: Image.Image = rgb
 
-                    png_buf = io.BytesIO()
-                    rgb.save(png_buf, format="PNG")
-                    rembg_out = remove(png_buf.getvalue(), session=session)
-                    with Image.open(io.BytesIO(rembg_out)) as seg_im:
-                        rgba_onnx = seg_im.convert("RGBA")
-                    rgba_onnx, hardened_ok = _harden_onnx_alpha(rgba_onnx)
-                    if hardened_ok:
-                        framed_onnx, ratio_onnx = _frame_studio_cutout(rgba_onnx)
-                        if 0.03 < ratio_onnx < 0.96:
-                            cutout_img = framed_onnx
-                            fg_ratio = ratio_onnx
-                            segmented = True
-                            used_method = "onnx"
-                except Exception:
-                    pass
+    if method in ("auto", "onnx"):
+        session = onnx_manager.get_session()
+        if session is not None:
+            try:
+                from rembg import remove  # type: ignore
 
-        if not segmented and method in ("auto", "oklab"):
-            rgba_oklab = oklab_border_matte(rgb)
-            framed_oklab, ratio_oklab = _frame_studio_cutout(rgba_oklab)
-            if 0.03 < ratio_oklab < 0.96:
-                cutout_img = framed_oklab
-                fg_ratio = ratio_oklab
-                segmented = True
-                used_method = "oklab"
+                rembg_out = remove(rgb, session=session)
+                rgba_onnx = rembg_out.convert("RGBA")
+                rgba_onnx, hardened_ok = _harden_onnx_alpha(rgba_onnx)
+                if hardened_ok:
+                    framed_onnx, ratio_onnx = _frame_studio_cutout(rgba_onnx)
+                    if 0.03 < ratio_onnx < 0.96:
+                        cutout_img = framed_onnx
+                        fg_ratio = ratio_onnx
+                        segmented = True
+                        used_method = "onnx"
+            except Exception:
+                pass
 
-        if not segmented:
-            # Unsegmented safe fallback preserves usable card visual as cutout
-            fg_ratio = 1.0
-            cutout_img = rgb
+    if not segmented and method in ("auto", "oklab"):
+        rgba_oklab = oklab_border_matte(rgb)
+        framed_oklab, ratio_oklab = _frame_studio_cutout(rgba_oklab)
+        if 0.03 < ratio_oklab < 0.96:
+            cutout_img = framed_oklab
+            fg_ratio = ratio_oklab
+            segmented = True
+            used_method = "oklab"
 
-        cutout_bytes = _encode_webp(cutout_img, quality=88)
-        swatch_info = extract_oklch_swatches(cutout_img, segmented=segmented)
+    if not segmented:
+        # Unsegmented safe fallback preserves usable card visual as cutout
+        fg_ratio = 1.0
+        cutout_img = rgb
 
-        return {
-            "segmented": segmented,
-            "segmentationMethod": used_method,
-            "fgRatio": round(fg_ratio, 4),
-            "cardWidth": rgb.width,
-            "cardHeight": rgb.height,
-            "cutoutWidth": cutout_img.width,
-            "cutoutHeight": cutout_img.height,
-            "cardWebpBase64": base64.b64encode(card_bytes).decode("ascii"),
-            "cutoutWebpBase64": base64.b64encode(cutout_bytes).decode("ascii"),
-            **swatch_info,
-        }
+    cutout_bytes = _encode_webp(cutout_img, quality=88)
+    swatch_info = extract_oklch_swatches(cutout_img, segmented=segmented)
+
+    return {
+        "segmented": segmented,
+        "segmentationMethod": used_method,
+        "fgRatio": round(fg_ratio, 4),
+        "cardWidth": rgb.width,
+        "cardHeight": rgb.height,
+        "cutoutWidth": cutout_img.width,
+        "cutoutHeight": cutout_img.height,
+        "cardWebpBase64": base64.b64encode(card_bytes).decode("ascii"),
+        "cutoutWebpBase64": base64.b64encode(cutout_bytes).decode("ascii"),
+        **swatch_info,
+    }
 
 
 def _crop_visible_alpha_bbox(rgba: Image.Image, pad: int = 8) -> Image.Image:
@@ -867,6 +893,8 @@ def compose_triptych_recipe(
     pad_y = max(10, int(round(canvas_height * 0.012)))
 
     for idx, panel in enumerate(panels):
+        if not isinstance(panel, dict):
+            raise ValueError(f"Panel {idx + 1} must be an object")
         col_x0, col_x1 = col_spans[idx]
         col_w = max(40, col_x1 - col_x0)
 
@@ -884,23 +912,31 @@ def compose_triptych_recipe(
             raw_items = raw_items[:6]
 
         decoded_tiles: list[tuple[Image.Image, str]] = []
+        max_b64_len = (MAX_ZIP_ENTRY_BYTES * 4) // 3 + 4
         for item in raw_items:
-            b64 = str((item or {}).get("imageBase64") or "").strip()
+            if not isinstance(item, dict):
+                continue
+            b64 = str(item.get("imageBase64") or "").strip()
             if not b64:
                 continue
+            if len(b64) > max_b64_len:
+                raise ValueError(f"Panel {idx + 1} garment image exceeds 15 MB limit")
             raw_bytes = base64.b64decode(b64)
+            if len(raw_bytes) > MAX_ZIP_ENTRY_BYTES:
+                raise ValueError(f"Panel {idx + 1} garment image exceeds 15 MB limit")
             with Image.open(io.BytesIO(raw_bytes)) as im:
                 transposed = ImageOps.exif_transpose(im)
-                if transposed.mode in ("RGBA", "LA") or (
+                if transposed.mode in ("RGBA", "LA", "PA") or (
                     transposed.mode == "P" and "transparency" in transposed.info
                 ):
                     rgba = _crop_visible_alpha_bbox(transposed.convert("RGBA"), pad=8)
                     tile = Image.new("RGB", rgba.size, bg_rgb)
-                    tile.paste(rgba, mask=rgba.split()[3])
+                    tile.paste(rgba, mask=rgba.getchannel("A"))
                 else:
                     tile = transposed.convert("RGB")
-            role_label = str((item or {}).get("role") or "").strip().upper()[:16]
-            item_name = str((item or {}).get("name") or "").strip()[:28]
+            tile.thumbnail((col_w, canvas_height), Image.Resampling.LANCZOS)
+            role_label = str(item.get("role") or "").strip().upper()[:16]
+            item_name = str(item.get("name") or "").strip()[:28]
             caption = f"{role_label}: {item_name}" if (role_label and item_name) else (item_name or role_label)
             decoded_tiles.append((tile, caption))
 
@@ -919,11 +955,10 @@ def compose_triptych_recipe(
             caption_h = 14 if caption else 0
             img_box_h = max(24, slot_h - caption_h)
 
-            fitted = tile_img.copy()
-            fitted.thumbnail((inner_w, img_box_h), Image.Resampling.LANCZOS)
-            paste_x = col_x0 + (col_w - fitted.width) // 2
-            paste_y = slot_top + (img_box_h - fitted.height) // 2
-            canvas.paste(fitted, (paste_x, paste_y))
+            tile_img.thumbnail((inner_w, img_box_h), Image.Resampling.LANCZOS)
+            paste_x = col_x0 + (col_w - tile_img.width) // 2
+            paste_y = slot_top + (img_box_h - tile_img.height) // 2
+            canvas.paste(tile_img, (paste_x, paste_y))
 
             if caption:
                 draw.text(
@@ -1156,65 +1191,67 @@ def slice_triptych_bytes(
     Slice a 3-panel 16:9 lookbook triptych using the 3-tier vertical seam detector near W/3 and 2W/3,
     frame each panel into 9:16 while preserving 100% vertical head-to-shoe pixels, and emit QA metrics.
     """
+    if target_width < 120 or target_width > 2160 or target_height < 120 or target_height > 3840:
+        raise ValueError("targetWidth (120..2160) and targetHeight (120..3840) out of range")
+
     with Image.open(io.BytesIO(image_bytes)) as opened:
-        rgb = ImageOps.exif_transpose(opened).convert("RGB")
-        w, h = rgb.size
-        if w < 120 or h < 120:
-            raise ValueError("Triptych image dimensions are too small")
+        rgb = _to_opaque_rgb(ImageOps.exif_transpose(opened))
+    w, h = rgb.size
+    if w < 120 or h < 120:
+        raise ValueError("Triptych image dimensions are too small")
 
-        arr = np.asarray(rgb, dtype=np.float32)
-        sample_ys = np.linspace(int(h * 0.06), max(1, int(h * 0.94) - 1), 64, dtype=int)
-        rows = arr[sample_ys, :, :]
-        lum_rows = 0.299 * rows[:, :, 0] + 0.587 * rows[:, :, 1] + 0.114 * rows[:, :, 2]
+    sample_ys = np.linspace(int(h * 0.06), max(1, int(h * 0.94) - 1), 64, dtype=int)
+    rows = np.asarray(rgb, dtype=np.uint8)[sample_ys, :, :].astype(np.float32)
+    lum_rows = 0.299 * rows[:, :, 0] + 0.587 * rows[:, :, 1] + 0.114 * rows[:, :, 2]
 
-        radius = max(12, int(w * 0.09))
-        d1_start, d1_end, hit1, tier1, conf1 = _find_divider_band_3tier(lum_rows, w // 3, radius)
-        d2_start, d2_end, hit2, tier2, conf2 = _find_divider_band_3tier(lum_rows, (2 * w) // 3, radius)
+    radius = max(12, int(w * 0.09))
+    d1_start, d1_end, hit1, tier1, conf1 = _find_divider_band_3tier(lum_rows, w // 3, radius)
+    d2_start, d2_end, hit2, tier2, conf2 = _find_divider_band_3tier(lum_rows, (2 * w) // 3, radius)
 
-        boxes = [
-            ("left", 0, 0, max(10, d1_start), h),
-            ("center", d1_end, 0, max(d1_end + 10, d2_start), h),
-            ("right", d2_end, 0, w, h),
-        ]
+    boxes = [
+        ("left", 0, 0, max(10, d1_start), h),
+        ("center", d1_end, 0, max(d1_end + 10, d2_start), h),
+        ("right", d2_end, 0, w, h),
+    ]
 
-        panels: list[dict[str, Any]] = []
-        for pos, x0, y0, x1, y1 in boxes:
-            crop = rgb.crop((x0, y0, x1, y1))
-            qa = _compute_panel_qa(crop, w)
-            portrait, framing_mode = _frame_portrait_panel(crop, target_width, target_height)
-            webp_bytes = _encode_webp(portrait, quality=88)
-            panels.append(
-                {
-                    "position": pos,
-                    "width": portrait.width,
-                    "height": portrait.height,
-                    "sourceBox": [x0, y0, x1, y1],
-                    "framingMode": framing_mode,
-                    **qa,
-                    "webpBase64": base64.b64encode(webp_bytes).decode("ascii"),
-                }
-            )
+    panels: list[dict[str, Any]] = []
+    for pos, x0, y0, x1, y1 in boxes:
+        crop = rgb.crop((x0, y0, x1, y1))
+        qa = _compute_panel_qa(crop, w)
+        portrait, framing_mode = _frame_portrait_panel(crop, target_width, target_height)
+        webp_bytes = _encode_webp(portrait, quality=88)
+        panels.append(
+            {
+                "position": pos,
+                "width": portrait.width,
+                "height": portrait.height,
+                "sourceBox": [x0, y0, x1, y1],
+                "framingMode": framing_mode,
+                **qa,
+                "webpBase64": base64.b64encode(webp_bytes).decode("ascii"),
+            }
+        )
 
-        return {
-            "dividers": [
-                {
-                    "start": d1_start,
-                    "end": d1_end,
-                    "lumThresholdHit": hit1,
-                    "tier": tier1,
-                    "confidence": conf1,
-                },
-                {
-                    "start": d2_start,
-                    "end": d2_end,
-                    "lumThresholdHit": hit2,
-                    "tier": tier2,
-                    "confidence": conf2,
-                },
-            ],
-            "detectedByLumThreshold": bool(hit1 and hit2),
-            "seamConfidence": round(0.5 * (conf1 + conf2), 3),
-            "allPanelsGeometryValid": all(bool(p["geometryValid"]) for p in panels),
-            "allPanelsQaPassed": all(bool(p["qaPassed"]) for p in panels),
-            "panels": panels,
-        }
+    return {
+        "dividers": [
+            {
+                "start": d1_start,
+                "end": d1_end,
+                "lumThresholdHit": hit1,
+                "tier": tier1,
+                "confidence": conf1,
+            },
+            {
+                "start": d2_start,
+                "end": d2_end,
+                "lumThresholdHit": hit2,
+                "tier": tier2,
+                "confidence": conf2,
+            },
+        ],
+        "detectedByLumThreshold": bool(hit1 and hit2),
+        "seamConfidence": round(0.5 * (conf1 + conf2), 3),
+        "allPanelsGeometryValid": all(bool(p["geometryValid"]) for p in panels),
+        "allPanelsQaPassed": all(bool(p["qaPassed"]) for p in panels),
+        "panels": panels,
+    }

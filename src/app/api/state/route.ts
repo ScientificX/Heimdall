@@ -75,7 +75,7 @@ export async function GET(req: NextRequest) {
     const todayWeather = { ...forecasts[0] };
     if (tempOverrideStr !== null && tempOverrideStr !== "") {
       const t = Number(tempOverrideStr);
-      if (!Number.isNaN(t)) {
+      if (Number.isFinite(t)) {
         todayWeather.effectiveTempC = t;
         todayWeather.morningCommute = { ...todayWeather.morningCommute, tempC: t, feelsLikeC: t };
         todayWeather.eveningReturn = { ...todayWeather.eveningReturn, tempC: t, feelsLikeC: t };
@@ -141,7 +141,10 @@ export async function GET(req: NextRequest) {
 
     let weekPlan: { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null }[] = [];
     if (includeWeek) {
-      const weekKey = `${auth.user.id}|${rev}|${cfgKey}|${forecasts[0]?.date || ""}|${forecasts[0]?.effectiveTempC || 0}`;
+      const weekForecastSig = forecasts
+        .map((f) => `${f.date}:${f.effectiveTempC}:${f.commuteRainRisk ? 1 : 0}`)
+        .join(",");
+      const weekKey = `${auth.user.id}|${rev}|${cfgKey}|${weekForecastSig}`;
       let cachedWeek = weekPlanCache.get(weekKey);
       if (!cachedWeek) {
         cachedWeek = solveFiveDayWeek(

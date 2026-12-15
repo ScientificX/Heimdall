@@ -45,6 +45,19 @@ const ClientOklchProfileSchema = z.object({
     .max(6),
 });
 
+const DEFAULT_SUBCATEGORY_BY_CATEGORY: Record<GarmentCategory, string> = {
+  outerwear: "wool_overcoat",
+  blazer_suit: "structured_blazer",
+  knitwear: "merino_crewneck",
+  shirt: "dress_shirt",
+  polo_tee: "pique_polo",
+  dress_jumpsuit: "midi_dress",
+  skirt: "midi_skirt",
+  trousers: "wool_flannel",
+  footwear: "leather_derby",
+  accessory: "leather_belt",
+};
+
 const HEX_FALLBACK: Record<string, string> = {
   white: "#f3f4f6",
   cream_stone: "#d6cfc2",
@@ -197,13 +210,22 @@ export async function POST(req: NextRequest) {
         clientOklch?.primaryColor ||
         colorFamily.replace("_", " ");
       const category = (normalizedCategory || t?.category || "shirt") as GarmentCategory;
-      const subcategory = rawSubcategory || t?.subcategory || (category === "trousers" ? "wool_flannel" : "dress_shirt");
+      const subcategory =
+        rawSubcategory || t?.subcategory || DEFAULT_SUBCATEGORY_BY_CATEGORY[category] || "dress_shirt";
       const name = rawName || t?.name || "New Wardrobe Piece";
       const pattern = (rawPattern || t?.pattern || "solid") as PatternType;
       const fitSilhouette = (rawFitSilhouette || t?.fitSilhouette || "regular_tailored") as FitSilhouette;
       const careLevel = (rawCareLevel || t?.careLevel || "low_crease") as Garment["careLevel"];
-      const formality = rawFormality ? Number(rawFormality) : t?.formality ?? 3;
-      const warmth = rawWarmth ? Number(rawWarmth) : t?.warmth ?? 3;
+      const parsedFormality =
+        rawFormality !== null && String(rawFormality).trim() !== "" ? Number(rawFormality) : Number.NaN;
+      const formality = Number.isFinite(parsedFormality)
+        ? Math.max(1, Math.min(5, Math.round(parsedFormality)))
+        : (t?.formality ?? 3);
+      const parsedWarmth =
+        rawWarmth !== null && String(rawWarmth).trim() !== "" ? Number(rawWarmth) : Number.NaN;
+      const warmth = Number.isFinite(parsedWarmth)
+        ? Math.max(1, Math.min(5, Math.round(parsedWarmth)))
+        : (t?.warmth ?? 3);
 
       const dominantHex =
         workerSeg?.dominantHex || clientOklch?.dominantHex || HEX_FALLBACK[colorFamily] || "#64748b";

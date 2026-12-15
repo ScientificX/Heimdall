@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import type { ArchivedCombination, DayMode, Garment } from "@/lib/types";
 
@@ -46,6 +46,13 @@ export function ArchivedQueuePanel({
   const [busyHash, setBusyHash] = useState<string | null>(null);
   const [reasonDrafts, setReasonDrafts] = useState<Record<string, string>>({});
   const [savedHash, setSavedHash] = useState<string | null>(null);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -66,13 +73,15 @@ export function ArchivedQueuePanel({
   }, [items, query, modeFilter, garmentsById]);
 
   async function handleSaveReason(item: ArchivedCombination, reasonText?: string) {
+    if (busyHash !== null) return;
     const val = (reasonText ?? reasonDrafts[item.signatureHash] ?? item.reason).trim();
     setBusyHash(item.signatureHash);
     try {
       await onUpdateReason(item.signatureHash, val);
       setReasonDrafts((prev) => ({ ...prev, [item.signatureHash]: val }));
       setSavedHash(item.signatureHash);
-      setTimeout(() => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = setTimeout(() => {
         setSavedHash((cur) => (cur === item.signatureHash ? null : cur));
       }, 1500);
     } finally {
@@ -81,18 +90,27 @@ export function ArchivedQueuePanel({
   }
 
   async function handleRestore(signatureHash: string) {
+    if (busyHash !== null) return;
     setBusyHash(signatureHash);
     try {
       await onRestore(signatureHash);
+      setReasonDrafts((prev) => {
+        if (!(signatureHash in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[signatureHash];
+        return copy;
+      });
     } finally {
       setBusyHash(null);
     }
   }
 
   async function handleRestoreAll() {
+    if (busyHash !== null) return;
     setBusyHash("__all__");
     try {
       await onRestoreAll();
+      setReasonDrafts({});
       setConfirmClearAll(false);
     } finally {
       setBusyHash(null);
@@ -209,7 +227,7 @@ export function ArchivedQueuePanel({
           filtered.map((item) => {
             const draft = reasonDrafts[item.signatureHash] ?? item.reason;
             const dirty = draft.trim() !== item.reason.trim();
-            const isBusy = busyHash === item.signatureHash;
+            const isBusy = busyHash === "__all__" || busyHash === item.signatureHash;
             const resolvedGarments = item.garmentIds
               .map((id) => garmentsById.get(id))
               .filter((g): g is Garment => Boolean(g));
@@ -301,7 +319,7 @@ export function ArchivedQueuePanel({
 
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={busyHash !== null}
                           onClick={() => handleRestore(item.signatureHash)}
                           className="action-cell action-cell--volt py-1.5 px-3 text-[11px] shrink-0"
                         >
@@ -331,7 +349,7 @@ export function ArchivedQueuePanel({
                             <button
                               key={r}
                               type="button"
-                              disabled={isBusy}
+                              disabled={busyHash !== null}
                               onClick={() => handleSaveReason(item, r)}
                               className={`border px-1.5 py-0.5 text-[10px] uppercase tracking-[0.06em] ${
                                 item.reason.toLowerCase() === r.toLowerCase()
@@ -361,7 +379,7 @@ export function ArchivedQueuePanel({
                           {dirty && (
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={busyHash !== null}
                               onClick={() => handleSaveReason(item)}
                               className="action-cell py-1 px-2.5 text-[10px]"
                             >

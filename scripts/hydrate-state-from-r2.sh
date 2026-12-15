@@ -211,7 +211,7 @@ if [[ ! -f "${STAGING_DIR}/system/users.db" ]]; then
   exit 1
 fi
 
-if [[ -f "${STAGING_DIR}/SHA256SUMS" && "$INCLUDE_MEDIA" -eq 0 ]]; then
+if [[ -f "${STAGING_DIR}/SHA256SUMS" ]]; then
   if [[ "$SHA_MODE" == "sha256sum" ]]; then
     (cd "$STAGING_DIR" && sha256sum -c SHA256SUMS >/dev/null)
   else
@@ -293,6 +293,7 @@ for slug in "${TENANT_SLUGS[@]}"; do
   cp -p "${STAGING_DIR}/users/${slug}/db/wardrobe.db" "${target_user_dir}/wardrobe.db"
 
   for sfile in "${STATE_FILES[@]}"; do
+    rm -f "${target_user_dir}/${sfile}"
     if [[ -f "${STAGING_DIR}/users/${slug}/state/${sfile}" ]]; then
       cp -p "${STAGING_DIR}/users/${slug}/state/${sfile}" "${target_user_dir}/${sfile}"
     fi

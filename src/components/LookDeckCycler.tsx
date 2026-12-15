@@ -185,9 +185,17 @@ export function LookDeckCycler({
   const [shuffledOrder, setShuffledOrder] = useState<string[] | null>(null);
   const [shortlistHashes, setShortlistHashes] = useState<string[]>([]);
   const [swapNote, setSwapNote] = useState<string | null>(null);
+  const [wearingHash, setWearingHash] = useState<string | null>(null);
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const pillRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const swapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     setShuffledOrder(null);
@@ -260,13 +268,20 @@ export function LookDeckCycler({
     onDeckRouteChange({ look: 1 }, { replace: true });
   }, [outfits, shuffledOrder, onDeckRouteChange]);
 
-  const toggleShortlist = useCallback((outfit: ScoredOutfit) => {
-    setShortlistHashes((prev) =>
-      prev.includes(outfit.signatureHash)
-        ? prev.filter((h) => h !== outfit.signatureHash)
-        : [...prev, outfit.signatureHash]
-    );
-  }, []);
+  const toggleShortlist = useCallback(
+    (outfit: ScoredOutfit) => {
+      const removing = shortlistHashes.includes(outfit.signatureHash);
+      setShortlistHashes((prev) =>
+        prev.includes(outfit.signatureHash)
+          ? prev.filter((h) => h !== outfit.signatureHash)
+          : [...prev, outfit.signatureHash]
+      );
+      if (removing && shortlistHashes.length <= 1 && showCompare) {
+        onDeckRouteChange({ compare: false });
+      }
+    },
+    [shortlistHashes, showCompare, onDeckRouteChange]
+  );
 
   const handleSwapSlot = useCallback(
     (slotKey: SwappableSlotRole, currentItemId: string) => {
@@ -310,10 +325,12 @@ export function LookDeckCycler({
                   : nextLook.slots.footwear.name;
         onDeckRouteChange({ look: bestIdx + 1 });
         setSwapNote(`SWAPPED ${slotKey === "baseTop" ? "TOP" : slotKey.toUpperCase()} -> ${nextName}`);
-        setTimeout(() => setSwapNote(null), 2600);
+        if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+        swapTimerRef.current = setTimeout(() => setSwapNote(null), 2600);
       } else {
         setSwapNote("NO ALTERNATE PIECE IN FILTER // CLEAR SUB-VIBE OR PIN");
-        setTimeout(() => setSwapNote(null), 2600);
+        if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+        swapTimerRef.current = setTimeout(() => setSwapNote(null), 2600);
       }
     },
     [currentOutfit, activeDeck, safeIndex, onDeckRouteChange]
@@ -344,8 +361,10 @@ export function LookDeckCycler({
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
       if (e.key === "ArrowRight" || e.key === "j") {
         e.preventDefault();
         goNext(e.repeat);
@@ -695,10 +714,22 @@ export function LookDeckCycler({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onWearOutfit(so, mode === "evening_drinks")}
-                        className="flex-1 action-cell action-cell--volt justify-center"
+                        disabled={wearingHash !== null}
+                        onClick={async () => {
+                          setWearingHash(so.signatureHash);
+                          try {
+                            await onWearOutfit(so, mode === "evening_drinks");
+                          } finally {
+                            setWearingHash(null);
+                          }
+                        }}
+                        className="flex-1 action-cell action-cell--volt justify-center disabled:opacity-40"
                       >
-                        {mode === "evening_drinks" ? "BRIEF WEAR" : "WEAR ->"}
+                        {wearingHash === so.signatureHash
+                          ? "[LOGGING...]"
+                          : mode === "evening_drinks"
+                            ? "BRIEF WEAR"
+                            : "WEAR ->"}
                       </button>
                       {deckIdx >= 0 && (
                         <button

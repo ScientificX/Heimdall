@@ -74,7 +74,24 @@ export function parseRouteFromSearch(
   const safeBase: AtelierRouteState = {
     ...DEFAULT_ROUTE_STATE,
     ...(base || {}),
-    locked: Array.isArray(base?.locked) ? [...base.locked] : [],
+    tab: base?.tab && VALID_TABS.has(base.tab) ? base.tab : DEFAULT_ROUTE_STATE.tab,
+    mode: base?.mode && VALID_MODES.has(base.mode) ? base.mode : DEFAULT_ROUTE_STATE.mode,
+    view: base?.view && VALID_VIEWS.has(base.view) ? base.view : DEFAULT_ROUTE_STATE.view,
+    closetAnalytics:
+      base?.closetAnalytics && VALID_CLOSET_PANELS.has(base.closetAnalytics)
+        ? base.closetAnalytics
+        : DEFAULT_ROUTE_STATE.closetAnalytics,
+    queueView:
+      base?.queueView && VALID_QUEUE_VIEWS.has(base.queueView)
+        ? base.queueView
+        : DEFAULT_ROUTE_STATE.queueView,
+    look:
+      typeof base?.look === "number" && Number.isSafeInteger(base.look) && base.look >= 1
+        ? base.look
+        : DEFAULT_ROUTE_STATE.look,
+    locked: Array.isArray(base?.locked)
+      ? Array.from(new Set(base.locked.map((s) => String(s).trim()).filter(Boolean)))
+      : [],
   };
 
   const rawTab = params.get("tab") as ActiveTab | null;
@@ -100,10 +117,14 @@ export function parseRouteFromSearch(
   const rawPin = params.get("pin");
   const locked =
     rawPin !== null
-      ? rawPin
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
+      ? Array.from(
+          new Set(
+            rawPin
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          )
+        )
       : tab === "today"
         ? []
         : safeBase.locked;
@@ -124,14 +145,14 @@ export function parseRouteFromSearch(
       ? false
       : safeBase.photosOnly;
 
-  const rawLook = params.get("look");
-  const parsedLook = rawLook !== null ? Number.parseInt(rawLook, 10) : Number.NaN;
+  const rawLook = params.get("look")?.trim() ?? null;
+  const parsedLook = rawLook !== null && /^\d+$/.test(rawLook) ? Number(rawLook) : Number.NaN;
   const look =
-    !Number.isNaN(parsedLook) && parsedLook >= 1
+    Number.isSafeInteger(parsedLook) && parsedLook >= 1
       ? parsedLook
       : tab === "today"
         ? 1
-        : Math.max(1, safeBase.look);
+        : safeBase.look;
 
   const rawCompare = params.get("compare");
   const compare =
@@ -323,11 +344,16 @@ export function useAtelierRouter() {
       if (typeof window !== "undefined") {
         const nextUrl = `${window.location.pathname}${serializeRouteToSearch(nextRoute)}`;
         const currentUrl = `${window.location.pathname}${window.location.search}`;
+        const prevHistoryState =
+          window.history.state && typeof window.history.state === "object"
+            ? (window.history.state as Record<string, unknown>)
+            : {};
+        const mergedState = { ...prevHistoryState, atelierRoute: nextRoute };
         try {
-          if (opts?.replace) {
-            window.history.replaceState({ atelierRoute: nextRoute }, "", nextUrl);
-          } else if (nextUrl !== currentUrl) {
-            window.history.pushState({ atelierRoute: nextRoute }, "", nextUrl);
+          if (opts?.replace || nextUrl === currentUrl) {
+            window.history.replaceState(mergedState, "", nextUrl);
+          } else {
+            window.history.pushState(mergedState, "", nextUrl);
           }
         } catch {
           // Ignore browser History API rate-limit SecurityErrors
@@ -355,9 +381,13 @@ export function useAtelierRouter() {
     routeRef.current = parsed.route;
     setRoute(parsed.route);
     document.title = formatRouteDocumentTitle(parsed.route);
+    const existingState =
+      window.history.state && typeof window.history.state === "object"
+        ? (window.history.state as Record<string, unknown>)
+        : {};
     try {
       window.history.replaceState(
-        { atelierRoute: parsed.route },
+        { ...existingState, atelierRoute: parsed.route },
         "",
         `${window.location.pathname}${window.location.search}`
       );

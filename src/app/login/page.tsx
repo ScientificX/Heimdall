@@ -5,7 +5,18 @@ import React, { useEffect, useState } from "react";
 function sanitizeNextPath(raw: string | null): string {
   if (!raw) return "/";
   const trimmed = raw.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return "/";
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || /[\\\x00-\x1f\x7f]/.test(trimmed)) {
+    return "/";
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const parsed = new URL(trimmed, window.location.origin);
+      if (parsed.origin !== window.location.origin) return "/";
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch {
+      return "/";
+    }
+  }
   return trimmed;
 }
 

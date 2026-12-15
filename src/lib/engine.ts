@@ -358,7 +358,10 @@ export function scoreOutfitCandidate(
     if (visibleInner.colorFamily === "navy") return null;
     if (visibleInner.colorFamily === "pink" && visibleInner.oklch.C > 0.085) return null;
   }
-  if (isGreenBlazerVividPinkVeto(blazer, baseTop)) {
+  if (
+    isGreenBlazerVividPinkVeto(blazer, baseTop) ||
+    (midLayer && isGreenBlazerVividPinkVeto(blazer, midLayer))
+  ) {
     return null;
   }
 
@@ -445,7 +448,10 @@ export function scoreOutfitCandidate(
     ["black", "white", "pink", "mid_blue", "light_blue", "charcoal"].includes(shownTop.colorFamily)
   ) {
     colorScore += 4;
-    whyItWorks.push(`${shownTop.primaryColor[0].toUpperCase() + shownTop.primaryColor.slice(1)} balances the crisp black-and-white houndstooth cleanly.`);
+    const topLabel = shownTop.primaryColor
+      ? shownTop.primaryColor[0].toUpperCase() + shownTop.primaryColor.slice(1)
+      : shownTop.colorFamily.replace(/_/g, " ");
+    whyItWorks.push(`${topLabel} balances the crisp black-and-white houndstooth cleanly.`);
   } else if (
     footwear.colorFamily === "black" &&
     ["charcoal", "black", "navy", "grey"].includes(lowerAnchor.colorFamily)
@@ -774,6 +780,7 @@ export function generateRankedOutfits(
     }
   }
   const poolById = new Map(pool.map((g) => [g.id, g]));
+  const allowPinFallback = Boolean(options.allowPinFallback && lockedSet.size > 0);
 
   const scoredByHash = new Map<string, ScoredOutfit>();
 
@@ -789,7 +796,8 @@ export function generateRankedOutfits(
       lookbooks,
       lockedSet,
       archiveSignals,
-      twinMap
+      twinMap,
+      allowPinFallback && lockedSet.has(slots.footwear.id)
     );
     if (
       candidate &&
@@ -820,7 +828,6 @@ export function generateRankedOutfits(
 
   // Balanced baseTop pool: never let polo_tee starve dress shirts!
   // Allow standalone knitwear tops when a closet has 0 shirts/polos, or on an explicit UI Style pin fallback.
-  const allowPinFallback = Boolean(options.allowPinFallback && lockedSet.size > 0);
   const soloKnitTops =
     shirts.length === 0 && polosAndTees.length === 0
       ? midLayers.filter((m) => m.subcategory !== "waistcoat")
@@ -957,7 +964,8 @@ export function generateRankedOutfits(
             lookbooks,
             lockedSet,
             archiveSignals,
-            twinMap
+            twinMap,
+            allowPinFallback && lockedSet.has(shoe.id)
           );
           if (
             candidate &&
@@ -1255,10 +1263,18 @@ export function simulatePurchaseUnlock(
   const unlockedMap = new Map<string, ScoredOutfit>();
 
   // Dry calm benchmark weather so prospective seasonal/tailored purchases aren't skewed by a single rainy hour
+  const simTempC = Math.min(14, Math.max(8, weather.effectiveTempC));
   const simWeather: DailyForecastSummary = {
     ...weather,
     commuteRainRisk: false,
-    effectiveTempC: Math.min(14, Math.max(8, weather.effectiveTempC)),
+    effectiveTempC: simTempC,
+    eveningReturn: {
+      ...weather.eveningReturn,
+      tempC: simTempC,
+      feelsLikeC: simTempC,
+      rainProbPct: 0,
+      rainMm: 0,
+    },
   };
 
   for (const m of modes) {
@@ -1267,8 +1283,11 @@ export function simulatePurchaseUnlock(
       lockedIds: ["sim_candidate"],
     });
     for (const o of outfits) {
-      if (o.totalScore >= 85 && !unlockedMap.has(o.signatureHash)) {
-        unlockedMap.set(o.signatureHash, o);
+      if (o.totalScore >= 85) {
+        const prev = unlockedMap.get(o.signatureHash);
+        if (!prev || o.totalScore > prev.totalScore) {
+          unlockedMap.set(o.signatureHash, o);
+        }
       }
     }
   }
@@ -1372,11 +1391,25 @@ export function analyzeClosetUtilizationAndOrphans(
     ...weather,
     commuteRainRisk: false,
     effectiveTempC: 11,
+    eveningReturn: {
+      ...weather.eveningReturn,
+      tempC: 11,
+      feelsLikeC: 11,
+      rainProbPct: 0,
+      rainMm: 0,
+    },
   };
   const warmSummerWeather: DailyForecastSummary = {
     ...weather,
     commuteRainRisk: false,
     effectiveTempC: 20,
+    eveningReturn: {
+      ...weather.eveningReturn,
+      tempC: 20,
+      feelsLikeC: 20,
+      rainProbPct: 0,
+      rainMm: 0,
+    },
   };
 
   interface AccStat {

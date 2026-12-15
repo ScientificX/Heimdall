@@ -86,8 +86,8 @@ const VALID_CARE_LEVELS = [
 
 const VlmTagItemSchema = z.object({
   cellLabel: z.string().optional(),
-  name: z.string().min(2).max(96),
-  brand: z.string().nullable().default(null),
+  name: z.string().trim().min(2).max(96),
+  brand: z.string().nullable().catch(null),
   category: z.enum(VALID_CATEGORIES).catch("shirt"),
   subcategory: z.string().min(2).max(48).catch("dress_shirt"),
   primaryColor: z.string().min(2).max(48).catch("mid grey"),
@@ -300,8 +300,8 @@ export function resolveVlmSettings(
 function normalizeTagObject(raw: Record<string, unknown>): Record<string, unknown> {
   return {
     cellLabel: raw.cellLabel ?? raw.cell_label,
-    name: raw.name,
-    brand: raw.brand ?? null,
+    name: typeof raw.name === "string" ? raw.name.trim().slice(0, 96) : raw.name,
+    brand: typeof raw.brand === "string" ? raw.brand.trim().slice(0, 64) || null : null,
     category: raw.category,
     subcategory: raw.subcategory ?? raw.sub_category,
     primaryColor: raw.primaryColor ?? raw.primary_color,
@@ -371,11 +371,14 @@ export function extractTextFromGatewayPayload(payload: unknown): string {
   return "";
 }
 
-function extractBalancedJsonSubstring(input: string): string | null {
+function extractBalancedJsonSubstringFrom(
+  input: string,
+  fromIdx = 0
+): { slice: string; startIdx: number } | null {
   let startIdx = -1;
   let openChar = "";
   let closeChar = "";
-  for (let i = 0; i < input.length; i++) {
+  for (let i = fromIdx; i < input.length; i++) {
     const ch = input[i];
     if (ch === "[" || ch === "{") {
       startIdx = i;
@@ -409,7 +412,7 @@ function extractBalancedJsonSubstring(input: string): string | null {
     else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) {
-        return input.slice(startIdx, i + 1);
+        return { slice: input.slice(startIdx, i + 1), startIdx };
       }
     }
   }
@@ -425,10 +428,28 @@ export function parseJsonPayloadLoose(rawText: string): unknown {
   try {
     return JSON.parse(cleaned);
   } catch (firstErr) {
-    const extracted = extractBalancedJsonSubstring(cleaned);
-    if (extracted) {
-      return JSON.parse(extracted);
+    let cursor = 0;
+    let fallbackVal: unknown;
+    let hasFallback = false;
+    while (cursor < cleaned.length) {
+      const res = extractBalancedJsonSubstringFrom(cleaned, cursor);
+      if (!res) break;
+      try {
+        const parsed = JSON.parse(res.slice);
+        const isGarmentShape =
+          (Array.isArray(parsed) && parsed.some((x) => x && typeof x === "object")) ||
+          (parsed && typeof parsed === "object" && !Array.isArray(parsed));
+        if (isGarmentShape) return parsed;
+        if (!hasFallback) {
+          fallbackVal = parsed;
+          hasFallback = true;
+        }
+      } catch {
+        // continue scanning
+      }
+      cursor = res.startIdx + 1;
     }
+    if (hasFallback) return fallbackVal;
     throw firstErr;
   }
 }
@@ -777,20 +798,23 @@ export async function tagContactSheetDetailed(opts: {
         ? (parsed as { items: unknown[] }).items
         : [];
 
+    const getRowLabel = (row: unknown): string =>
+      row && typeof row === "object"
+        ? String(
+            (row as Record<string, unknown>).cellLabel ??
+              (row as Record<string, unknown>).cell_label ??
+              ""
+          ).trim()
+        : "";
+
     let fallbackCount = 0;
     for (let i = 0; i < opts.cells.length; i++) {
       const cell = opts.cells[i];
+      const exactMatch = list.find((row) => getRowLabel(row) === cell.cellLabel);
+      const positionalCandidate = list[i];
       const match =
-        list.find(
-          (row) =>
-            row &&
-            typeof row === "object" &&
-            String(
-              (row as Record<string, unknown>).cellLabel ??
-                (row as Record<string, unknown>).cell_label ??
-                ""
-            ).trim() === cell.cellLabel
-        ) || list[i];
+        exactMatch ||
+        (positionalCandidate && !getRowLabel(positionalCandidate) ? positionalCandidate : undefined);
 
       if (match && typeof match === "object") {
         const zodRes = VlmTagItemSchema.safeParse(

@@ -21,8 +21,23 @@ from typing import Any
 
 def write_0600(path: pathlib.Path, content: str) -> None:
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(content)
+
+
+def parse_bool(val: Any, default: bool) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "yes", "1"):
+            return True
+        if low in ("false", "no", "0", ""):
+            return False
+    raise RuntimeError(f"Invalid boolean value: {val!r}")
 
 
 def find_ansible_bin(name: str) -> str:
@@ -154,11 +169,11 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path, env_name: str)
         "tunnel_name": get_str("cloudflare_tunnel_name", "heimdall-vps"),
         "r2_bucket_name": r2_bucket,
         "r2_jurisdiction": get_str("r2_jurisdiction", "default"),
-        "manage_r2_lifecycle": bool(raw_hostvars.get("manage_r2_lifecycle", True)),
+        "manage_r2_lifecycle": parse_bool(raw_hostvars.get("manage_r2_lifecycle"), True),
         "daily_backup_retention_days": int(raw_hostvars.get("daily_backup_retention_days") or 60),
         "uat_daily_backup_retention_days": int(raw_hostvars.get("uat_daily_backup_retention_days") or 14),
-        "enable_cache_bypass_ruleset": bool(raw_hostvars.get("enable_cache_bypass_ruleset", False)),
-        "enable_auth_ratelimit": bool(raw_hostvars.get("enable_auth_ratelimit", False)),
+        "enable_cache_bypass_ruleset": parse_bool(raw_hostvars.get("enable_cache_bypass_ruleset"), False),
+        "enable_auth_ratelimit": parse_bool(raw_hostvars.get("enable_auth_ratelimit"), False),
         "state_passphrase": resolved["vault_tofu_state_passphrase"],
     }
     for k, v in tfvars.items():

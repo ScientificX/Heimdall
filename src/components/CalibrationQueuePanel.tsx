@@ -209,9 +209,11 @@ export function CalibrationQueuePanel({
           const isExpanded = expandedLane === laneId;
           const isConfirmingThisLane = confirmResetLane === laneId;
 
-          const lastTimestamp =
-            (!isAudit ? styleLaneWeights?.calibratedAt : tasteProfile.calibratedAt) ||
-            overview?.lastActivityAt;
+          const lastTimestamp = !isAudit
+            ? styleLaneWeights?.calibratedAt || overview?.lastActivityAt
+            : laneCalibrated
+              ? overview?.lastActivityAt || tasteProfile.calibratedAt
+              : overview?.lastActivityAt;
 
           return (
             <div key={laneId} className="swiss-grid">

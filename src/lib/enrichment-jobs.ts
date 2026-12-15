@@ -53,13 +53,14 @@ async function withJobFileLock<T>(dataDir: string, fn: () => Promise<T>): Promis
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
-  locks.set(key, prev.then(() => current, () => current));
+  const tail = prev.then(() => current, () => current);
+  locks.set(key, tail);
   await prev;
   try {
     return await fn();
   } finally {
     release();
-    if (locks.get(key) === current) {
+    if (locks.get(key) === tail) {
       locks.delete(key);
     }
   }
@@ -605,11 +606,11 @@ export async function updateEnrichmentItem(
               ? catDefs.careTrack
               : it.careTrack,
         formality:
-          patch.formality !== undefined
+          patch.formality !== undefined && Number.isFinite(Number(patch.formality))
             ? Math.max(1, Math.min(5, Math.round(Number(patch.formality))))
             : it.formality,
         warmth:
-          patch.warmth !== undefined
+          patch.warmth !== undefined && Number.isFinite(Number(patch.warmth))
             ? Math.max(1, Math.min(5, Math.round(Number(patch.warmth))))
             : it.warmth,
         rainSafe: patch.rainSafe !== undefined ? Boolean(patch.rainSafe) : it.rainSafe,
@@ -773,7 +774,7 @@ export async function rotateEnrichmentItem(
   const cardObj = await store.getObject(user.slug, item.stagingCardPath);
   if (!cardObj) throw new Error("Staging card photo not found");
 
-  const method = methodOverride || (job.segMethod === "oklab" ? "oklab" : "auto");
+  const method = methodOverride || job.segMethod;
   const seg = await segmentAndOklchWithWorker({
     imageBuffer: cardObj.buffer,
     rotationCw: deltaCw,
@@ -791,7 +792,7 @@ export async function rotateEnrichmentItem(
       if (it.itemId !== itemId) return it;
       return {
         ...it,
-        rotationCw: (it.rotationCw + deltaCw + 360) % 360,
+        rotationCw: (((it.rotationCw + deltaCw) % 360) + 360) % 360,
         imageVersion: it.imageVersion + 1,
         segmented: seg.segmented,
         segmentationMethod: seg.segmentationMethod,

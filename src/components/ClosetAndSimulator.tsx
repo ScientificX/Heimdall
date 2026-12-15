@@ -353,7 +353,8 @@ export function ClosetAndSimulator({
   const [savingPrice, setSavingPrice] = useState(false);
 
   // Scoped Vision AI Re-Tag State
-  const [showRetagBar, setShowRetagBar] = useState(false);
+  const [retagBarPref, setRetagBarPref] = useState<boolean | null>(null);
+  const pendingSimScrollRef = useRef(false);
   const [retagScope, setRetagScope] = useState<VisionRetagScope>("fallback_queue");
   const [selectedGarmentIds, setSelectedGarmentIds] = useState<Set<string>>(new Set());
   const [retagBusy, setRetagBusy] = useState(false);
@@ -525,6 +526,7 @@ export function ClosetAndSimulator({
   );
   const queuedRetagCount = retagQueue?.items?.length || 0;
   const effectiveFallbackScopeCount = Math.max(fallbackClosetCount, queuedRetagCount);
+  const isRetagBarOpen = retagBarPref ?? effectiveFallbackScopeCount > 0;
   const nonWishlistAllCount = useMemo(
     () => garments.filter((g) => g.status !== "wishlist").length,
     [garments]
@@ -603,6 +605,7 @@ export function ClosetAndSimulator({
   }, [query, catFilter, statusFilter]);
 
   useEffect(() => {
+    if (closetSection !== "wardrobe") return;
     const el = loadMoreRef.current;
     if (!el || visibleCount >= filtered.length) return;
     const obs = new IntersectionObserver(
@@ -615,7 +618,14 @@ export function ClosetAndSimulator({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [visibleCount, filtered.length]);
+  }, [visibleCount, filtered.length, closetSection]);
+
+  useEffect(() => {
+    if (closetSection === "simulator" && pendingSimScrollRef.current) {
+      pendingSimScrollRef.current = false;
+      simulatorRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
+    }
+  }, [closetSection]);
 
   const visibleItems = filtered.slice(0, visibleCount);
 
@@ -629,9 +639,9 @@ export function ClosetAndSimulator({
     const found = SIM_PRESETS.find((p) => p.presetKey === presetKey) || SIM_PRESETS[0];
     setScreenshotProfile(null);
     setSimForm(found);
+    pendingSimScrollRef.current = true;
     setClosetSection("simulator");
     runSimulation(found);
-    simulatorRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
   };
 
   async function handleSingleUploadFilePick(file: File | null) {
@@ -648,7 +658,7 @@ export function ClosetAndSimulator({
 
   async function handleUploadSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!uploadFile) return;
+    if (!uploadFile || uploading) return;
     setUploading(true);
     try {
       const fd = new FormData();
@@ -657,9 +667,6 @@ export function ClosetAndSimulator({
         fd.append("name", uploadName.trim());
       }
       fd.append("category", uploadCat);
-      if (uploadCat !== "auto") {
-        fd.append("subcategory", uploadCat === "trousers" ? "wool_flannel" : "dress_shirt");
-      }
       fd.append("colorFamily", uploadColor);
       if (uploadColor !== "auto") {
         fd.append("primaryColor", uploadColor.replace("_", " "));
@@ -868,6 +875,7 @@ export function ClosetAndSimulator({
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
+                            e.currentTarget.value = "";
                             if (f) handleScreenshotFile(f);
                           }}
                         />
@@ -1753,12 +1761,12 @@ export function ClosetAndSimulator({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowRetagBar((v) => !v)}
+                onClick={() => setRetagBarPref(!isRetagBarOpen)}
                 className={`action-cell py-2 px-3 text-xs ${
                   effectiveFallbackScopeCount > 0 ? "action-cell--orange" : ""
                 }`}
               >
-                {showRetagBar
+                {isRetagBarOpen
                   ? "CLOSE VISION RE-TAG [X]"
                   : `VISION RE-TAG${effectiveFallbackScopeCount > 0 ? ` (${effectiveFallbackScopeCount} FALLBACK)` : ""}`}
               </button>
@@ -1779,7 +1787,7 @@ export function ClosetAndSimulator({
             </div>
           </div>
 
-          {(showRetagBar || effectiveFallbackScopeCount > 0) && (
+          {isRetagBarOpen && (
             <section className="swiss-grid">
               <div className="swiss-cell swiss-cell--panel p-0">
                 <div className="cap-strip cap-strip--cyan">
@@ -2129,7 +2137,7 @@ export function ClosetAndSimulator({
                     </span>
 
                     <div className="absolute top-1.5 left-1.5 flex flex-col gap-1">
-                      {(showRetagBar || retagScope === "selected" || selectedGarmentIds.size > 0) &&
+                      {(isRetagBarOpen || retagScope === "selected" || selectedGarmentIds.size > 0) &&
                         g.status !== "wishlist" && (
                           <button
                             type="button"

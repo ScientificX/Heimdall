@@ -93,6 +93,7 @@ export function getUsersDb(): DatabaseSync {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
 
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -233,7 +234,8 @@ export function createUser(opts: {
   const db = getUsersDb();
   const id = opts.id || `usr_${crypto.randomBytes(6).toString("hex")}`;
   const role: UserRole = opts.role === "admin" ? "admin" : "member";
-  const quota = Math.max(0, Math.min(500, Math.round(opts.dailyRenderQuota ?? 5)));
+  const rawQuota = opts.dailyRenderQuota ?? 5;
+  const quota = Number.isFinite(rawQuota) ? Math.max(0, Math.min(500, Math.round(rawQuota))) : 5;
   const now = new Date().toISOString();
   const passwordHash = hashPassword(opts.password);
 
@@ -275,7 +277,7 @@ export function updateUserAdminFields(
   const db = getUsersDb();
   const sets: string[] = [];
   const vals: Array<string | number> = [];
-  if (patch.dailyRenderQuota !== undefined) {
+  if (patch.dailyRenderQuota !== undefined && Number.isFinite(patch.dailyRenderQuota)) {
     sets.push("daily_render_quota = ?");
     vals.push(Math.max(0, Math.min(500, Math.round(patch.dailyRenderQuota))));
   }
@@ -568,9 +570,11 @@ export function createInvite(opts: {
   const codeHash = sha256Hex(rawCode);
   const nowMs = Date.now();
   const createdAt = new Date(nowMs).toISOString();
-  const expiresHours = Math.max(1, Math.min(720, Math.round(opts.expiresHours ?? 72)));
+  const rawHours = opts.expiresHours ?? 72;
+  const expiresHours = Number.isFinite(rawHours) ? Math.max(1, Math.min(720, Math.round(rawHours))) : 72;
   const expiresAt = new Date(nowMs + expiresHours * 3600 * 1000).toISOString();
-  const quota = Math.max(0, Math.min(200, Math.round(opts.dailyRenderQuota ?? 5)));
+  const rawInviteQuota = opts.dailyRenderQuota ?? 5;
+  const quota = Number.isFinite(rawInviteQuota) ? Math.max(0, Math.min(200, Math.round(rawInviteQuota))) : 5;
   const label = String(opts.label || "").trim().slice(0, 80);
 
   db.prepare(
@@ -756,11 +760,13 @@ export function redeemInviteCode(opts: {
 
   const stylePack: StylePackId =
     opts.stylePack === "womenswear" || opts.stylePack === "unisex" ? opts.stylePack : "menswear";
+  const parsedLat = opts.location ? Number(opts.location.lat) : Number.NaN;
+  const parsedLon = opts.location ? Number(opts.location.lon) : Number.NaN;
   const loc = opts.location?.city?.trim()
     ? {
         city: opts.location.city.trim(),
-        lat: Number(opts.location.lat) || DEFAULT_CONFIG.location.lat,
-        lon: Number(opts.location.lon) || DEFAULT_CONFIG.location.lon,
+        lat: Number.isFinite(parsedLat) ? parsedLat : DEFAULT_CONFIG.location.lat,
+        lon: Number.isFinite(parsedLon) ? parsedLon : DEFAULT_CONFIG.location.lon,
         timezone: opts.location.timezone?.trim() || DEFAULT_CONFIG.location.timezone,
         officeTempC: DEFAULT_CONFIG.location.officeTempC,
         thermalOffsetC: DEFAULT_CONFIG.location.thermalOffsetC,

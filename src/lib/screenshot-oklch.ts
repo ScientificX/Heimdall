@@ -159,12 +159,11 @@ export async function extractGarmentProfileFromFile(file: File): Promise<Extract
         }
       }
     }
-    if (bgCount > 0) {
+    const hasOpaqueBackdrop = bgCount > 0;
+    if (hasOpaqueBackdrop) {
       bgL /= bgCount;
       bgA /= bgCount;
       bgB /= bgCount;
-    } else {
-      bgL = 0.96;
     }
 
     // Collect foreground garment pixels from central crop (20%..80% X, 16%..84% Y)
@@ -192,14 +191,48 @@ export async function extractGarmentProfileFromFile(file: File): Promise<Extract
         const sample: PxSample = { r, g, b, ...ok };
         allCenter.push(sample);
 
-        const distBg = Math.sqrt((ok.L - bgL) ** 2 + (ok.a - bgA) ** 2 + (ok.bLab - bgB) ** 2);
-        if (distBg > 0.075) {
+        if (!hasOpaqueBackdrop) {
           fg.push(sample);
+        } else {
+          const distBg = Math.sqrt((ok.L - bgL) ** 2 + (ok.a - bgA) ** 2 + (ok.bLab - bgB) ** 2);
+          if (distBg > 0.075) {
+            fg.push(sample);
+          }
         }
       }
     }
 
-    const activeSamples = fg.length >= 80 ? fg : allCenter;
+    const activeSamples = fg.length >= 80 ? fg : [...allCenter];
+    if (activeSamples.length === 0) {
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) continue;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        activeSamples.push({ r, g, b, ...rgbToOklch(r, g, b) });
+      }
+    }
+    if (activeSamples.length === 0) {
+      const neutral: OklchSwatch = {
+        hex: "#808080",
+        L: 0.6,
+        C: 0,
+        H: 0,
+        weight: 1,
+        undertone: "neutral",
+        value: "mid",
+      };
+      return {
+        previewDataUrl,
+        dominantHex: neutral.hex,
+        oklch: { L: neutral.L, C: neutral.C, H: neutral.H },
+        colorFamily: "grey",
+        primaryColor: "mid grey",
+        undertone: "neutral",
+        value: "mid",
+        swatches: [neutral],
+      };
+    }
 
     // 3-cluster k-means in OKLab (L, a, bLab) so the true largest fabric cluster wins (not a fixed 45% dark percentile!)
     const sorted = [...activeSamples].sort((p, q) => p.L - q.L);

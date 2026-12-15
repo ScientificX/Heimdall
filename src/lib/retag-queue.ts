@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir, loadConfig } from "./config";
@@ -65,7 +66,7 @@ function writeRetagQueueSync(state: VisionRetagQueueState, dataDir?: string): vo
   const dir = dataDir || getDataDir();
   fs.mkdirSync(dir, { recursive: true });
   const p = path.join(dir, RETAG_QUEUE_FILE);
-  const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
+  const tmp = `${p}.tmp.${crypto.randomBytes(4).toString("hex")}`;
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
   fs.renameSync(tmp, p);
 }
@@ -219,14 +220,18 @@ async function readGarmentCardBuffer(
   const candidates = [garment.cardImage, garment.cutoutImage].filter(Boolean);
   for (const url of candidates) {
     if (url.startsWith("/api/media/")) {
-      const rel = normalizeMediaRelPath(url.slice("/api/media/".length));
-      const obj = await store.getObject(userSlug, rel);
-      if (obj && obj.buffer.length > 0) {
-        return {
-          buffer: obj.buffer,
-          mimeType: obj.contentType || "image/webp",
-          filename: path.basename(rel) || `${garment.id}.webp`,
-        };
+      try {
+        const rel = normalizeMediaRelPath(url.slice("/api/media/".length));
+        const obj = await store.getObject(userSlug, rel);
+        if (obj && obj.buffer.length > 0) {
+          return {
+            buffer: obj.buffer,
+            mimeType: obj.contentType || "image/webp",
+            filename: path.basename(rel) || `${garment.id}.webp`,
+          };
+        }
+      } catch {
+        continue;
       }
     }
   }

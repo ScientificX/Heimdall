@@ -323,8 +323,8 @@ export async function probeImageGateway(
           error: opts?.onlyByokGemini
             ? "No personal Gemini BYOK API key stored for your account."
             : opts?.useGlobalConfig
-              ? "No shared Gemini API key stored in ./data/system/secrets.local.json."
-              : "No Gemini API key stored in secrets.local.json.",
+              ? "No shared Gemini API key configured by the administrator."
+              : "No Gemini API key configured.",
         };
       }
       const res = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
@@ -591,7 +591,7 @@ export async function dispatchMultimodalImageRender(opts: {
         ok: false,
         provider,
         model,
-        reason: "No Gemini API key configured in ./data/secrets.local.json.",
+        reason: "No Gemini API key configured.",
       };
     }
     try {

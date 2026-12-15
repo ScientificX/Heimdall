@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import type {
   AntigravityBakeJob,
@@ -112,7 +112,14 @@ export function QueuesHubView({
   const [retagNotice, setRetagNotice] = useState<string | null>(null);
   const [retagError, setRetagError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retagItems = retagQueue?.items || [];
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   async function handleBatchRunRetagQueue() {
     setRetagging(true);
@@ -130,11 +137,20 @@ export function QueuesHubView({
         return;
       }
       const totalUpdated = Number(data.updatedGarmentsCount || 0) + Number(data.updatedDraftsCount || 0);
-      setRetagNotice(
-        `Batch re-tagged ${totalUpdated} item(s) via ${data.modelUsed || "Vision AI"}${
-          data.failedCount ? ` (${data.failedCount} still in queue)` : ""
-        }.`
-      );
+      const errDetail = data.lastError || data.queue?.lastError;
+      if (totalUpdated === 0 && Number(data.failedCount || 0) > 0) {
+        setRetagError(
+          errDetail || `All ${data.failedCount} item(s) failed Vision AI re-tag and remain queued.`
+        );
+      } else {
+        setRetagNotice(
+          `Batch re-tagged ${totalUpdated} item(s) via ${data.modelUsed || "Vision AI"}${
+            data.failedCount
+              ? ` (${data.failedCount} still in queue${errDetail ? `: ${errDetail}` : ""})`
+              : ""
+          }.`
+        );
+      }
       await (onRetagCompleted ? onRetagCompleted() : onLookbooksGenerated?.());
     } catch {
       setRetagError("Network error running Vision Re-Tag Queue.");
@@ -144,6 +160,8 @@ export function QueuesHubView({
   }
 
   async function handleRemoveRetagItem(id?: string, clearAll?: boolean) {
+    if (retagging) return;
+    setRetagging(true);
     setRetagError(null);
     try {
       const res = await fetch("/api/enrichment", {
@@ -163,16 +181,20 @@ export function QueuesHubView({
       await (onRetagCompleted ? onRetagCompleted() : onLookbooksGenerated?.());
     } catch {
       setRetagError("Network error updating Vision Re-Tag Queue.");
+    } finally {
+      setRetagging(false);
     }
   }
 
   const activeSet = new Set(activeBakingHashes);
   const bridgeOnline = Boolean(antigravityBridge?.connected);
+  const hasExpiringJobs = antigravityJobs.some((j) => j.status !== "running");
 
   useEffect(() => {
+    if (!hasExpiringJobs) return;
     const id = setInterval(() => setNowMs(Date.now()), 10_000);
     return () => clearInterval(id);
-  }, []);
+  }, [hasExpiringJobs]);
 
   const visibleJobs = antigravityJobs.filter((job) => {
     if (job.status === "running") return true;
@@ -185,7 +207,8 @@ export function QueuesHubView({
     try {
       await navigator.clipboard.writeText(promptText);
       setCopiedPrompt(true);
-      setTimeout(() => setCopiedPrompt(false), 2000);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopiedPrompt(false), 2000);
     } catch {
       // Clipboard blocked in non-HTTPS context
     }
@@ -563,7 +586,7 @@ export function QueuesHubView({
                   {bakeQueue.length > 0 && (
                     <button
                       type="button"
-                      disabled={busyHash === "__clear_all__"}
+                      disabled={busyHash !== null || flushing}
                       onClick={async () => {
                         setBusyHash("__clear_all__");
                         try {
@@ -650,7 +673,7 @@ export function QueuesHubView({
                 <div className="divide-y divide-[var(--border-grid)]">
                   {bakeQueue.map((item) => {
                     const isBaking = activeSet.has(item.signatureHash);
-                    const isBusy = busyHash === item.signatureHash;
+                    const isBusy = busyHash === "__clear_all__" || busyHash === item.signatureHash;
                     const resolvedGarments = item.garmentIds
                       .map((id) => garmentsById.get(id))
                       .filter((g): g is Garment => Boolean(g));
@@ -729,16 +752,21 @@ export function QueuesHubView({
                                   }}
                                   className="action-cell action-cell--volt py-1.5 px-2.5 text-[11px] disabled:opacity-40"
                                 >
-                                  {isBaking ? "[RENDERING...]" : "RENDER NOW ->"}
+                                  {isBaking || isBusy ? "[RENDERING...]" : "RENDER NOW ->"}
                                 </button>
                               )}
                               {onFlushBakeQueueToAntigravity && bridgeOnline && (
                                 <button
                                   type="button"
                                   disabled={isBaking || isBusy || flushing}
-                                  onClick={() =>
-                                    onFlushBakeQueueToAntigravity([item.signatureHash])
-                                  }
+                                  onClick={async () => {
+                                    setBusyHash(item.signatureHash);
+                                    try {
+                                      await onFlushBakeQueueToAntigravity([item.signatureHash]);
+                                    } finally {
+                                      setBusyHash(null);
+                                    }
+                                  }}
                                   className="action-cell action-cell--cyan py-1.5 px-2.5 text-[11px] disabled:opacity-40"
                                 >
                                   ANTIGRAVITY -&gt;

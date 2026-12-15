@@ -152,9 +152,22 @@ export default function HomePage() {
         setFiltersOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFiltersOpen(false);
+    };
     document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [filtersOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const clientCacheRef = useRef<
     Map<string, { todayWeather: DailyForecastSummary; todayOutfits: ScoredOutfit[]; lookbooksCount: number }>
@@ -1010,6 +1023,7 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => setFiltersOpen((v) => !v)}
+                aria-expanded={filtersOpen}
                 aria-label="Wardrobe scope filters"
                 title="Incoming Orders & Wishlist filters"
                 className={`min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] flex items-center gap-1 ${
@@ -1197,8 +1211,11 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={async () => {
-                  await fetch("/api/auth/logout", { method: "POST" });
-                  window.location.assign("/login");
+                  try {
+                    await fetch("/api/auth/logout", { method: "POST" });
+                  } finally {
+                    window.location.assign("/login");
+                  }
                 }}
                 aria-label="Sign out"
                 title={`Sign out (${state.currentUser.displayName})`}
@@ -1644,119 +1661,113 @@ export default function HomePage() {
                 ) : (
                   <>
                     {/* Mobile Swipeable Top-5 Carousel */}
-                    <div className="md:hidden space-y-2">
-                      {todayOutfits.slice(0, 5).length > 1 && (
-                        <div className="flex items-center justify-between px-2 py-1.5 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                          <span className="font-display text-base font-bold text-[var(--ink-primary)]">
-                            LOOK {String(Math.min(mobileSlideIdx + 1, Math.min(5, todayOutfits.length))).padStart(2, "0")} // {String(Math.min(5, todayOutfits.length)).padStart(2, "0")}
-                          </span>
+                    {(() => {
+                      const slideCount = Math.min(5, todayOutfits.length);
+                      const maxSlide = Math.max(0, slideCount - 1);
+                      const activeSlide = Math.min(mobileSlideIdx, maxSlide);
+                      const scrollToSlide = (i: number) => {
+                        const clamped = Math.max(0, Math.min(maxSlide, i));
+                        setMobileSlideIdx(clamped);
+                        const child = carouselRef.current?.children[clamped] as HTMLElement | undefined;
+                        if (carouselRef.current && child) {
+                          carouselRef.current.scrollTo({ left: child.offsetLeft, behavior: "smooth" });
+                        }
+                      };
+                      return (
+                        <div className="md:hidden space-y-2">
+                          {slideCount > 1 && (
+                            <div className="flex items-center justify-between px-2 py-1.5 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
+                              <span className="font-display text-base font-bold text-[var(--ink-primary)]">
+                                LOOK {String(activeSlide + 1).padStart(2, "0")} // {String(slideCount).padStart(2, "0")}
+                              </span>
 
-                          <div className="flex items-center gap-2">
-                            <div className="flex items-center gap-1">
-                              {todayOutfits.slice(0, 5).map((o, i) => (
-                                <button
-                                  key={o.signatureHash}
-                                  type="button"
-                                  aria-label={`Show look ${i + 1}`}
-                                  onClick={() => {
-                                    setMobileSlideIdx(i);
-                                    if (carouselRef.current) {
-                                      carouselRef.current.scrollTo({
-                                        left: i * carouselRef.current.clientWidth,
-                                        behavior: "smooth",
-                                      });
-                                    }
-                                  }}
-                                  className={`h-2 ${
-                                    i === mobileSlideIdx
-                                      ? "w-5 bg-[var(--signal-primary)]"
-                                      : "w-2 bg-[var(--border-strong)]"
-                                  }`}
+                              <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-1">
+                                  {todayOutfits.slice(0, 5).map((o, i) => (
+                                    <button
+                                      key={o.signatureHash}
+                                      type="button"
+                                      aria-label={`Show look ${i + 1}`}
+                                      onClick={() => scrollToSlide(i)}
+                                      className={`h-2 ${
+                                        i === activeSlide
+                                          ? "w-5 bg-[var(--signal-primary)]"
+                                          : "w-2 bg-[var(--border-strong)]"
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    aria-label="Previous look"
+                                    disabled={activeSlide === 0}
+                                    onClick={() => scrollToSlide(activeSlide - 1)}
+                                    className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-void)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
+                                  >
+                                    &lt;
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Next look"
+                                    disabled={activeSlide >= maxSlide}
+                                    onClick={() => scrollToSlide(activeSlide + 1)}
+                                    className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-void)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
+                                  >
+                                    &gt;
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          <div
+                            ref={carouselRef}
+                            onScroll={(e) => {
+                              const el = e.currentTarget;
+                              if (el.clientWidth <= 0) return;
+                              const idx = Math.max(
+                                0,
+                                Math.min(maxSlide, Math.round(el.scrollLeft / (el.clientWidth + 16)))
+                              );
+                              if (idx !== activeSlide) {
+                                setMobileSlideIdx(idx);
+                              }
+                            }}
+                            className="flex overflow-x-auto snap-x snap-mandatory gap-4 no-scrollbar"
+                          >
+                            {todayOutfits.slice(0, 5).map((outfit, idx) => (
+                              <div key={outfit.signatureHash} className="w-full shrink-0 snap-center">
+                                <OutfitCard
+                                  rank={idx + 1}
+                                  outfit={outfit}
+                                  lockedIds={lockedIds}
+                                  studioCutoutDefault={config.features.studioCutoutView}
+                                  liveGenEnabled={config.features.liveLookbookGeneration}
+                                  canDirectRender={canDirectRender}
+                                  isQueuedForBake={bakeQueueHashes.includes(outfit.signatureHash)}
+                                  isBakingInAntigravity={activeBakingHashes.includes(outfit.signatureHash)}
+                                  onToggleLock={toggleLock}
+                                  onWearOutfit={handleWearOutfit}
+                                  onFeedback={handleFeedback}
+                                  onArchiveOutfit={handleArchiveOutfit}
+                                  onGenerateLiveLookbook={handleGenerateLiveLookbook}
+                                  onDirectRender={handleGenerateLiveLookbook}
+                                  onQueueForBake={handleQueueForBake}
                                 />
-                              ))}
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                aria-label="Previous look"
-                                disabled={mobileSlideIdx === 0}
-                                onClick={() => {
-                                  const next = Math.max(0, mobileSlideIdx - 1);
-                                  setMobileSlideIdx(next);
-                                  carouselRef.current?.scrollTo({
-                                    left: next * carouselRef.current.clientWidth,
-                                    behavior: "smooth",
-                                  });
-                                }}
-                                className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-void)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
-                              >
-                                &lt;
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="Next look"
-                                disabled={mobileSlideIdx >= Math.min(5, todayOutfits.length) - 1}
-                                onClick={() => {
-                                  const next = Math.min(
-                                    Math.min(5, todayOutfits.length) - 1,
-                                    mobileSlideIdx + 1
-                                  );
-                                  setMobileSlideIdx(next);
-                                  carouselRef.current?.scrollTo({
-                                    left: next * carouselRef.current.clientWidth,
-                                    behavior: "smooth",
-                                  });
-                                }}
-                                className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-void)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
-                              >
-                                &gt;
-                              </button>
-                            </div>
+                              </div>
+                            ))}
                           </div>
                         </div>
-                      )}
-
-                      <div
-                        ref={carouselRef}
-                        onScroll={(e) => {
-                          const el = e.currentTarget;
-                          if (el.clientWidth <= 0) return;
-                          const idx = Math.round(el.scrollLeft / el.clientWidth);
-                          if (idx !== mobileSlideIdx) {
-                            setMobileSlideIdx(idx);
-                          }
-                        }}
-                        className="flex overflow-x-auto snap-x snap-mandatory gap-4 no-scrollbar"
-                      >
-                        {todayOutfits.slice(0, 5).map((outfit, idx) => (
-                          <div key={outfit.signatureHash} className="w-full shrink-0 snap-center">
-                            <OutfitCard
-                              rank={idx + 1}
-                              outfit={outfit}
-                              lockedIds={lockedIds}
-                              studioCutoutDefault={config.features.studioCutoutView}
-                              liveGenEnabled={config.features.liveLookbookGeneration}
-                              canDirectRender={canDirectRender}
-                              isQueuedForBake={bakeQueueHashes.includes(outfit.signatureHash)}
-                              isBakingInAntigravity={activeBakingHashes.includes(outfit.signatureHash)}
-                              onToggleLock={toggleLock}
-                              onWearOutfit={handleWearOutfit}
-                              onFeedback={handleFeedback}
-                              onArchiveOutfit={handleArchiveOutfit}
-                              onGenerateLiveLookbook={handleGenerateLiveLookbook}
-                              onDirectRender={handleGenerateLiveLookbook}
-                              onQueueForBake={handleQueueForBake}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
+                      );
+                    })()}
 
                     {/* Desktop & Tablet Top-5 Stack */}
                     <div className="hidden md:block space-y-5">
                       {todayOutfits.slice(0, 5).map((outfit, idx) => (
                         <OutfitCard
                           key={outfit.signatureHash}
+                          anchorId={`pick-${idx + 1}`}
                           rank={idx + 1}
                           outfit={outfit}
                           lockedIds={lockedIds}

@@ -8,6 +8,7 @@ import type { Garment, ScoredOutfit } from "@/lib/types";
 export type SwappableSlotRole = "outer" | "midLayer" | "baseTop" | "trousers" | "footwear";
 
 interface OutfitCardProps {
+  anchorId?: string;
   rank: number;
   totalInDeck?: number;
   outfit: ScoredOutfit;
@@ -41,6 +42,7 @@ function buildEditorialTitle(outfit: ScoredOutfit): string {
 }
 
 export function OutfitCard({
+  anchorId,
   rank,
   totalInDeck,
   outfit,
@@ -69,7 +71,8 @@ export function OutfitCard({
     hasLookbook ? "lookbook" : "cutouts"
   );
   const [metricsOpen, setMetricsOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<"render" | "wear" | "archive" | null>(null);
+  const busy = busyAction !== null;
 
   useEffect(() => {
     setViewMode(hasLookbook ? "lookbook" : "cutouts");
@@ -122,7 +125,7 @@ export function OutfitCard({
 
   return (
     <article
-      id={`pick-${rank}`}
+      id={anchorId}
       className="scroll-mt-20 border border-[var(--border-grid)] bg-[var(--bg-panel)] flex flex-col min-w-0"
     >
       {/* Top Module Telemetry Cap Strip */}
@@ -146,11 +149,11 @@ export function OutfitCard({
                   type="button"
                   disabled={busy || isBakingInAntigravity}
                   onClick={async () => {
-                    setBusy(true);
+                    setBusyAction("render");
                     try {
                       await directRenderHandler(outfit);
                     } finally {
-                      setBusy(false);
+                      setBusyAction(null);
                     }
                   }}
                   title="Render an exact 1:1 portrait directly without queueing"
@@ -158,7 +161,7 @@ export function OutfitCard({
                 >
                   {isBakingInAntigravity
                     ? "[BAKING...]"
-                    : busy
+                    : busyAction === "render"
                       ? "[RENDERING]"
                       : "RENDER 1:1 ->"}
                 </button>
@@ -495,21 +498,27 @@ export function OutfitCard({
                 type="button"
                 disabled={busy}
                 onClick={async () => {
-                  setBusy(true);
-                  await onWearOutfit(outfit, false);
-                  setBusy(false);
+                  setBusyAction("wear");
+                  try {
+                    await onWearOutfit(outfit, false);
+                  } finally {
+                    setBusyAction(null);
+                  }
                 }}
                 className="flex-1 sm:flex-initial action-cell action-cell--volt justify-center min-h-[40px] px-4 whitespace-nowrap"
               >
-                {busy ? "[LOGGING...]" : "WEAR TODAY ->"}
+                {busyAction === "wear" ? "[LOGGING...]" : "WEAR TODAY ->"}
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={async () => {
-                  setBusy(true);
-                  await onWearOutfit(outfit, true);
-                  setBusy(false);
+                  setBusyAction("wear");
+                  try {
+                    await onWearOutfit(outfit, true);
+                  } finally {
+                    setBusyAction(null);
+                  }
                 }}
                 title="Log outfit without consuming shirt laundry wear budget"
                 className="action-cell justify-center min-h-[40px] whitespace-nowrap"
@@ -557,11 +566,11 @@ export function OutfitCard({
                   type="button"
                   disabled={busy}
                   onClick={async () => {
-                    setBusy(true);
+                    setBusyAction("archive");
                     try {
                       await onArchiveOutfit(outfit);
                     } finally {
-                      setBusy(false);
+                      setBusyAction(null);
                     }
                   }}
                   title="Archive / Never show this combination again"

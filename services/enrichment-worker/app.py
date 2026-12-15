@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pipeline import (
     MAX_BATCH_ITEMS,
     MAX_ZIP_ENTRY_BYTES,
+    MAX_ZIP_UNCOMPRESSED_BYTES,
     OnnxSessionManager,
     build_contact_sheets,
     compose_triptych_recipe,
@@ -49,13 +50,20 @@ async def normalize_batch(
     try:
         raw_items: list[tuple[str, bytes]] = []
         if zip_file is not None:
-            zbytes = await zip_file.read()
+            zbytes = await zip_file.read(200 * 1024 * 1024 + 1)
             raw_items = extract_zip_images(zbytes, max_items=max_items)
+            del zbytes
         elif files:
+            if len(files) > max_items:
+                raise ValueError(f"Batch exceeds maximum of {max_items} images")
+            total_bytes = 0
             for up in files:
-                data = await up.read()
+                data = await up.read(MAX_ZIP_ENTRY_BYTES + 1)
                 if len(data) > MAX_ZIP_ENTRY_BYTES:
                     raise ValueError(f"File '{up.filename}' exceeds 15 MB limit")
+                total_bytes += len(data)
+                if total_bytes > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    raise ValueError("Batch exceeds 300 MB total upload limit")
                 raw_items.append((up.filename or "upload.jpg", data))
         else:
             raise HTTPException(status_code=400, detail="Provide zip_file or files[]")
@@ -75,27 +83,40 @@ async def segment_and_oklch_endpoint(request: Request) -> JSONResponse:
     image_bytes: Optional[bytes] = None
 
     try:
-        if "application/json" in content_type:
+        if "application/json" in content_type.lower():
             body = await request.json()
+            if not isinstance(body, dict):
+                raise HTTPException(status_code=400, detail="JSON object body is required")
             b64 = str(body.get("imageBase64") or "").strip()
             if not b64:
                 raise HTTPException(status_code=400, detail="imageBase64 is required")
+            if len(b64) > (MAX_ZIP_ENTRY_BYTES * 4) // 3 + 4:
+                raise HTTPException(status_code=400, detail="Image missing or exceeds 15 MB limit")
             image_bytes = base64.b64decode(b64)
-            rotation_cw = int(body.get("rotationCw") or 0)
+            raw_rot = body.get("rotationCw")
+            rotation_cw = int(raw_rot) if raw_rot is not None else 0
             raw_method = str(body.get("method") or "auto")
             method = raw_method if raw_method in ("auto", "onnx", "oklab") else "auto"
-            max_edge = int(body.get("maxEdge") or 1080)
+            raw_max_edge = body.get("maxEdge")
+            max_edge = int(raw_max_edge) if raw_max_edge is not None else 1080
         else:
             form = await request.form()
-            file_obj = form.get("file")
-            if file_obj is None or not hasattr(file_obj, "read"):
-                raise HTTPException(status_code=400, detail="file upload is required")
-            image_bytes = await file_obj.read()  # type: ignore[union-attr]
-            rotation_cw = int(str(form.get("rotationCw") or "0"))
-            raw_method = str(form.get("method") or "auto")
-            method = raw_method if raw_method in ("auto", "onnx", "oklab") else "auto"
-            max_edge = int(str(form.get("maxEdge") or "1080"))
+            try:
+                file_obj = form.get("file")
+                if file_obj is None or not hasattr(file_obj, "read"):
+                    raise HTTPException(status_code=400, detail="file upload is required")
+                image_bytes = await file_obj.read(MAX_ZIP_ENTRY_BYTES + 1)  # type: ignore[union-attr]
+                raw_rot = form.get("rotationCw")
+                rotation_cw = int(str(raw_rot)) if raw_rot not in (None, "") else 0
+                raw_method = str(form.get("method") or "auto")
+                method = raw_method if raw_method in ("auto", "onnx", "oklab") else "auto"
+                raw_max_edge = form.get("maxEdge")
+                max_edge = int(str(raw_max_edge)) if raw_max_edge not in (None, "") else 1080
+            finally:
+                await form.close()
 
+        if max_edge < 320 or max_edge > 2048:
+            raise HTTPException(status_code=400, detail="maxEdge must be 320..2048")
         if not image_bytes or len(image_bytes) > MAX_ZIP_ENTRY_BYTES:
             raise HTTPException(status_code=400, detail="Image missing or exceeds 15 MB limit")
 
@@ -121,25 +142,41 @@ async def slice_triptych_endpoint(request: Request) -> JSONResponse:
     image_bytes: Optional[bytes] = None
 
     try:
-        if "application/json" in content_type:
+        if "application/json" in content_type.lower():
             body = await request.json()
+            if not isinstance(body, dict):
+                raise HTTPException(status_code=400, detail="JSON object body is required")
             b64 = str(body.get("imageBase64") or "").strip()
             if not b64:
                 raise HTTPException(status_code=400, detail="imageBase64 is required")
+            if len(b64) > (MAX_ZIP_ENTRY_BYTES * 4) // 3 + 4:
+                raise HTTPException(status_code=400, detail="Image missing or exceeds 15 MB limit")
             image_bytes = base64.b64decode(b64)
-            target_w = int(body.get("targetWidth") or 720)
-            target_h = int(body.get("targetHeight") or 1280)
+            raw_w = body.get("targetWidth")
+            raw_h = body.get("targetHeight")
+            target_w = int(raw_w) if raw_w is not None else 720
+            target_h = int(raw_h) if raw_h is not None else 1280
         else:
             form = await request.form()
-            file_obj = form.get("file")
-            if file_obj is None or not hasattr(file_obj, "read"):
-                raise HTTPException(status_code=400, detail="file upload is required")
-            image_bytes = await file_obj.read()  # type: ignore[union-attr]
-            target_w = int(str(form.get("targetWidth") or "720"))
-            target_h = int(str(form.get("targetHeight") or "1280"))
+            try:
+                file_obj = form.get("file")
+                if file_obj is None or not hasattr(file_obj, "read"):
+                    raise HTTPException(status_code=400, detail="file upload is required")
+                image_bytes = await file_obj.read(MAX_ZIP_ENTRY_BYTES + 1)  # type: ignore[union-attr]
+                raw_w = form.get("targetWidth")
+                raw_h = form.get("targetHeight")
+                target_w = int(str(raw_w)) if raw_w not in (None, "") else 720
+                target_h = int(str(raw_h)) if raw_h not in (None, "") else 1280
+            finally:
+                await form.close()
 
-        if not image_bytes:
-            raise HTTPException(status_code=400, detail="Image payload is empty")
+        if target_w < 120 or target_w > 2160 or target_h < 120 or target_h > 3840:
+            raise HTTPException(
+                status_code=400,
+                detail="targetWidth (120..2160) and targetHeight (120..3840) out of range",
+            )
+        if not image_bytes or len(image_bytes) > MAX_ZIP_ENTRY_BYTES:
+            raise HTTPException(status_code=400, detail="Image missing or exceeds 15 MB limit")
 
         res = slice_triptych_bytes(image_bytes, target_width=target_w, target_height=target_h)
         return JSONResponse({"ok": True, **res})

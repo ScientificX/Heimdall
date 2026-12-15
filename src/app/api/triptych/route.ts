@@ -84,13 +84,19 @@ export async function POST(req: NextRequest) {
     const sync = Boolean(body.sync);
 
     if (action === "preview") {
-      const tripletCount = Math.max(1, Math.min(6, Number(body.tripletCount || 3)));
+      const rawCount = Number(body.tripletCount ?? 3);
+      const tripletCount = Number.isFinite(rawCount)
+        ? Math.max(1, Math.min(6, Math.round(rawCount)))
+        : 3;
       const preview = buildStarterTriptychPreview(tripletCount);
       return jsonTraced({ ok: true, preview, traceId }, traceId);
     }
 
     if (action === "start") {
-      const tripletCount = Math.max(1, Math.min(6, Number(body.tripletCount || 3)));
+      const rawCount = Number(body.tripletCount ?? 3);
+      const tripletCount = Number.isFinite(rawCount)
+        ? Math.max(1, Math.min(6, Math.round(rawCount)))
+        : 3;
       const useProfileRef = body.useProfileRef !== false;
       if (useProfileRef && !(await hasTenantProfileRef(auth.user.slug))) {
         return jsonTraced(

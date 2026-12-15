@@ -8,6 +8,7 @@ import {
   loadGlobalConfig,
 } from "./config";
 import { getRawTasteCalibrationStats, type LookbookEntry } from "./db";
+import { normalizeMediaRelPath } from "./media-store";
 import { getCurrentTenant } from "./tenant-context";
 import {
   buildTwinCanonicalMap,
@@ -136,7 +137,13 @@ function mediaUrlExistsOnDisk(apiUrl: string): boolean {
   if (isMultiUserInitialized() && loadGlobalConfig().mediaStore.driver === "r2") {
     return true;
   }
-  const rel = apiUrl.slice("/api/media/".length);
+  const rawRel = apiUrl.slice("/api/media/".length).split("?")[0];
+  let rel: string;
+  try {
+    rel = normalizeMediaRelPath(rawRel);
+  } catch {
+    return false;
+  }
   const full = path.join(getDataDir(), rel);
   try {
     if (fs.existsSync(full) && fs.statSync(full).isFile()) return true;
@@ -256,7 +263,11 @@ export function extractOutfitStyleFeatures(pieces: Garment[]): OutfitStyleFeatur
     (p) => p.category === "knitwear" && p.subcategory !== "knit_polo"
   );
   const base = pieces.find(
-    (p) => p.category === "dress_jumpsuit" || p.category === "shirt" || p.category === "polo_tee"
+    (p) =>
+      p.category === "dress_jumpsuit" ||
+      (p.category === "shirt" && p.subcategory !== "overshirt") ||
+      p.category === "polo_tee" ||
+      p.subcategory === "knit_polo"
   );
   const trousers = pieces.find((p) => p.category === "trousers" || p.category === "skirt");
   const shoe = pieces.find((p) => p.category === "footwear");
@@ -715,11 +726,30 @@ export function buildCalibrationOverview(
   lookbooks: LookbookEntry[],
   archivedCombinations: ArchivedCombination[]
 ): CalibrationOverviewPayload {
-  const counts = computeLanePoolCounts(garments, lookbooks, archivedCombinations);
   const rawStats = getRawTasteCalibrationStats();
+  const byId = new Map(garments.map((g) => [g.id, g]));
+  const twinMap = buildTwinCanonicalMap(garments);
+  const archivedHashes = new Set(archivedCombinations.map((a) => a.signatureHash));
+  const archivedTwinKeys = new Set(
+    archivedCombinations.map((a) => a.twinSignature).filter(Boolean)
+  );
 
-  // Pass [] for archivedCombinations so looks archived mid-swipe still resolve thumbnail + title in history
+  // Pass [] for archivedCombinations so looks archived mid-swipe still resolve thumbnail + title in history without re-statting disk
   const allCandidates = buildLookbookStyleCandidates(garments, lookbooks, []);
+  const activeCandidates = allCandidates.filter(
+    (c) =>
+      !archivedHashes.has(c.signatureHash) &&
+      !archivedTwinKeys.has(computeTwinKeyFromIds(c.garmentIds, twinMap))
+  );
+  const counts: Record<CalibrationLaneId, number> = {
+    office_smart: getEligibleStyleLanePool(activeCandidates, byId, "office_smart").length,
+    sharp_tailoring: getEligibleStyleLanePool(activeCandidates, byId, "sharp_tailoring").length,
+    evening_drinks: getEligibleStyleLanePool(activeCandidates, byId, "evening_drinks").length,
+    casual_weekend: getEligibleStyleLanePool(activeCandidates, byId, "casual_weekend").length,
+    high_low_audit: activeCandidates.filter(
+      (c) => c.bucket === "high_low_mix" || (c.features.minFormality <= 2 && c.features.maxFormality >= 4)
+    ).length,
+  };
   const byHash = new Map<string, { title: string; filePath: string }>();
   for (const c of allCandidates) {
     byHash.set(c.signatureHash, { title: c.title, filePath: c.filePath });

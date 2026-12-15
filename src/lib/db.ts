@@ -27,7 +27,24 @@ interface TenantDbContext {
 }
 
 const TENANT_POOL_GLOBAL = "__heimdallTenantDbPool";
+const TENANT_REV_GLOBAL = "__heimdallNextTenantRev";
 const MAX_OPEN_TENANT_DBS = 16;
+
+function nextTenantRevision(): number {
+  const g = globalThis as unknown as Record<string, number | undefined>;
+  const next = (g[TENANT_REV_GLOBAL] ?? 0) + 1;
+  g[TENANT_REV_GLOBAL] = next;
+  return next;
+}
+
+function safeJsonParse<T>(raw: unknown, fallback: T): T {
+  try {
+    if (typeof raw !== "string" || !raw.trim()) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
 
 function getTenantDbPool(): Map<string, TenantDbContext> {
   const g = globalThis as unknown as Record<
@@ -41,7 +58,7 @@ function getTenantDbPool(): Map<string, TenantDbContext> {
 }
 
 function invalidateContextCaches(ctx: TenantDbContext): void {
-  ctx.revision += 1;
+  ctx.revision = nextTenantRevision();
   ctx.garmentsCache = null;
   ctx.lookbooksCache = null;
   ctx.affinityCache = null;
@@ -106,6 +123,7 @@ function getTenantContext(): TenantDbContext {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS garments (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -235,7 +253,7 @@ function getTenantContext(): TenantDbContext {
   const ctx: TenantDbContext = {
     dataDir,
     db,
-    revision: 1,
+    revision: nextTenantRevision(),
     lastSeedMtimeMs: 0,
     lastTimerCheckMs: 0,
     garmentsCache: null,
@@ -383,10 +401,10 @@ function rowToGarment(r: Record<string, unknown>): Garment {
     primaryColor: String(r.primary_color),
     colorFamily: r.color_family as Garment["colorFamily"],
     dominantHex: String(r.dominant_hex),
-    oklch: JSON.parse(String(r.oklch_json || '{"L":0.5,"C":0.02,"H":0}')),
+    oklch: safeJsonParse(r.oklch_json, { L: 0.5, C: 0.02, H: 0 }),
     undertone: r.undertone as Garment["undertone"],
     value: r.value as Garment["value"],
-    swatches: JSON.parse(String(r.swatches_json || "[]")),
+    swatches: safeJsonParse(r.swatches_json, []),
     pattern: r.pattern as Garment["pattern"],
     fabric: String(r.fabric),
     fitSilhouette: r.fit_silhouette as Garment["fitSilhouette"],
@@ -613,7 +631,7 @@ export function getAllLookbooks(): LookbookEntry[] {
     semanticKey: String(r.semantic_key),
     filePath: String(r.file_path),
     title: String(r.title),
-    garmentIds: JSON.parse(String(r.garment_ids_json || "[]")),
+    garmentIds: safeJsonParse<string[]>(r.garment_ids_json, []),
   }));
   return ctx.lookbooksCache;
 }
@@ -791,7 +809,7 @@ export function getAllArchivedCombinations(): ArchivedCombination[] {
     semanticKey: String(r.semantic_key || ""),
     title: String(r.title || ""),
     dayMode: (r.day_mode ? String(r.day_mode) : "office_smart") as DayMode,
-    garmentIds: JSON.parse(String(r.garment_ids_json || "[]")),
+    garmentIds: safeJsonParse<string[]>(r.garment_ids_json, []),
     lookbookImage: r.lookbook_image ? String(r.lookbook_image) : null,
     reason: String(r.reason || ""),
     archivedAt: String(r.archived_at || ""),

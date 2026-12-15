@@ -116,6 +116,7 @@ export function OnboardingEnrichmentView({
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [enableVlm, setEnableVlm] = useState(true);
   const [segMethod, setSegMethod] = useState<EnrichmentSegmentationMethod>("auto");
+  const [maxZipMb, setMaxZipMb] = useState(95);
   const [submitting, setSubmitting] = useState(false);
 
   const [busyItemKey, setBusyItemKey] = useState<string | null>(null);
@@ -136,6 +137,9 @@ export function OnboardingEnrichmentView({
       const data = await res.json();
       if (data?.ok) {
         setWorkerHealth(data.workerHealth || null);
+        if (typeof data.maxZipMb === "number" && data.maxZipMb > 0) {
+          setMaxZipMb(data.maxZipMb);
+        }
         if (data.retagQueue) setRetagQueue(data.retagQueue);
         const list: EnrichmentJobRecord[] = Array.isArray(data.jobs) ? data.jobs : [];
         setJobs(list);
@@ -154,33 +158,52 @@ export function OnboardingEnrichmentView({
     fetchState();
   }, [fetchState]);
 
+  const hasActiveJob = jobs.some(isJobActive);
   useEffect(() => {
-    if (!isJobActive(activeJob)) return;
+    if (!hasActiveJob) return;
     const timer = setInterval(() => {
       void fetchState();
     }, 1500);
     return () => clearInterval(timer);
-  }, [activeJob, fetchState]);
+  }, [hasActiveJob, fetchState]);
 
   function handlePickedFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const arr = Array.from(fileList);
     const zip = arr.find((f) => f.name.toLowerCase().endsWith(".zip"));
     if (zip) {
-      if (zip.size > 95 * 1024 * 1024) {
+      if (zip.size > maxZipMb * 1024 * 1024) {
         setSelectedZip(null);
         setSelectedFiles([]);
-        setError("ZIP archive exceeds the 95 MB upload limit. Split large photo batches into 2 ZIPs.");
+        setError(`ZIP archive exceeds the ${maxZipMb} MB upload limit. Split large photo batches into 2 ZIPs.`);
         return;
       }
       setSelectedZip(zip);
       setSelectedFiles([]);
+      setError(null);
     } else {
       const imgs = arr.filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp)$/i.test(f.name));
+      if (imgs.length === 0) {
+        setSelectedZip(null);
+        setSelectedFiles([]);
+        setError("No supported JPEG, PNG, WebP, or ZIP files selected.");
+        return;
+      }
+      const oversized = imgs.find((f) => f.size > 15 * 1024 * 1024);
+      if (oversized) {
+        setSelectedZip(null);
+        setSelectedFiles([]);
+        setError(`"${oversized.name}" exceeds the 15 MB per-photo upload limit.`);
+        return;
+      }
       setSelectedZip(null);
       setSelectedFiles(imgs.slice(0, 60));
+      setError(
+        imgs.length > 60
+          ? `Selected ${imgs.length} images; staged the first 60 (maximum per batch).`
+          : null
+      );
     }
-    setError(null);
   }
 
   async function handleStartBatch(e: React.FormEvent) {
@@ -394,7 +417,10 @@ export function OnboardingEnrichmentView({
                     type="file"
                     multiple
                     accept=".zip,image/jpeg,image/png,image/webp"
-                    onChange={(e) => handlePickedFiles(e.target.files)}
+                    onChange={(e) => {
+                      handlePickedFiles(e.target.files);
+                      e.currentTarget.value = "";
+                    }}
                     className="hidden"
                   />
                 </label>
@@ -477,18 +503,30 @@ export function OnboardingEnrichmentView({
                   {activeJob.status === "failed" && activeJob.items.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => runJobAction({ action: "resume_job", jobId: activeJob.jobId })}
-                      className="action-cell action-cell--volt px-2.5 py-1 text-[10px]"
+                      disabled={busyItemKey !== null || submitting || committing}
+                      onClick={() =>
+                        runJobAction(
+                          { action: "resume_job", jobId: activeJob.jobId },
+                          `resume:${activeJob.jobId}`
+                        )
+                      }
+                      className="action-cell action-cell--volt px-2.5 py-1 text-[10px] disabled:opacity-40"
                     >
-                      RESUME JOB
+                      {busyItemKey === `resume:${activeJob.jobId}` ? "[RESUMING...]" : "RESUME JOB"}
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={() => runJobAction({ action: "delete_job", jobId: activeJob.jobId })}
-                    className="action-cell action-cell--crimson px-2.5 py-1 text-[10px]"
+                    disabled={busyItemKey !== null || submitting || committing}
+                    onClick={() =>
+                      runJobAction(
+                        { action: "delete_job", jobId: activeJob.jobId },
+                        `del:${activeJob.jobId}`
+                      )
+                    }
+                    className="action-cell action-cell--crimson px-2.5 py-1 text-[10px] disabled:opacity-40"
                   >
-                    DELETE JOB
+                    {busyItemKey === `del:${activeJob.jobId}` ? "[DELETING...]" : "DELETE JOB"}
                   </button>
                 </div>
               )}
@@ -602,7 +640,7 @@ export function OnboardingEnrichmentView({
 
                 return (
                   <div
-                    key={item.itemId}
+                    key={`${activeJob.jobId}:${item.itemId}`}
                     className={`bg-[var(--bg-panel)] p-3.5 sm:p-4 space-y-3 ${
                       !item.included ? "opacity-60" : ""
                     }`}
@@ -770,14 +808,19 @@ export function OnboardingEnrichmentView({
                       <div>
                         <label className="text-[9px] uppercase text-[var(--ink-muted)]">PRICE (€)</label>
                         <input
+                          key={`${activeJob.jobId}:${item.itemId}:price:${item.costEur ?? ""}`}
                           type="number"
                           min={0}
                           defaultValue={item.costEur ?? ""}
                           onBlur={(e) => {
                             const val = e.target.value.trim();
-                            const num = val ? Number(val) : null;
-                            if (num !== item.costEur) {
-                              void patchDraftItem(activeJob.jobId, item.itemId, { costEur: num });
+                            const parsed = val ? Number(val) : null;
+                            if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) {
+                              e.currentTarget.value = item.costEur !== null ? String(item.costEur) : "";
+                              return;
+                            }
+                            if (parsed !== item.costEur) {
+                              void patchDraftItem(activeJob.jobId, item.itemId, { costEur: parsed });
                             }
                           }}
                           className="telemetry-input w-full px-2 py-1 text-xs tabular-nums"

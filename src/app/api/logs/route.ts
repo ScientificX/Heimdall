@@ -53,13 +53,22 @@ export async function GET(req: NextRequest) {
     const traceId = url.searchParams.get("traceId") || "";
     const q = url.searchParams.get("q") || "";
     const date = url.searchParams.get("date") || "";
-    const limit = Number(url.searchParams.get("limit") || 100);
+    const parsedLimit = Number(url.searchParams.get("limit") || 100);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.max(1, Math.min(1000, Math.round(parsedLimit)))
+      : 100;
     const download = url.searchParams.get("download") === "1";
 
     const dates = listLogDates();
 
     if (download) {
       const targetDate = date || dates[0] || new Date().toISOString().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        return NextResponse.json(
+          { ok: false, error: "Invalid log date format (expected YYYY-MM-DD)" },
+          { status: 400 }
+        );
+      }
       if (isAdmin) {
         const filePath = getRawLogFilePath(targetDate);
         if (!filePath) {

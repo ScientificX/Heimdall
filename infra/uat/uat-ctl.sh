@@ -201,8 +201,10 @@ lines = [
     fmt("VPS_SSH_PRIVATE_KEY", priv_key),
     fmt("VPS_SSH_KNOWN_HOSTS", known_hosts),
     fmt("ANSIBLE_VAULT_PASSWORD", vault_pass),
-    fmt("GITHUB_TOKEN", os.environ.get("GITHUB_TOKEN", "local-act-unused") or "local-act-unused"),
 ]
+gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+if gh_token:
+    lines.append(fmt("GITHUB_TOKEN", gh_token))
 
 fd = os.open(secrets_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 try:
@@ -281,6 +283,8 @@ cmd_act() {
     "$@"
 }
 
+_FAST_TMP_SHM=""
+
 cmd_fast() {
   require_docker
   require_cmd tofu
@@ -297,18 +301,17 @@ cmd_fast() {
   tag="uat-local-${short_sha}-${epoch}"
 
   echo "==> Building & pushing UAT images (${tag}) to localhost:${REGISTRY_HOST_PORT}..."
-  docker build --build-arg DOCKER_BUILD=1 -t "localhost:${REGISTRY_HOST_PORT}/heimdall-uat/heimdall:${tag}" -f "${REPO_ROOT}/Dockerfile" "${REPO_ROOT}"
+  docker build -t "localhost:${REGISTRY_HOST_PORT}/heimdall-uat/heimdall:${tag}" -f "${REPO_ROOT}/Dockerfile" "${REPO_ROOT}"
   docker push "localhost:${REGISTRY_HOST_PORT}/heimdall-uat/heimdall:${tag}"
   docker build -t "localhost:${REGISTRY_HOST_PORT}/heimdall-uat/heimdall-enrichment-worker:${tag}" -f "${REPO_ROOT}/services/enrichment-worker/Dockerfile" "${REPO_ROOT}/services/enrichment-worker"
   docker push "localhost:${REGISTRY_HOST_PORT}/heimdall-uat/heimdall-enrichment-worker:${tag}"
 
-  local tmp_shm
-  tmp_shm="$(mktemp -d)"
-  chmod 0700 "${tmp_shm}"
-  trap 'rm -rf "${tmp_shm}" "${REPO_ROOT}/infra/terraform/env.auto.tfvars.json"' EXIT
+  _FAST_TMP_SHM="$(mktemp -d)"
+  chmod 0700 "${_FAST_TMP_SHM}"
+  trap 'rm -rf "${_FAST_TMP_SHM:-}" "${REPO_ROOT}/infra/terraform/env.auto.tfvars.json"' EXIT
 
-  cp "${VAULT_PASS_FILE}" "${tmp_shm}/vault_pass"
-  chmod 0600 "${tmp_shm}/vault_pass"
+  cp "${VAULT_PASS_FILE}" "${_FAST_TMP_SHM}/vault_pass"
+  chmod 0600 "${_FAST_TMP_SHM}/vault_pass"
 
   export CI_GHCR_USERNAME="${CI_GHCR_USERNAME:-${USER:-deploy}}"
   export CI_GHCR_TOKEN="${CI_GHCR_TOKEN:-local-fast-unused}"
@@ -316,18 +319,18 @@ cmd_fast() {
   python3 "${REPO_ROOT}/infra/ansible/scripts/prepare-tofu-from-vault.py" \
     --emit-config \
     --env uat \
-    --shm-dir "${tmp_shm}"
+    --shm-dir "${_FAST_TMP_SHM}"
 
-  cp "${tmp_shm}/tfvars.json" "${REPO_ROOT}/infra/terraform/env.auto.tfvars.json"
+  cp "${_FAST_TMP_SHM}/tfvars.json" "${REPO_ROOT}/infra/terraform/env.auto.tfvars.json"
   chmod 0600 "${REPO_ROOT}/infra/terraform/env.auto.tfvars.json"
   local state_pass
-  state_pass="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state_passphrase"])' "${tmp_shm}/tfvars.json")"
+  state_pass="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state_passphrase"])' "${_FAST_TMP_SHM}/tfvars.json")"
   export TF_VAR_state_passphrase="${state_pass}"
 
-  tofu -chdir="${REPO_ROOT}/infra/terraform" init -input=false -reconfigure -backend-config="${tmp_shm}/backend.hcl"
+  tofu -chdir="${REPO_ROOT}/infra/terraform" init -input=false -reconfigure -backend-config="${_FAST_TMP_SHM}/backend.hcl"
   tofu -chdir="${REPO_ROOT}/infra/terraform" output -json | python3 "${REPO_ROOT}/infra/ansible/scripts/prepare-tofu-from-vault.py" \
     --merge-outputs \
-    --shm-dir "${tmp_shm}"
+    --shm-dir "${_FAST_TMP_SHM}"
 
   (
     cd "${REPO_ROOT}/infra/ansible"
@@ -337,8 +340,8 @@ cmd_fast() {
     ANSIBLE_SSH_ARGS="-o ControlMaster=auto -o ControlPersist=60s -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${KH} -i ${KEY}" \
     ansible-playbook \
       -i "inventory/uat/hosts.yml" \
-      --vault-password-file "${tmp_shm}/vault_pass" \
-      -e "@${tmp_shm}/extra_vars.json" \
+      --vault-password-file "${_FAST_TMP_SHM}/vault_pass" \
+      -e "@${_FAST_TMP_SHM}/extra_vars.json" \
       -e "release_tag=${tag}" \
       "playbooks/deploy.yml"
   )

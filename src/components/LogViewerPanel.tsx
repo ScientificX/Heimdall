@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import type {
   AppConfig,
   LogLevel,
@@ -315,15 +316,17 @@ export function LogViewerPanel({
       {/* 1. OpenSearch Standalone Cluster Connector */}
       <section className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-          <div className="cap-strip">
-            <span>SYS.OBSERVE // CENTRAL OPENSEARCH SINK</span>
-            <span>{osCfg.enabled ? "[SHIPPING: ON]" : "[SHIPPING: OFF]"}</span>
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">SYS.OBSERVE // CENTRAL OPENSEARCH SINK</span>
+            <span className="dymo-punch">
+              {osCfg.enabled ? "[SHIPPING: ON]" : "[SHIPPING: OFF]"}
+            </span>
           </div>
 
           <div className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <h3 className="font-editorial text-2xl text-[var(--ink-primary)] leading-none">
+                <h3 className="font-editorial font-normal text-2xl text-[var(--ink-primary)] leading-none">
                   Central OpenSearch Log Sink
                 </h3>
                 <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
@@ -333,14 +336,15 @@ export function LogViewerPanel({
 
               <button
                 type="button"
+                aria-pressed={osCfg.enabled}
                 disabled={osBusy}
                 onClick={() =>
                   patchLogging({
                     opensearch: { ...osCfg, enabled: !osCfg.enabled },
                   })
                 }
-                className={`action-cell py-1.5 px-3 text-xs shrink-0 ${
-                  osCfg.enabled ? "action-cell--volt" : ""
+                className={`tab-secondary border border-[var(--border-strong)] py-1.5 px-3 text-xs font-semibold uppercase tracking-[0.08em] shrink-0 ${
+                  osCfg.enabled ? "is-active" : ""
                 }`}
               >
                 {osCfg.enabled ? "SHIPPING: [ON]" : "SHIPPING: [OFF]"}
@@ -350,7 +354,7 @@ export function LogViewerPanel({
             {/* Cluster Settings Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               <div className="min-w-0">
-                <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   OPENSEARCH URL
                 </label>
                 <input
@@ -367,7 +371,7 @@ export function LogViewerPanel({
               </div>
 
               <div className="min-w-0">
-                <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   INDEX PREFIX
                 </label>
                 <input
@@ -384,7 +388,7 @@ export function LogViewerPanel({
               </div>
 
               <div className="min-w-0">
-                <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   AUTHENTICATION
                 </label>
                 <select
@@ -403,7 +407,7 @@ export function LogViewerPanel({
               </div>
 
               <div className="min-w-0">
-                <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   TLS VERIFICATION
                 </label>
                 <button
@@ -413,7 +417,7 @@ export function LogViewerPanel({
                       opensearch: { ...osCfg, allowInsecureTls: !osCfg.allowInsecureTls },
                     })
                   }
-                  className="action-cell mt-1 w-full justify-between py-1.5 px-2.5 text-[11px]"
+                  className="action-cell mt-1 w-full justify-between py-1.5 px-2.5 text-[0.6875rem]"
                 >
                   <span className="truncate">
                     {osCfg.allowInsecureTls ? "ALLOW SELF-SIGNED" : "STRICT CA"}
@@ -427,7 +431,7 @@ export function LogViewerPanel({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-3 border-t border-[var(--border-grid)]">
                 {osCfg.authType === "basic" && (
                   <div className="min-w-0">
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       USERNAME
                     </label>
                     <input
@@ -444,7 +448,7 @@ export function LogViewerPanel({
                   </div>
                 )}
                 <div className="min-w-0">
-                  <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  <div className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     {osCfg.authType === "api_key" ? "OPENSEARCH API KEY" : "OPENSEARCH PASSWORD"}:{" "}
                     <strong
                       className={
@@ -509,7 +513,7 @@ export function LogViewerPanel({
               </div>
 
               {sinkStats && (
-                <div className="flex flex-wrap items-center gap-3 text-[11px] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums">
+                <div className="flex flex-wrap items-center gap-3 text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums">
                   <span>
                     SHIPPED: <strong className="text-[var(--ink-primary)]">{sinkStats.shippedCount}</strong>
                   </span>
@@ -541,7 +545,7 @@ export function LogViewerPanel({
                 }`}
               >
                 <div className="font-semibold uppercase break-words">{osDiag.title}</div>
-                {osDiag.detail && <p className="text-[11px] opacity-90 break-words">{osDiag.detail}</p>}
+                {osDiag.detail && <p className="text-[0.6875rem] opacity-90 break-words">{osDiag.detail}</p>}
               </div>
             )}
           </div>
@@ -551,19 +555,21 @@ export function LogViewerPanel({
       {/* 2. Unified Traceability & Activity Log Stream */}
       <section className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-          <div className="cap-strip cap-strip--cyan">
-            <span>TRACEABILITY &amp; ACTIVITY STREAM</span>
-            <span>[{data?.source === "opensearch" ? "OPENSEARCH LIVE" : "LOCAL JSONL"}]</span>
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">TRACEABILITY &amp; ACTIVITY STREAM</span>
+            <span className="dymo-punch">
+              [{data?.source === "opensearch" ? "OPENSEARCH LIVE" : "LOCAL JSONL"}]
+            </span>
           </div>
 
           <div className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="font-editorial text-2xl text-[var(--ink-primary)] leading-none">
+                <h3 className="font-editorial font-normal text-2xl text-[var(--ink-primary)] leading-none">
                   Structured Event Stream
                 </h3>
                 {data?.openSearchError && (
-                  <p className="text-[11px] text-[var(--signal-orange)] mt-1 break-words">
+                  <p className="text-[0.6875rem] text-[var(--signal-orange)] mt-1 break-words">
                     OPENSEARCH UNAVAILABLE ({data.openSearchError}) // FALLBACK TO LOCAL JSONL.
                   </p>
                 )}
@@ -574,7 +580,7 @@ export function LogViewerPanel({
                   aria-label="Log source"
                   value={sourcePref}
                   onChange={(e) => setSourcePref(e.target.value as "auto" | "opensearch" | "local")}
-                  className="telemetry-input px-2.5 py-1.5 text-[11px] uppercase"
+                  className="telemetry-input px-2.5 py-1.5 text-[0.6875rem] uppercase"
                 >
                   <option value="auto">SOURCE: AUTO</option>
                   <option value="local">LOCAL JSONL</option>
@@ -585,7 +591,7 @@ export function LogViewerPanel({
                   aria-label="Minimum log level"
                   value={config.logging.level}
                   onChange={(e) => patchLogging({ level: e.target.value as LogLevel })}
-                  className="telemetry-input px-2.5 py-1.5 text-[11px] uppercase"
+                  className="telemetry-input px-2.5 py-1.5 text-[0.6875rem] uppercase"
                 >
                   <option value="debug">LEVEL: DEBUG</option>
                   <option value="info">LEVEL: INFO</option>
@@ -597,15 +603,15 @@ export function LogViewerPanel({
                   type="button"
                   onClick={fetchLogs}
                   disabled={loading}
-                  className="action-cell py-1.5 px-2.5 text-[11px]"
+                  className="action-cell py-1.5 px-2.5 text-[0.6875rem]"
                   title="Refresh logs"
                 >
-                  {loading ? "[SYNCING...]" : "REFRESH"}
+                  {loading ? <HeimdallActionBusy label="SYNCING" tone="cyan" /> : "REFRESH"}
                 </button>
 
                 <a
                   href={`/api/logs?download=1${selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : ""}`}
-                  className="action-cell py-1.5 px-2.5 text-[11px]"
+                  className="action-cell py-1.5 px-2.5 text-[0.6875rem]"
                   title="Download raw .jsonl log file"
                 >
                   EXPORT .JSONL -&gt;
@@ -617,7 +623,7 @@ export function LogViewerPanel({
             {stats && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
                 <div className="bg-[var(--bg-void)] p-3">
-                  <div className="text-[10px] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
+                  <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
                     ERRORS (24H)
                   </div>
                   <div
@@ -631,7 +637,7 @@ export function LogViewerPanel({
                   </div>
                 </div>
                 <div className="bg-[var(--bg-void)] p-3">
-                  <div className="text-[10px] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
+                  <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
                     RENDERS TODAY
                   </div>
                   <div className="font-display text-2xl font-bold text-[var(--ink-primary)] tabular-nums mt-0.5">
@@ -639,7 +645,7 @@ export function LogViewerPanel({
                   </div>
                 </div>
                 <div className="bg-[var(--bg-void)] p-3">
-                  <div className="text-[10px] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
+                  <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
                     BRIDGE JOBS (24H)
                   </div>
                   <div className="font-display text-2xl font-bold text-[var(--ink-primary)] tabular-nums mt-0.5">
@@ -647,7 +653,7 @@ export function LogViewerPanel({
                   </div>
                 </div>
                 <div className="bg-[var(--bg-void)] p-3">
-                  <div className="text-[10px] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
+                  <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase tracking-[0.08em]">
                     P95 RENDER
                   </div>
                   <div className="font-display text-2xl font-bold text-[var(--signal-primary-ink)] tabular-nums mt-0.5">
@@ -669,6 +675,7 @@ export function LogViewerPanel({
                     <button
                       key={chip.label}
                       type="button"
+                      aria-selected={active}
                       onClick={() => {
                         if (chip.id === "__errors__") {
                           setCatFilter("");
@@ -678,11 +685,7 @@ export function LogViewerPanel({
                           setLevelFilter(chip.level);
                         }
                       }}
-                      className={`px-2.5 py-1 border text-[10px] font-semibold uppercase tracking-[0.06em] ${
-                        active
-                          ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                          : "bg-[var(--bg-void)] border-[var(--border-grid)] text-[var(--ink-secondary)] hover:border-[var(--signal-primary)] hover:text-[var(--ink-primary)]"
-                      }`}
+                      className="tab-secondary px-2.5 py-1 border border-[var(--border-strong)] text-[0.625rem] font-semibold uppercase tracking-[0.06em]"
                     >
                       {chip.label}
                     </button>
@@ -721,7 +724,7 @@ export function LogViewerPanel({
                       setTraceFilter("");
                       onClearInitialTraceId?.();
                     }}
-                    className="action-cell action-cell--volt px-2.5 py-1 text-[11px]"
+                    className="action-cell action-cell--volt px-2.5 py-1 text-[0.6875rem]"
                   >
                     TRACE: {traceFilter} [X]
                   </button>
@@ -730,12 +733,18 @@ export function LogViewerPanel({
             </div>
 
             {/* Chronological Event Stream */}
-            {entries.length === 0 ? (
-              <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-6 text-center text-xs uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-                ZERO LOG EVENTS MATCH CURRENT FILTERS.
+            {loading && entries.length === 0 ? (
+              <HeimdallModuleLoader
+                compact
+                label="QUERYING LOG STREAM"
+                detail="READING STRUCTURED TELEMETRY & TRACE EVENTS"
+              />
+            ) : entries.length === 0 ? (
+              <div className="chamber-halftone p-6 text-center text-xs uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+                ZERO LOG EVENTS MATCH CURRENT FILTERS
               </div>
             ) : (
-              <div className="border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] max-h-[440px] overflow-y-auto bg-[var(--bg-void)]">
+              <div className="border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] max-h-[440px] overflow-y-auto bg-[var(--bg-recessed)]">
                 {entries.map((entry) => {
                   const isOpen = expandedEventId === entry.eventId;
                   const tag = levelTag(entry.level);
@@ -751,20 +760,20 @@ export function LogViewerPanel({
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <span
-                            className={`px-1.5 py-0.5 border text-[10px] font-semibold uppercase ${tag.cls}`}
+                            className={`px-1.5 py-0.5 border text-[0.625rem] font-semibold uppercase ${tag.cls}`}
                           >
                             [{tag.code}]
                           </span>
-                          <span className="text-[11px] font-semibold text-[var(--ink-primary)] break-all">
+                          <span className="text-[0.6875rem] font-semibold text-[var(--ink-primary)] break-all">
                             {entry.category}.{entry.event}
                           </span>
                           {entry.signatureHash && (
-                            <span className="text-[10px] text-[var(--signal-primary-ink)] tabular-nums">
+                            <span className="text-[0.625rem] text-[var(--signal-primary-ink)] tabular-nums">
                               #{entry.signatureHash}
                             </span>
                           )}
                           {typeof entry.durationMs === "number" && (
-                            <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                            <span className="text-[0.625rem] text-[var(--ink-muted)] tabular-nums">
                               {entry.durationMs}ms
                             </span>
                           )}
@@ -775,11 +784,11 @@ export function LogViewerPanel({
                             type="button"
                             onClick={() => setTraceFilter(entry.traceId)}
                             title="Isolate all events for this traceId"
-                            className="px-2 py-0.5 bg-[var(--bg-panel)] border border-[var(--border-grid)] hover:border-[var(--signal-primary-ink)] hover:text-[var(--signal-primary-ink)] text-[10px] text-[var(--ink-secondary)] tabular-nums"
+                            className="px-2 py-0.5 bg-[var(--bg-panel)] border border-[var(--border-grid)] hover:border-[var(--signal-primary-ink)] hover:text-[var(--signal-primary-ink)] text-[0.625rem] text-[var(--ink-secondary)] tabular-nums"
                           >
                             {entry.traceId}
                           </button>
-                          <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                          <span className="text-[0.625rem] text-[var(--ink-muted)] tabular-nums">
                             {timeStr}
                           </span>
                         </div>
@@ -787,7 +796,7 @@ export function LogViewerPanel({
 
                       {(entry.error || entry.message) && (
                         <div
-                          className={`text-[11px] break-words ${
+                          className={`text-[0.6875rem] break-words ${
                             entry.error
                               ? "text-[var(--signal-crimson)]"
                               : "text-[var(--ink-secondary)]"
@@ -802,12 +811,12 @@ export function LogViewerPanel({
                           <button
                             type="button"
                             onClick={() => setExpandedEventId(isOpen ? null : entry.eventId)}
-                            className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-muted)] hover:text-[var(--signal-primary-ink)]"
+                            className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] hover:text-[var(--signal-primary-ink)]"
                           >
                             {isOpen ? "[-] HIDE CONTEXT" : "[+] CONTEXT"}
                           </button>
                           {isOpen && (
-                            <pre className="telemetry-input mt-1.5 p-2.5 text-[10px] overflow-x-auto break-all whitespace-pre-wrap">
+                            <pre className="telemetry-input mt-1.5 p-2.5 text-[0.625rem] overflow-x-auto break-all whitespace-pre-wrap">
                               {JSON.stringify(entry.meta, null, 2)}
                             </pre>
                           )}

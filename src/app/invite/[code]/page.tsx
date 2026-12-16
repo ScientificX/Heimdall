@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 import type { StylePackId } from "@/lib/types";
 
 interface InviteInfoResponse {
@@ -209,12 +210,17 @@ export default function InviteRedeemPage() {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)] flex items-center justify-center p-4">
-      <div className="w-full max-w-xl swiss-grid">
-        <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-          <div className="cap-strip">
-            <span>HEIMDALL // INVITE ONBOARDING</span>
-            <span>[NEW TENANT]</span>
+    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-4">
+      <div className="w-full max-w-2xl swiss-grid md:grid-cols-[1.875rem_minmax(0,1fr)]">
+        <aside className="ticket-spine hidden md:flex">
+          <span>HEIMDALL // BUILD 05.4</span>
+          <span>TENANT ONBOARDING INVITE</span>
+        </aside>
+
+        <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">HEIMDALL // INVITE ONBOARDING</span>
+            <span className="dymo-punch">[NEW TENANT]</span>
           </div>
 
           {checking ? (
@@ -228,7 +234,7 @@ export default function InviteRedeemPage() {
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[var(--ink-secondary)]">ALREADY HAVE AN ACCOUNT?</span>
-                <Link href="/login" className="action-cell action-cell--volt px-3 py-1.5 text-xs">
+                <Link href="/login" className="action-cell action-cell--volt chrome-frame px-3 py-1.5 text-xs">
                   GO TO SIGN IN -&gt;
                 </Link>
               </div>
@@ -237,16 +243,19 @@ export default function InviteRedeemPage() {
             <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5">
               <div className="border-b border-[var(--border-grid)] pb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h1 className="text-base font-bold uppercase tracking-[0.08em]">
-                    CREATE YOUR WARDROBE WORKSPACE
+                  <div className="text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
+                    // SINGLE-USE INVITE PROVISIONING
+                  </div>
+                  <h1 className="font-editorial font-normal text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none mt-1">
+                    Create Your Wardrobe Workspace
                   </h1>
-                  <p className="text-[11px] text-[var(--ink-secondary)]">
+                  <p className="text-[0.6875rem] text-[var(--ink-secondary)] mt-1">
                     {inviteInfo.label ? `INVITE: ${inviteInfo.label.toUpperCase()} · ` : ""}
                     SHARED DAILY RENDER QUOTA: {inviteInfo.dailyRenderQuota ?? 5}/DAY
                   </p>
                 </div>
                 {inviteInfo.expiresAt && (
-                  <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                  <span className="text-[0.625rem] text-[var(--ink-muted)] tabular-nums">
                     EXPIRES {inviteInfo.expiresAt.slice(0, 10)}
                   </span>
                 )}
@@ -264,7 +273,7 @@ export default function InviteRedeemPage() {
               {/* Identity */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  <label className="block text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     DISPLAY NAME
                   </label>
                   <input
@@ -283,7 +292,7 @@ export default function InviteRedeemPage() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  <label className="block text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     USERNAME SLUG (LOGIN &amp; STORAGE KEY)
                   </label>
                   <input
@@ -305,7 +314,7 @@ export default function InviteRedeemPage() {
               {/* Password */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  <label className="block text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     PASSWORD (MIN 8 CHARS)
                   </label>
                   <input
@@ -319,7 +328,7 @@ export default function InviteRedeemPage() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  <label className="block text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     CONFIRM PASSWORD
                   </label>
                   <input
@@ -334,9 +343,9 @@ export default function InviteRedeemPage() {
                 </div>
               </div>
 
-              {/* Selectable Style Pack (HD-028) */}
+              {/* Selectable Style Pack (HD-028, Layer 3 Ink Inversion) */}
               <div className="space-y-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <div className="text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   STYLE PACK PROFILE (HD-028)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
@@ -346,15 +355,12 @@ export default function InviteRedeemPage() {
                       <button
                         key={pack.id}
                         type="button"
+                        aria-selected={active}
                         onClick={() => setStylePack(pack.id)}
-                        className={`p-2.5 text-left ${
-                          active
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                            : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="tab-secondary p-2.5 text-left"
                       >
                         <div className="text-xs font-bold">{pack.label}</div>
-                        <div className="text-[9px] opacity-80">{pack.sub}</div>
+                        <div className="text-[0.5625rem] opacity-80">{pack.sub}</div>
                       </button>
                     );
                   })}
@@ -363,7 +369,7 @@ export default function InviteRedeemPage() {
 
               {/* Weather & Location */}
               <div className="space-y-2 pt-2 border-t border-[var(--border-grid)]">
-                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <div className="text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   COMMUTE WEATHER LOCATION
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -371,24 +377,18 @@ export default function InviteRedeemPage() {
                     <button
                       key={p.id}
                       type="button"
+                      aria-selected={presetId === p.id}
                       onClick={() => handlePresetSelect(p.id)}
-                      className={`px-2 py-1 border text-[10px] font-semibold uppercase ${
-                        presetId === p.id
-                          ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                          : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
+                      className="tab-secondary px-2 py-1 border border-[var(--border-grid)] text-[0.625rem] font-semibold uppercase"
                     >
                       {p.city.split(",")[0]}
                     </button>
                   ))}
                   <button
                     type="button"
+                    aria-selected={presetId === "custom"}
                     onClick={() => setPresetId("custom")}
-                    className={`px-2 py-1 border text-[10px] font-semibold uppercase ${
-                      presetId === "custom"
-                        ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                        : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                    }`}
+                    className="tab-secondary px-2 py-1 border border-[var(--border-grid)] text-[0.625rem] font-semibold uppercase"
                   >
                     CUSTOM
                   </button>
@@ -396,7 +396,7 @@ export default function InviteRedeemPage() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                   <div className="sm:col-span-2">
-                    <label className="text-[9px] uppercase text-[var(--ink-muted)]">CITY</label>
+                    <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">CITY</label>
                     <input
                       type="text"
                       value={city}
@@ -408,7 +408,7 @@ export default function InviteRedeemPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-[9px] uppercase text-[var(--ink-muted)]">LAT</label>
+                    <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">LAT</label>
                     <input
                       type="text"
                       value={lat}
@@ -420,7 +420,7 @@ export default function InviteRedeemPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-[9px] uppercase text-[var(--ink-muted)]">LON</label>
+                    <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">LON</label>
                     <input
                       type="text"
                       value={lon}
@@ -433,7 +433,7 @@ export default function InviteRedeemPage() {
                   </div>
                 </div>
                 <div>
-                  <label className="text-[9px] uppercase text-[var(--ink-muted)]">TIMEZONE</label>
+                  <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">TIMEZONE</label>
                   <input
                     type="text"
                     value={timezone}
@@ -448,7 +448,7 @@ export default function InviteRedeemPage() {
 
               {/* Optional Likeness Reference Photo */}
               <div className="pt-2 border-t border-[var(--border-grid)] space-y-2">
-                <div className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <div className="text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   OPTIONAL: LIKENESS REFERENCE PHOTO (FOR FULL-BODY LOOKBOOK GENERATION)
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
@@ -460,7 +460,7 @@ export default function InviteRedeemPage() {
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <span className="text-[9px] text-[var(--ink-muted)] text-center px-1">
+                      <span className="text-[0.5625rem] text-[var(--ink-muted)] text-center px-1">
                         NO PHOTO
                       </span>
                     )}
@@ -475,9 +475,9 @@ export default function InviteRedeemPage() {
                         setPhotoFile(f);
                         setPhotoPreviewUrl(f ? URL.createObjectURL(f) : null);
                       }}
-                      className="block w-full text-[11px] text-[var(--ink-secondary)] file:mr-2 file:border file:border-[var(--border-strong)] file:bg-[var(--bg-void)] file:px-2.5 file:py-1 file:text-[10px] file:font-semibold file:uppercase file:text-[var(--ink-primary)]"
+                      className="block w-full text-[0.6875rem] text-[var(--ink-secondary)] file:mr-2 file:border file:border-[var(--border-strong)] file:bg-[var(--bg-void)] file:px-2.5 file:py-1 file:text-[0.625rem] file:font-semibold file:uppercase file:text-[var(--ink-primary)]"
                     />
-                    <p className="text-[10px] text-[var(--ink-muted)]">
+                    <p className="text-[0.625rem] text-[var(--ink-muted)]">
                       JPEG, PNG, or WebP up to 15 MB. Private to your tenant.
                     </p>
                   </div>
@@ -489,13 +489,13 @@ export default function InviteRedeemPage() {
                 <button
                   type="button"
                   onClick={() => setShowByok((prev) => !prev)}
-                  className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)] hover:text-[var(--signal-primary-ink)]"
+                  className="text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)] hover:text-[var(--signal-primary-ink)]"
                 >
                   {showByok ? "▼" : "▶"} OPTIONAL: BRING YOUR OWN GEMINI API KEY (BYPASSES DAILY QUOTA)
                 </button>
                 {showByok && (
                   <div className="pt-1">
-                    <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
                       PERSONAL OFFICIAL GEMINI API KEY
                     </label>
                     <input
@@ -510,15 +510,19 @@ export default function InviteRedeemPage() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-grid)]">
-                <Link href="/login" className="text-[11px] uppercase text-[var(--ink-secondary)] hover:underline">
+                <Link href="/login" className="text-[0.6875rem] uppercase text-[var(--ink-secondary)] hover:underline">
                   &lt;- BACK TO SIGN IN
                 </Link>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="action-cell action-cell--volt px-5 py-2.5 text-xs font-bold uppercase tracking-[0.08em] disabled:opacity-50"
+                  className="action-cell action-cell--volt chrome-frame px-5 py-2.5 text-xs font-bold uppercase tracking-[0.08em] disabled:opacity-50"
                 >
-                  {submitting ? "[PROVISIONING TENANT...]" : "ACTIVATE WORKSPACE ->"}
+                  {submitting ? (
+                    <HeimdallActionBusy label="PROVISIONING TENANT" tone="volt" />
+                  ) : (
+                    "ACTIVATE WORKSPACE ->"
+                  )}
                 </button>
               </div>
             </form>

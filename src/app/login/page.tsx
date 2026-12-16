@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 
 function sanitizeNextPath(raw: string | null): string {
   if (!raw) return "/";
@@ -66,20 +67,28 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)] flex items-center justify-center p-4">
-      <div className="w-full max-w-md swiss-grid">
-        <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-          <div className="cap-strip">
-            <span>HEIMDALL // WARDROBE OS</span>
-            <span>[AUTH GATE]</span>
+    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-4">
+      <div className="w-full max-w-md swiss-grid md:grid-cols-[1.875rem_minmax(0,1fr)]">
+        <aside className="ticket-spine hidden md:flex">
+          <span>HEIMDALL // BUILD 05.4</span>
+          <span>PRIVATE TENANT AUTH GATE</span>
+        </aside>
+
+        <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">HEIMDALL // WARDROBE OS</span>
+            <span className="dymo-punch">[AUTH GATE]</span>
           </div>
 
           <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
             <div className="space-y-1 border-b border-[var(--border-grid)] pb-3">
-              <h1 className="text-base font-bold uppercase tracking-[0.08em]">
-                SIGN IN TO WORKSPACE
+              <div className="text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
+                // WORKSPACE ACCESS
+              </div>
+              <h1 className="font-editorial font-normal text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
+                Sign In to Workspace
               </h1>
-              <p className="text-[11px] text-[var(--ink-secondary)]">
+              <p className="text-[0.6875rem] text-[var(--ink-secondary)]">
                 PRIVATE MULTI-TENANT SESSION AUTHENTICATION
               </p>
             </div>
@@ -96,7 +105,7 @@ export default function LoginPage() {
             <div className="space-y-1.5">
               <label
                 htmlFor="login-username"
-                className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]"
+                className="block text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]"
               >
                 USERNAME OR DISPLAY NAME
               </label>
@@ -118,7 +127,7 @@ export default function LoginPage() {
             <div className="space-y-1.5">
               <label
                 htmlFor="login-password"
-                className="block text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]"
+                className="block text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]"
               >
                 PASSWORD
               </label>
@@ -138,12 +147,12 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={submitting}
-              className="action-cell action-cell--volt w-full py-2.5 text-xs font-bold uppercase tracking-[0.08em] disabled:opacity-50"
+              className="action-cell action-cell--volt chrome-frame w-full py-2.5 text-xs font-bold uppercase tracking-[0.08em] disabled:opacity-50"
             >
-              {submitting ? "[AUTHENTICATING...]" : "SIGN IN ->"}
+              {submitting ? <HeimdallActionBusy label="AUTHENTICATING" tone="volt" /> : "SIGN IN ->"}
             </button>
 
-            <div className="pt-2 border-t border-[var(--border-grid)] text-[10px] text-[var(--ink-muted)] flex items-center justify-between gap-2">
+            <div className="pt-2 border-t border-[var(--border-grid)] text-[0.625rem] text-[var(--ink-muted)] flex items-center justify-between gap-2">
               <span>INVITE-ONLY SELF-HOSTED INSTANCE</span>
               <span>HTTPONLY · R2 PRIVATE</span>
             </div>

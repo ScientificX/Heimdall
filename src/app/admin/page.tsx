@@ -1,12 +1,22 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {
+  HeimdallActionBusy,
+  HeimdallBootChassis,
+  HeimdallCompletionDock,
+  HeimdallSyncRail,
+  type CompletionTicket,
+  type CompletionTone,
+} from "@/components/HeimdallLoader";
 import { LogViewerPanel } from "@/components/LogViewerPanel";
 import type {
   AntigravityBridgeStatus,
+  AntigravityInjectionAction,
   AppConfig,
   AuthUser,
+  DirectImgenMode,
   GlobalConfig,
   GlobalFeaturePolicyConfig,
   ImageGenProtocol,
@@ -104,6 +114,8 @@ export default function AdminPage() {
   const [data, setData] = useState<AdminPayload | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tickets, setTickets] = useState<CompletionTicket[]>([]);
+  const ticketSeqRef = useRef(0);
 
   // Invites & User Governance state
   const [inviteLabel, setInviteLabel] = useState("");
@@ -126,6 +138,17 @@ export default function AdminPage() {
   const [sharedCliProxyInput, setSharedCliProxyInput] = useState("");
   const [probingShared, setProbingShared] = useState(false);
   const [sharedProbeResult, setSharedProbeResult] = useState<GatewayProbeResult | null>(null);
+
+  // Antigravity Bridge prompt sanitization draft state
+  const [agSecEnabled, setAgSecEnabled] = useState(true);
+  const [agSecStripCtrl, setAgSecStripCtrl] = useState(true);
+  const [agSecStripPunct, setAgSecStripPunct] = useState("`$\\<>{}|");
+  const [agSecMaxTitle, setAgSecMaxTitle] = useState("160");
+  const [agSecMaxPrompt, setAgSecMaxPrompt] = useState("900");
+  const [agSecGuardEnabled, setAgSecGuardEnabled] = useState(true);
+  const [agSecGuardAction, setAgSecGuardAction] =
+    useState<AntigravityInjectionAction>("strip_matches");
+  const [agSecPatternsText, setAgSecPatternsText] = useState("");
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -182,12 +205,61 @@ export default function AdminPage() {
       setGwModelInput(gc.integrations.imageGen.model || "gemini-3-pro-image-preview");
       setVlmModelInput(gc.enrichment?.vlmModel || "gemini-3-flash");
       setGwDefaultCapInput(String(gc.integrations.dailyAutoRenderCapDefault ?? 5));
+
+      const agSec = gc.integrations.antigravitySecurity;
+      if (agSec) {
+        setAgSecEnabled(Boolean(agSec.enabled));
+        setAgSecStripCtrl(Boolean(agSec.stripControlChars));
+        setAgSecStripPunct(agSec.stripPunctuationChars ?? "`$\\<>{}|");
+        setAgSecMaxTitle(String(agSec.maxTitleLength ?? 160));
+        setAgSecMaxPrompt(String(agSec.maxPromptLength ?? 900));
+        setAgSecGuardEnabled(Boolean(agSec.enableInjectionGuard));
+        setAgSecGuardAction(agSec.injectionAction || "strip_matches");
+        setAgSecPatternsText((agSec.injectionPatterns || []).join("\n"));
+      }
     } catch {
       setError("Network error loading admin telemetry.");
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const dismissTicket = useCallback((id: string) => {
+    setTickets((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushTicket = useCallback(
+    (opts: {
+      tone?: CompletionTone;
+      category?: string;
+      message: string;
+      detail?: string;
+      durationMs?: number;
+    }) => {
+      ticketSeqRef.current += 1;
+      const id = `adm_${ticketSeqRef.current}_${Date.now().toString(36)}`;
+      setTickets((prev) => [
+        ...prev.slice(-2),
+        {
+          id,
+          tone: opts.tone ?? "done",
+          category: opts.category ?? "ADMIN",
+          message: opts.message,
+          detail: opts.detail,
+          durationMs: opts.durationMs,
+        },
+      ]);
+    },
+    []
+  );
+
+  const emitNotice = useCallback(
+    (msg: string, category = "ADMIN") => {
+      setNotice(msg);
+      pushTicket({ tone: "done", category, message: msg });
+    },
+    [pushTicket]
+  );
 
   useEffect(() => {
     loadAdminState();
@@ -209,13 +281,17 @@ export default function AdminPage() {
       }
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.ok) {
-        setError(json?.error || `Action failed (HTTP ${res.status})`);
+        const msg = json?.error || `Action failed (HTTP ${res.status})`;
+        setError(msg);
+        pushTicket({ tone: "fault", category: "ADMIN", message: msg });
         return null;
       }
       await loadAdminState();
       return json;
     } catch {
-      setError("Network error executing admin action.");
+      const msg = "Network error executing admin action.";
+      setError(msg);
+      pushTicket({ tone: "fault", category: "ADMIN", message: msg });
       return null;
     } finally {
       setBusyAction(null);
@@ -227,23 +303,25 @@ export default function AdminPage() {
       { action: "update_global_policies", policies: patch },
       "policies"
     );
-    if (res && noticeMsg) setNotice(noticeMsg);
+    if (res && noticeMsg) emitNotice(noticeMsg, "POLICY");
   }
 
   async function patchGlobalImageGen(
     patch: Partial<GlobalConfig["integrations"]["imageGen"]>,
     defaultCap?: number,
-    noticeMsg?: string
+    noticeMsg?: string,
+    directImgenMode?: DirectImgenMode
   ) {
     const res = await runAdminAction(
       {
         action: "update_global_image_gen",
         imageGen: patch,
         ...(typeof defaultCap === "number" ? { dailyAutoRenderCapDefault: defaultCap } : {}),
+        ...(directImgenMode ? { directImgenMode } : {}),
       },
       "image_gen"
     );
-    if (res && noticeMsg) setNotice(noticeMsg);
+    if (res && noticeMsg) emitNotice(noticeMsg, "GATEWAY");
   }
 
   async function handleProbeSharedGateway() {
@@ -267,11 +345,23 @@ export default function AdminPage() {
       const json = (await res.json().catch(() => null)) as GatewayProbeResult | null;
       if (json) {
         setSharedProbeResult(json);
+        pushTicket({
+          tone: json.ok ? "done" : "fault",
+          category: "GATEWAY",
+          durationMs: json.latencyMs,
+          message: json.ok
+            ? `Shared gateway online (${json.imageModels.length} image models)`
+            : json.error || "Shared gateway unreachable",
+        });
       } else {
-        setError(`Gateway probe failed (HTTP ${res.status})`);
+        const msg = `Gateway probe failed (HTTP ${res.status})`;
+        setError(msg);
+        pushTicket({ tone: "fault", category: "GATEWAY", message: msg });
       }
     } catch {
-      setError("Network error while probing shared gateway.");
+      const msg = "Network error while probing shared gateway.";
+      setError(msg);
+      pushTicket({ tone: "fault", category: "GATEWAY", message: msg });
     } finally {
       setProbingShared(false);
     }
@@ -296,35 +386,37 @@ export default function AdminPage() {
       setLatestInviteUrl(`${window.location.origin}${res.invitePath}`);
       setCopiedInvite(false);
       setInviteLabel("");
-      setNotice("New single-use invite link minted.");
+      emitNotice("New single-use invite link minted.", "INVITE");
     }
   }
 
-  if (loading && !data && !forbidden) {
+  if (!data && !forbidden) {
     return (
-      <div className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)] flex items-center justify-center p-6">
-        <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)] px-6 py-4 text-xs uppercase tracking-[0.08em]">
-          LOADING ADMIN CONSOLE...
-        </div>
-      </div>
+      <HeimdallBootChassis
+        variant="admin"
+        error={error}
+        onRetry={() => void loadAdminState()}
+      />
     );
   }
 
   if (forbidden) {
     return (
-      <div className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)] flex items-center justify-center p-6">
-        <div className="max-w-md w-full border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-          <div className="cap-strip">
-            <span>HEIMDALL // ADMIN GOVERNANCE</span>
-            <span>[403 FORBIDDEN]</span>
-          </div>
-          <div className="p-5 space-y-4 text-xs">
-            <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] p-3 text-[var(--signal-crimson)]">
-              ADMINISTRATOR ROLE REQUIRED FOR THIS ROUTE.
+      <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-6">
+        <div className="max-w-md w-full swiss-grid">
+          <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">HEIMDALL // ADMIN GOVERNANCE</span>
+              <span className="vinyl-sticker vinyl-sticker--crimson">[403 FORBIDDEN]</span>
             </div>
-            <Link href="/" className="action-cell action-cell--volt inline-block px-4 py-2 text-xs">
-              &lt;- RETURN TO WORKSPACE
-            </Link>
+            <div className="p-5 space-y-4 text-xs">
+              <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] p-3 text-[var(--signal-crimson)]">
+                ADMINISTRATOR ROLE REQUIRED FOR THIS ROUTE.
+              </div>
+              <Link href="/" className="action-cell action-cell--volt chrome-frame inline-block px-4 py-2 text-xs">
+                &lt;- RETURN TO WORKSPACE
+              </Link>
+            </div>
           </div>
         </div>
       </div>
@@ -337,20 +429,25 @@ export default function AdminPage() {
   const policies = globalCfg?.policies;
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)]">
-      <header className="sticky top-0 z-40 border-b border-[var(--border-grid)] bg-[var(--bg-void)]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
+    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <HeimdallCompletionDock
+        tickets={tickets}
+        onDismiss={dismissTicket}
+        bottomOffsetClass="bottom-5"
+      />
+      <header className="sticky top-0 z-40 border-b border-[var(--border-grid)] bg-[var(--bg-canvas)]">
+        <div className="max-w-6xl mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-xs sm:text-sm font-bold uppercase tracking-[0.08em]">
               HEIMDALL // ADMIN PORTAL
             </span>
-            <span className="border border-[var(--border-strong)] px-2 py-0.5 text-[10px] uppercase text-[var(--signal-primary-ink)]">
+            <span className="border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[0.625rem] uppercase text-[var(--ink-primary)]">
               INSTANCE CONTROL
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <Link href="/" className="action-cell px-3 py-1.5 text-[11px]">
+            <Link href="/" className="action-cell px-3 py-1.5 text-[0.6875rem]">
               &lt;- WORKSPACE
             </Link>
             <button
@@ -362,7 +459,7 @@ export default function AdminPage() {
                   window.location.assign("/login");
                 }
               }}
-              className="action-cell action-cell--crimson px-3 py-1.5 text-[11px]"
+              className="action-cell action-cell--crimson px-3 py-1.5 text-[0.6875rem]"
             >
               SIGN OUT
             </button>
@@ -371,42 +468,49 @@ export default function AdminPage() {
 
         {/* 3-Tab Admin Navigation Strip */}
         <div className="border-t border-[var(--border-grid)] bg-[var(--bg-panel)]">
-          <div className="max-w-7xl mx-auto px-3 sm:px-5 flex overflow-x-auto no-scrollbar divide-x divide-[var(--border-grid)] border-x border-[var(--border-grid)]">
-            {(
-              [
-                { id: "users", code: "01", label: "USERS & INVITES" },
-                { id: "gateway", code: "02", label: "GATEWAY & POLICIES" },
-                { id: "observability", code: "03", label: "OBSERVABILITY & HOST" },
-              ] as const
-            ).map((t) => {
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveTab(t.id)}
-                  className={`px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
-                    active
-                      ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-bold"
-                      : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  [{t.code}] {t.label}
-                </button>
-              );
-            })}
+          <div className="max-w-6xl mx-auto px-3 sm:px-5">
+            <div className="flex overflow-x-auto no-scrollbar divide-x divide-[var(--border-grid)] border-x border-[var(--border-grid)]">
+              {(
+                [
+                  { id: "users", code: "01", label: "USERS & INVITES" },
+                  { id: "gateway", code: "02", label: "GATEWAY & POLICIES" },
+                  { id: "observability", code: "03", label: "OBSERVABILITY & HOST" },
+                ] as const
+              ).map((t) => {
+                const active = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setActiveTab(t.id)}
+                    className={`px-4 py-2 text-[0.6875rem] uppercase tracking-[0.06em] whitespace-nowrap ${
+                      active
+                        ? "bg-[var(--signal-volt)] text-[#090A0D] border border-[#090A0D] font-bold"
+                        : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] font-semibold hover:bg-[var(--bg-recessed)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    [{t.code}] {t.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
+        <HeimdallSyncRail
+          active={loading && Boolean(data)}
+          tone="cyan"
+          className="absolute bottom-0 inset-x-0"
+        />
       </header>
 
-      <main className="max-w-7xl mx-auto px-3 sm:px-5 py-5 space-y-5">
+      <main className="max-w-6xl mx-auto px-3 sm:px-5 py-5 space-y-5">
         {error && (
           <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] px-4 py-2.5 text-xs text-[var(--signal-crimson)]">
             ERROR // {error}
           </div>
         )}
         {notice && (
-          <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-4 py-2.5 text-xs text-[var(--signal-primary-ink)]">
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-panel)] px-4 py-2.5 text-xs text-[var(--ink-primary)]">
             OK // {notice}
           </div>
         )}
@@ -415,29 +519,31 @@ export default function AdminPage() {
         {data && activeTab === "users" && (
           <>
             <section className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                <div className="cap-strip">
-                  <span>MEDIASTORE &amp; CLOUDFLARE R2 ENGINE</span>
-                  <span>[DRIVER: {data.mediaStore.driver.toUpperCase()}]</span>
+              <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">MEDIASTORE &amp; CLOUDFLARE R2 ENGINE</span>
+                  <span className="dymo-punch">
+                    [DRIVER: {data.mediaStore.driver.toUpperCase()}]
+                  </span>
                 </div>
                 <div className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 text-xs">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 flex-1 min-w-[260px]">
                     <div>
-                      <div className="text-[10px] text-[var(--ink-muted)] uppercase">DRIVER</div>
-                      <div className="font-bold text-[var(--signal-primary-ink)]">
+                      <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase">DRIVER</div>
+                      <div className="font-bold text-[var(--ink-primary)]">
                         {data.mediaStore.driver === "r2" ? "R2 + TIER-2 DISK + RAM" : "LOCAL DISK"}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-[var(--ink-muted)] uppercase">R2 BUCKET</div>
+                      <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase">R2 BUCKET</div>
                       <div className="font-bold">{data.mediaStore.r2Bucket || "heimdall"}</div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-[var(--ink-muted)] uppercase">RAM LRU ENTRIES</div>
+                      <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase">RAM LRU ENTRIES</div>
                       <div className="font-bold tabular-nums">{data.mediaStore.ramCache.entries}</div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-[var(--ink-muted)] uppercase">RAM CACHE USAGE</div>
+                      <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase">RAM CACHE USAGE</div>
                       <div className="font-bold tabular-nums">
                         {formatMb(data.mediaStore.ramCache.bytes)} /{" "}
                         {formatMb(data.mediaStore.ramCache.maxBytes)}
@@ -455,10 +561,13 @@ export default function AdminPage() {
                         "toggle_driver"
                       );
                       if (res) {
-                        setNotice(`Switched global MediaStore driver to ${nextDriver.toUpperCase()}.`);
+                        emitNotice(
+                          `Switched global MediaStore driver to ${nextDriver.toUpperCase()}.`,
+                          "STORAGE"
+                        );
                       }
                     }}
-                    className="action-cell action-cell--volt px-4 py-2 text-xs shrink-0"
+                    className="action-cell action-cell--volt chrome-frame px-4 py-2 text-xs shrink-0"
                   >
                     SWITCH TO {data.mediaStore.driver === "r2" ? "LOCAL DISK" : "CLOUDFLARE R2"}
                   </button>
@@ -467,10 +576,12 @@ export default function AdminPage() {
             </section>
 
             <section className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                <div className="cap-strip">
-                  <span>SINGLE-USE INVITE LINKS ({data.invites.length})</span>
-                  <span>[ONBOARDING]</span>
+              <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
+                    SINGLE-USE INVITE LINKS ({data.invites.length})
+                  </span>
+                  <span className="dymo-punch">[ONBOARDING]</span>
                 </div>
                 <div className="p-4 sm:p-5 space-y-4">
                   <form
@@ -478,7 +589,7 @@ export default function AdminPage() {
                     className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end text-xs"
                   >
                     <div>
-                      <label className="block text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
+                      <label className="block text-[0.625rem] uppercase text-[var(--ink-secondary)] mb-1">
                         LABEL / RECIPIENT
                       </label>
                       <input
@@ -490,7 +601,7 @@ export default function AdminPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
+                      <label className="block text-[0.625rem] uppercase text-[var(--ink-secondary)] mb-1">
                         DAILY RENDER QUOTA
                       </label>
                       <input
@@ -503,7 +614,7 @@ export default function AdminPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
+                      <label className="block text-[0.625rem] uppercase text-[var(--ink-secondary)] mb-1">
                         EXPIRES (HOURS)
                       </label>
                       <input
@@ -518,19 +629,23 @@ export default function AdminPage() {
                     <button
                       type="submit"
                       disabled={busyAction === "create_invite"}
-                      className="action-cell action-cell--volt py-2 px-3 text-xs font-bold"
+                      className="action-cell action-cell--volt chrome-frame py-2 px-3 text-xs font-bold"
                     >
-                      {busyAction === "create_invite" ? "[MINTING...]" : "+ MINT INVITE"}
+                      {busyAction === "create_invite" ? (
+                        <HeimdallActionBusy label="MINTING" tone="volt" />
+                      ) : (
+                        "+ MINT INVITE"
+                      )}
                     </button>
                   </form>
 
                   {latestInviteUrl && (
-                    <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="min-w-0 flex-1">
-                        <div className="text-[10px] font-bold uppercase text-[var(--signal-primary-ink)]">
+                        <div className="text-[0.625rem] font-bold uppercase text-[var(--ink-primary)]">
                           ONE-TIME INVITE URL (SHARE ONCE — HASHED AT REST)
                         </div>
-                        <code className="block text-[11px] break-all text-[var(--ink-primary)] mt-1">
+                        <code className="block text-[0.6875rem] break-all text-[var(--ink-primary)] mt-1">
                           {latestInviteUrl}
                         </code>
                       </div>
@@ -548,16 +663,26 @@ export default function AdminPage() {
                             setError("Clipboard unavailable — copy the invite URL manually above.");
                           }
                         }}
-                        className="action-cell action-cell--volt px-3 py-1.5 text-[11px] shrink-0"
+                        className="action-cell action-cell--volt chrome-frame px-3 py-1.5 text-[0.6875rem] shrink-0"
                       >
                         {copiedInvite ? "[COPIED]" : "COPY URL"}
                       </button>
                     </div>
                   )}
 
-                  <div className="border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] bg-[var(--bg-void)] max-h-64 overflow-y-auto">
+                  <div
+                    className={`border border-[var(--border-grid)] max-h-64 overflow-y-auto ${
+                      data.invites.length === 0
+                        ? "bg-[var(--bg-recessed)]"
+                        : `grid grid-cols-1 ${
+                            data.invites.length > 1 ? "lg:grid-cols-2" : ""
+                          } gap-[1px] bg-[var(--border-grid)]`
+                    }`}
+                  >
                     {data.invites.length === 0 ? (
-                      <div className="p-3 text-xs text-[var(--ink-muted)]">NO INVITES MINTED YET.</div>
+                      <div className="chamber-halftone p-4 text-center text-xs text-[var(--ink-muted)]">
+                        NO INVITES MINTED YET.
+                      </div>
                     ) : (
                       data.invites.map((inv) => {
                         const expired = Date.parse(inv.expiresAt) <= Date.now();
@@ -572,14 +697,14 @@ export default function AdminPage() {
                         return (
                           <div
                             key={inv.id}
-                            className="p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                            className="bg-[var(--bg-recessed)] p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
                               <div className="font-semibold">
                                 {inv.label || "(Unlabeled Invite)"}{" "}
-                                <span className="text-[10px] text-[var(--ink-muted)]">#{inv.id}</span>
+                                <span className="text-[0.625rem] text-[var(--ink-muted)]">#{inv.id}</span>
                               </div>
-                              <div className="text-[10px] text-[var(--ink-secondary)] tabular-nums">
+                              <div className="text-[0.625rem] text-[var(--ink-secondary)] tabular-nums">
                                 STATUS: {statusLabel} · QUOTA: {inv.dailyRenderQuota}/DAY · EXP:{" "}
                                 {inv.expiresAt.slice(0, 16).replace("T", " ")} UTC
                               </div>
@@ -594,7 +719,7 @@ export default function AdminPage() {
                                     `revoke:${inv.id}`
                                   )
                                 }
-                                className="action-cell action-cell--crimson px-2.5 py-1 text-[10px]"
+                                className="action-cell action-cell--crimson px-2.5 py-1 text-[0.625rem]"
                               >
                                 REVOKE
                               </button>
@@ -609,34 +734,40 @@ export default function AdminPage() {
             </section>
 
             <section className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                <div className="cap-strip">
-                  <span>TENANT USER GOVERNANCE ({data.users.length})</span>
-                  <span>[ISOLATED DATABASES &amp; QUOTAS]</span>
+              <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
+                    TENANT USER GOVERNANCE ({data.users.length})
+                  </span>
+                  <span className="dymo-punch">[ISOLATED DATABASES &amp; QUOTAS]</span>
                 </div>
-                <div className="divide-y divide-[var(--border-grid)]">
+                <div
+                  className={`grid grid-cols-1 ${
+                    data.users.length > 1 ? "lg:grid-cols-2" : ""
+                  } gap-[1px] bg-[var(--border-grid)]`}
+                >
                   {data.users.map((u) => {
                     const isSelf = Boolean(selfId && u.id === selfId);
                     return (
-                      <div key={u.id} className="p-4 space-y-3 text-xs">
+                      <div key={u.id} className="bg-[var(--bg-panel)] p-4 space-y-3 text-xs">
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold text-sm">{u.displayName}</span>
                               <span className="text-[var(--signal-primary-ink)]">@{u.slug}</span>
-                              <span className="border border-[var(--border-strong)] px-1.5 py-0.5 text-[10px] uppercase">
+                              <span className="border border-[var(--border-strong)] px-1.5 py-0.5 text-[0.625rem] uppercase">
                                 {u.role}
                               </span>
-                              <span className="border border-[var(--border-grid)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--ink-secondary)]">
+                              <span className="border border-[var(--border-grid)] px-1.5 py-0.5 text-[0.625rem] uppercase text-[var(--ink-secondary)]">
                                 {u.stylePack}
                               </span>
                               {u.status === "disabled" && (
-                                <span className="border border-[var(--signal-crimson)] text-[var(--signal-crimson)] px-1.5 py-0.5 text-[10px] uppercase">
+                                <span className="border border-[var(--signal-crimson)] text-[var(--signal-crimson)] px-1.5 py-0.5 text-[0.625rem] uppercase">
                                   DISABLED
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-[var(--ink-secondary)] tabular-nums flex flex-wrap gap-3">
+                            <div className="text-[0.6875rem] text-[var(--ink-secondary)] tabular-nums flex flex-wrap gap-3">
                               <span>CITY: {u.city}</span>
                               <span>GARMENTS: {u.garmentsCount}</span>
                               <span>LOOKBOOKS: {u.lookbooksCount}</span>
@@ -684,9 +815,9 @@ export default function AdminPage() {
                                   },
                                   `quota:${u.id}`
                                 );
-                                if (res) setNotice(`Updated ${u.displayName}'s daily render quota.`);
+                                if (res) emitNotice(`Updated ${u.displayName}'s daily render quota.`, "USER");
                               }}
-                              className="action-cell px-2.5 py-1 text-[10px]"
+                              className="action-cell px-2.5 py-1 text-[0.625rem]"
                             >
                               SET QUOTA
                             </button>
@@ -701,9 +832,9 @@ export default function AdminPage() {
                                   { action: "update_user", userId: u.id, status: nextStatus },
                                   `status:${u.id}`
                                 );
-                                if (res) setNotice(`Set ${u.displayName} status to ${nextStatus.toUpperCase()}.`);
+                                if (res) emitNotice(`Set ${u.displayName} status to ${nextStatus.toUpperCase()}.`, "USER");
                               }}
-                              className={`action-cell px-2.5 py-1 text-[10px] disabled:opacity-40 ${
+                              className={`action-cell px-2.5 py-1 text-[0.625rem] disabled:opacity-40 ${
                                 u.status === "active" ? "action-cell--crimson" : "action-cell--volt"
                               }`}
                             >
@@ -716,7 +847,7 @@ export default function AdminPage() {
                                 setResetTargetId((cur) => (cur === u.id ? null : u.id));
                                 setResetPasswordInput("");
                               }}
-                              className="action-cell px-2.5 py-1 text-[10px]"
+                              className="action-cell px-2.5 py-1 text-[0.625rem]"
                             >
                               RESET PW
                             </button>
@@ -747,10 +878,10 @@ export default function AdminPage() {
                                 if (res) {
                                   setResetTargetId(null);
                                   setResetPasswordInput("");
-                                  setNotice(`Password reset & sessions revoked for ${u.displayName}.`);
+                                  emitNotice(`Password reset & sessions revoked for ${u.displayName}.`, "USER");
                                 }
                               }}
-                              className="action-cell action-cell--volt px-3 py-1.5 text-[10px]"
+                              className="action-cell action-cell--volt px-3 py-1.5 text-[0.625rem]"
                             >
                               CONFIRM RESET
                             </button>
@@ -770,10 +901,12 @@ export default function AdminPage() {
           <div className="space-y-5">
             {/* Instance Feature Policies */}
             <section className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                <div className="cap-strip">
-                  <span>INSTANCE FEATURE POLICIES (CASCADING TO ALL USERS)</span>
-                  <span>[GLOBAL_CONFIG.JSON]</span>
+              <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
+                    INSTANCE FEATURE POLICIES (CASCADING TO ALL USERS)
+                  </span>
+                  <span className="dymo-punch">[GLOBAL_CONFIG.JSON]</span>
                 </div>
                 <div className="p-4 sm:p-5 space-y-4">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
@@ -815,24 +948,23 @@ export default function AdminPage() {
                       return (
                         <div
                           key={item.key}
-                          className="bg-[var(--bg-void)] p-3.5 flex items-start justify-between gap-3"
+                          className="bg-[var(--bg-recessed)] p-3.5 flex items-start justify-between gap-3"
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-semibold text-[var(--ink-primary)]">
                               {item.title}
                             </div>
-                            <p className="text-[11px] text-[var(--ink-secondary)] mt-1">{item.desc}</p>
+                            <p className="text-[0.6875rem] text-[var(--ink-secondary)] mt-1">{item.desc}</p>
                           </div>
                           <button
                             type="button"
+                            aria-pressed={on}
                             disabled={busyAction === "policies"}
                             onClick={() =>
                               patchPolicy({ [item.key]: !on }, `Updated ${item.key} = ${!on}.`)
                             }
-                            className={`px-3 py-1.5 border text-[11px] font-bold uppercase shrink-0 ${
-                              on
-                                ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                                : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] border-[var(--border-strong)]"
+                            className={`tab-secondary px-3 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] font-bold uppercase shrink-0 ${
+                              on ? "is-active" : ""
                             }`}
                           >
                             {on ? "[ON]" : "[OFF]"}
@@ -843,7 +975,7 @@ export default function AdminPage() {
                   </div>
 
                   <div className="text-xs space-y-1.5">
-                    <label className="block text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="block text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       ALLOWED SHARED MODEL POOL (COMMA-SEPARATED)
                     </label>
                     <div className="flex flex-wrap gap-2">
@@ -862,7 +994,7 @@ export default function AdminPage() {
                             .filter(Boolean);
                           patchPolicy({ allowedSharedModels: list }, "Updated allowed shared model pool.");
                         }}
-                        className="action-cell action-cell--volt px-3 py-1.5 text-xs"
+                        className="action-cell action-cell--volt chrome-frame px-3 py-1.5 text-xs"
                       >
                         SAVE MODEL POOL
                       </button>
@@ -874,10 +1006,10 @@ export default function AdminPage() {
 
             {/* Shared Server Image Gateway */}
             <section className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                <div className="cap-strip cap-strip--cyan">
-                  <span>SHARED SERVER IMAGE GATEWAY &amp; SECRETS</span>
-                  <span>
+              <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">SHARED SERVER IMAGE GATEWAY &amp; SECRETS</span>
+                  <span className="dymo-punch">
                     [{imgCfg.provider.toUpperCase()} · {imgCfg.model}]
                   </span>
                 </div>
@@ -885,16 +1017,16 @@ export default function AdminPage() {
                 <div className="p-4 sm:p-5 space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="text-[11px] text-[var(--ink-secondary)]">
+                      <div className="text-[0.6875rem] text-[var(--ink-secondary)]">
                         AUTHORITATIVE HOST GATEWAY USED BY ALL SHARED-QUOTA RENDERS · SECRETS SAVED IN{" "}
                         <code className="text-[var(--ink-primary)]">./data/system/secrets.local.json</code>
                       </div>
-                      <div className="text-[10px] text-[var(--ink-muted)] mt-1">
+                      <div className="text-[0.625rem] text-[var(--ink-muted)] mt-1">
                         HOST ANTIGRAVITY BRIDGE:{" "}
                         <strong
                           className={
                             data.antigravityBridge.connected
-                              ? "text-[var(--signal-primary-ink)]"
+                              ? "text-[var(--ink-primary)]"
                               : "text-[var(--ink-muted)]"
                           }
                         >
@@ -908,9 +1040,13 @@ export default function AdminPage() {
                       type="button"
                       disabled={probingShared}
                       onClick={handleProbeSharedGateway}
-                      className="action-cell action-cell--volt py-1.5 px-3 text-[11px]"
+                      className="action-cell action-cell--volt chrome-frame py-1.5 px-3 text-[0.6875rem]"
                     >
-                      {probingShared ? "[PROBING...]" : "TEST SHARED GATEWAY ->"}
+                      {probingShared ? (
+                        <HeimdallActionBusy label="PROBING" tone="cyan" />
+                      ) : (
+                        "TEST SHARED GATEWAY ->"
+                      )}
                     </button>
                   </div>
 
@@ -927,28 +1063,87 @@ export default function AdminPage() {
                         <button
                           key={opt.id}
                           type="button"
+                          aria-selected={active}
                           disabled={busyAction !== null}
                           onClick={() =>
                             patchGlobalImageGen({ provider: opt.id }, undefined, `Shared provider set to ${opt.label}.`)
                           }
-                          className={`p-2.5 text-left ${
-                            active
-                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                              : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                          }`}
+                          className="tab-secondary p-2.5 text-left"
                         >
                           <div className="text-xs font-bold">{opt.label}</div>
-                          <div className="text-[10px] opacity-75">{opt.sub}</div>
+                          <div className="text-[0.625rem] opacity-75">{opt.sub}</div>
                         </button>
                       );
                     })}
+                  </div>
+
+                  {/* Admin Routing Mode (Render Now & Queue Flush) */}
+                  <div className="pt-3 border-t border-[var(--border-grid)] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        ADMIN ROUTING (RENDER NOW &amp; QUEUE FLUSH)
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`border px-2 py-0.5 text-[0.625rem] font-semibold uppercase ${
+                            data.antigravityBridge.connected
+                              ? "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
+                              : "border-[var(--border-grid)] text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          {data.antigravityBridge.connected ? "■ BRIDGE ONLINE" : "□ BRIDGE OFFLINE"}
+                        </span>
+                        <Link
+                          href="/?tab=queues&queue=bake"
+                          className="action-cell px-2.5 py-0.5 text-[0.625rem]"
+                        >
+                          OPEN BAKE QUEUE ({data.bakeQueueCount}) -&gt;
+                        </Link>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                      {(
+                        [
+                          { id: "auto", label: "AUTO", sub: "GATEWAY -> AGY" },
+                          { id: "live_gateway", label: "GATEWAY", sub: "SHARED / BYOK" },
+                          { id: "antigravity_direct", label: "ANTIGRAVITY", sub: "$0 DIRECT SPAWN" },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (globalCfg.integrations.directImgenMode || "auto") === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-selected={active}
+                            disabled={busyAction !== null}
+                            onClick={() =>
+                              patchGlobalImageGen(
+                                {},
+                                undefined,
+                                `Admin routing set to ${opt.label}.`,
+                                opt.id
+                              )
+                            }
+                            className="tab-secondary p-2 text-left min-w-0"
+                          >
+                            <div className="text-[0.6875rem] font-bold truncate">{opt.label}</div>
+                            <div className="text-[0.5625rem] opacity-75 truncate">{opt.sub}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="text-[0.625rem] text-[var(--ink-muted)] uppercase tracking-[0.06em]">
+                      CONTROLS ADMIN RENDER NOW &amp; BAKE QUEUE FLUSH. NON-ADMIN TENANTS ALWAYS ROUTE THROUGH GATEWAY (BYOK OR SHARED QUOTA).
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {imgCfg.provider === "cli_proxy_api" && (
                       <>
                         <div>
-                          <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                          <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
                             SHARED GATEWAY BASE URL (HOST-ONLY)
                           </label>
                           <div className="flex gap-1.5 mt-1">
@@ -967,7 +1162,7 @@ export default function AdminPage() {
                                   "Saved shared gateway URL."
                                 )
                               }
-                              className="action-cell px-2.5 py-1.5 text-[11px]"
+                              className="action-cell px-2.5 py-1.5 text-[0.6875rem]"
                             >
                               SAVE
                             </button>
@@ -975,7 +1170,7 @@ export default function AdminPage() {
                         </div>
 
                         <div>
-                          <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                          <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
                             GATEWAY PROTOCOL
                           </label>
                           <select
@@ -994,7 +1189,7 @@ export default function AdminPage() {
                     )}
 
                     <div>
-                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
                         DEFAULT SHARED IMAGE MODEL
                       </label>
                       <div className="flex gap-1.5 mt-1">
@@ -1014,7 +1209,7 @@ export default function AdminPage() {
                               `Set shared model to ${gwModelInput.trim()}.`
                             )
                           }
-                          className="action-cell px-2.5 py-1.5 text-[11px]"
+                          className="action-cell px-2.5 py-1.5 text-[0.6875rem]"
                         >
                           APPLY
                         </button>
@@ -1024,16 +1219,13 @@ export default function AdminPage() {
                           <button
                             key={preset}
                             type="button"
+                            aria-selected={imgCfg.model === preset}
                             disabled={busyAction !== null}
                             onClick={() => {
                               setGwModelInput(preset);
                               patchGlobalImageGen({ model: preset }, undefined, `Set shared model to ${preset}.`);
                             }}
-                            className={`px-2 py-0.5 border text-[10px] ${
-                              imgCfg.model === preset
-                                ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
-                                : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)]"
-                            }`}
+                            className="tab-secondary px-2 py-0.5 border border-[var(--border-grid)] text-[0.625rem]"
                           >
                             {preset}
                           </button>
@@ -1042,7 +1234,7 @@ export default function AdminPage() {
                     </div>
 
                     <div>
-                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
                         VISION AI TAGGER MODEL (ZIP ENRICHMENT &amp; RE-TAG QUEUE)
                       </label>
                       <div className="flex gap-1.5 mt-1">
@@ -1061,9 +1253,9 @@ export default function AdminPage() {
                               { action: "update_global_image_gen", vlmModel: nextM },
                               "update_vlm_model"
                             );
-                            if (res) setNotice(`Set Vision AI tagger model to ${nextM}.`);
+                            if (res) emitNotice(`Set Vision AI tagger model to ${nextM}.`, "GATEWAY");
                           }}
-                          className="action-cell px-2.5 py-1.5 text-[11px]"
+                          className="action-cell px-2.5 py-1.5 text-[0.6875rem]"
                         >
                           APPLY
                         </button>
@@ -1073,6 +1265,7 @@ export default function AdminPage() {
                           <button
                             key={preset}
                             type="button"
+                            aria-selected={(globalCfg.enrichment?.vlmModel || "gemini-3-flash") === preset}
                             disabled={busyAction !== null}
                             onClick={async () => {
                               setVlmModelInput(preset);
@@ -1080,13 +1273,9 @@ export default function AdminPage() {
                                 { action: "update_global_image_gen", vlmModel: preset },
                                 "update_vlm_model"
                               );
-                              if (res) setNotice(`Set Vision AI tagger model to ${preset}.`);
+                              if (res) emitNotice(`Set Vision AI tagger model to ${preset}.`, "GATEWAY");
                             }}
-                            className={`px-2 py-0.5 border text-[10px] ${
-                              (globalCfg.enrichment?.vlmModel || "gemini-3-flash") === preset
-                                ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
-                                : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)]"
-                            }`}
+                            className="tab-secondary px-2 py-0.5 border border-[var(--border-grid)] text-[0.625rem]"
                           >
                             {preset}
                           </button>
@@ -1095,7 +1284,7 @@ export default function AdminPage() {
                     </div>
 
                     <div>
-                      <label className="text-[10px] uppercase text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
                         DEFAULT INVITE DAILY QUOTA
                       </label>
                       <div className="flex items-center gap-2 mt-1">
@@ -1116,7 +1305,7 @@ export default function AdminPage() {
                               patchGlobalImageGen({}, n, `Updated default invite daily quota to ${n}.`);
                             }
                           }}
-                          className="action-cell px-2.5 py-1.5 text-[11px]"
+                          className="action-cell px-2.5 py-1.5 text-[0.6875rem]"
                         >
                           SAVE DEFAULT
                         </button>
@@ -1127,7 +1316,7 @@ export default function AdminPage() {
                   {/* Server Shared Secrets */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[var(--border-grid)]">
                     <div>
-                      <div className="text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
+                      <div className="text-[0.625rem] uppercase text-[var(--ink-secondary)] mb-1">
                         SERVER SHARED GEMINI API KEY:{" "}
                         <strong
                           className={
@@ -1157,7 +1346,10 @@ export default function AdminPage() {
                             );
                             if (res) {
                               setSharedGeminiInput("");
-                              setNotice("Updated shared Gemini API key in ./data/system/secrets.local.json.");
+                              emitNotice(
+                                "Updated shared Gemini API key in ./data/system/secrets.local.json.",
+                                "GATEWAY"
+                              );
                             }
                           }}
                           className="action-cell action-cell--volt px-3 py-1.5 text-xs"
@@ -1168,7 +1360,7 @@ export default function AdminPage() {
                     </div>
 
                     <div>
-                      <div className="text-[10px] uppercase text-[var(--ink-secondary)] mb-1">
+                      <div className="text-[0.625rem] uppercase text-[var(--ink-secondary)] mb-1">
                         SERVER SHARED CLIPROXYAPI KEY:{" "}
                         <strong
                           className={
@@ -1202,7 +1394,10 @@ export default function AdminPage() {
                             );
                             if (res) {
                               setSharedCliProxyInput("");
-                              setNotice("Updated shared CLIProxyAPI key in ./data/system/secrets.local.json.");
+                              emitNotice(
+                                "Updated shared CLIProxyAPI key in ./data/system/secrets.local.json.",
+                                "GATEWAY"
+                              );
                             }
                           }}
                           className="action-cell action-cell--volt px-3 py-1.5 text-xs"
@@ -1229,10 +1424,10 @@ export default function AdminPage() {
                             ? `CONNECTED (${sharedProbeResult.latencyMs}MS) · ${(sharedProbeResult.models || []).length} MODELS`
                             : "SHARED GATEWAY FAILED"}
                         </span>
-                        <span className="text-[10px] opacity-80 truncate">{sharedProbeResult.endpoint}</span>
+                        <span className="text-[0.625rem] opacity-80 truncate">{sharedProbeResult.endpoint}</span>
                       </div>
-                      {sharedProbeResult.error && <p className="text-[11px]">{sharedProbeResult.error}</p>}
-                      {sharedProbeResult.warning && <p className="text-[11px]">{sharedProbeResult.warning}</p>}
+                      {sharedProbeResult.error && <p className="text-[0.6875rem]">{sharedProbeResult.error}</p>}
+                      {sharedProbeResult.warning && <p className="text-[0.6875rem]">{sharedProbeResult.warning}</p>}
                       {(sharedProbeResult.imageModels || []).length > 0 && (
                         <div className="flex flex-wrap gap-1 pt-1">
                           {(sharedProbeResult.imageModels || []).map((m) => (
@@ -1243,7 +1438,7 @@ export default function AdminPage() {
                                 setGwModelInput(m);
                                 patchGlobalImageGen({ model: m }, undefined, `Set shared model to ${m}.`);
                               }}
-                              className="px-2 py-0.5 bg-[var(--bg-void)] border border-[var(--border-strong)] text-[10px] text-[var(--ink-primary)]"
+                              className="px-2 py-0.5 bg-[var(--bg-void)] border border-[var(--border-strong)] text-[0.625rem] text-[var(--ink-primary)]"
                             >
                               {m}
                             </button>
@@ -1252,6 +1447,255 @@ export default function AdminPage() {
                       )}
                     </div>
                   )}
+                </div>
+              </div>
+            </section>
+
+            {/* Antigravity Bridge Prompt Sanitization & Guardrails */}
+            <section className="swiss-grid">
+              <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
+                    ANTIGRAVITY BRIDGE // PROMPT SANITIZATION &amp; GUARDRAILS
+                  </span>
+                  <span className="dymo-punch">
+                    [
+                    {(globalCfg.integrations.antigravitySecurity?.enabled ?? true)
+                      ? "ACTIVE"
+                      : "BYPASSED"}{" "}
+                    ·{" "}
+                    {(
+                      globalCfg.integrations.antigravitySecurity?.injectionAction ??
+                      "strip_matches"
+                    ).toUpperCase()}
+                    ]
+                  </span>
+                </div>
+
+                <div className="p-4 sm:p-5 space-y-4 text-xs">
+                  <p className="text-[0.6875rem] text-[var(--ink-secondary)]">
+                    CONFIGURES FREE-FORM TEXT SANITIZATION BEFORE DISPATCHING BAKE ITEMS TO THE
+                    ANTIGRAVITY WORKER. RANDOMIZED CONTROL-TOKEN WRAPPING AND SINGLE-QUOTED{" "}
+                    <code className="text-[var(--ink-primary)]">save-baked-lookbook.mjs</code>{" "}
+                    EXECUTION ALWAYS REMAIN ENFORCED.
+                  </p>
+
+                  {/* Boolean Guard Toggles */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                    {(
+                      [
+                        {
+                          key: "enabled",
+                          value: agSecEnabled,
+                          setter: setAgSecEnabled,
+                          title: "ENABLE PROMPT SANITIZATION",
+                          desc: "Master toggle for regex stripping & length bounds (control-token framing always stays active).",
+                        },
+                        {
+                          key: "stripControlChars",
+                          value: agSecStripCtrl,
+                          setter: setAgSecStripCtrl,
+                          title: "STRIP CONTROL & INVISIBLE CHARS",
+                          desc: "Collapse CR/LF, tabs, control bytes, and invisible Unicode bidi overrides to spaces.",
+                        },
+                        {
+                          key: "enableInjectionGuard",
+                          value: agSecGuardEnabled,
+                          setter: setAgSecGuardEnabled,
+                          title: "ENABLE INJECTION REGEX GUARD",
+                          desc: "Evaluate editable case-insensitive regex rules below against titles & prompts.",
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <div
+                        key={item.key}
+                        className="bg-[var(--bg-recessed)] p-3.5 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                            {item.title}
+                          </div>
+                          <p className="text-[0.6875rem] text-[var(--ink-secondary)] mt-1">
+                            {item.desc}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          aria-pressed={item.value}
+                          disabled={busyAction !== null}
+                          onClick={() => item.setter(!item.value)}
+                          className={`tab-secondary px-3 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] font-bold uppercase shrink-0 ${
+                            item.value ? "is-active" : ""
+                          }`}
+                        >
+                          {item.value ? "[ON]" : "[OFF]"}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Guard Action Mode Selector */}
+                  <div className="space-y-1.5">
+                    <label className="block text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      GUARD ACTION ON REGEX MATCH
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                      {(
+                        [
+                          {
+                            id: "strip_matches",
+                            label: "STRIP MATCHES",
+                            sub: "NEUTRALIZE MATCHED PHRASE ONLY",
+                          },
+                          {
+                            id: "fallback_slots",
+                            label: "FALLBACK SLOTS",
+                            sub: "USE COLOR + CATEGORY SUMMARY",
+                          },
+                          {
+                            id: "reject",
+                            label: "REJECT ITEM",
+                            sub: "BLOCK FLAGGED DISPATCH",
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-selected={agSecGuardAction === opt.id}
+                          disabled={busyAction !== null}
+                          onClick={() => setAgSecGuardAction(opt.id)}
+                          className="tab-secondary p-2 text-left min-w-0"
+                        >
+                          <div className="text-[0.6875rem] font-bold truncate">{opt.label}</div>
+                          <div className="text-[0.5625rem] opacity-75 truncate">{opt.sub}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Stripped Punctuation + Length Bounds */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-1">
+                      <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
+                        STRIPPED PUNCTUATION CHARACTERS
+                      </label>
+                      <input
+                        value={agSecStripPunct}
+                        onChange={(e) => setAgSecStripPunct(e.target.value)}
+                        placeholder="Leave blank to disable"
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
+                        MAX TITLE LENGTH (32–500)
+                      </label>
+                      <input
+                        type="number"
+                        min={32}
+                        max={500}
+                        value={agSecMaxTitle}
+                        onChange={(e) => setAgSecMaxTitle(e.target.value)}
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">
+                        MAX PROMPT LENGTH (120–4000)
+                      </label>
+                      <input
+                        type="number"
+                        min={120}
+                        max={4000}
+                        value={agSecMaxPrompt}
+                        onChange={(e) => setAgSecMaxPrompt(e.target.value)}
+                        className="telemetry-input mt-1 w-full px-2.5 py-1.5 text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[0.625rem] text-[var(--ink-muted)] uppercase tracking-[0.06em]">
+                    NORMAL PROSE PUNCTUATION ( ) [ ] &apos; &quot; , . ; : - / + &amp; ~ # IS
+                    PRESERVED BY DEFAULT · LEAVE STRIPPED PUNCTUATION BLANK TO DISABLE
+                  </p>
+
+                  {/* Regex Patterns Textarea */}
+                  <div className="space-y-1.5">
+                    <label className="block text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      INJECTION / SHELL REGEX PATTERNS (ONE CASE-INSENSITIVE REGEX PER LINE, MAX 25)
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={agSecPatternsText}
+                      onChange={(e) => setAgSecPatternsText(e.target.value)}
+                      className="telemetry-input w-full p-2.5 text-[0.6875rem] font-mono leading-relaxed"
+                    />
+                    <p className="text-[0.625rem] text-[var(--ink-muted)] uppercase tracking-[0.06em]">
+                      PATTERNS ARE SYNTAX AND REDOS-VALIDATED BY THE SERVER ON SAVE.
+                    </p>
+                  </div>
+
+                  {/* Save / Reset Buttons */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={async () => {
+                        const parsedTitle = Number(agSecMaxTitle);
+                        const parsedPrompt = Number(agSecMaxPrompt);
+                        if (!Number.isInteger(parsedTitle) || !Number.isInteger(parsedPrompt)) {
+                          setError("Max title and prompt lengths must be valid whole numbers.");
+                          return;
+                        }
+                        const patterns = agSecPatternsText
+                          .split(/\r?\n/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        const res = await runAdminAction(
+                          {
+                            action: "update_antigravity_security",
+                            antigravitySecurity: {
+                              enabled: agSecEnabled,
+                              stripControlChars: agSecStripCtrl,
+                              stripPunctuationChars: agSecStripPunct,
+                              maxTitleLength: parsedTitle,
+                              maxPromptLength: parsedPrompt,
+                              enableInjectionGuard: agSecGuardEnabled,
+                              injectionAction: agSecGuardAction,
+                              injectionPatterns: patterns,
+                            },
+                          },
+                          "update_ag_security"
+                        );
+                        if (res) {
+                          emitNotice("Saved Antigravity Bridge prompt security policy.", "GATEWAY");
+                        }
+                      }}
+                      className="action-cell action-cell--volt chrome-frame px-3 py-1.5 text-xs"
+                    >
+                      {busyAction === "update_ag_security" ? (
+                        <HeimdallActionBusy label="SAVING" tone="volt" />
+                      ) : (
+                        "SAVE BRIDGE SECURITY ->"
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={async () => {
+                        const res = await runAdminAction(
+                          { action: "update_antigravity_security", resetDefaults: true },
+                          "reset_ag_security"
+                        );
+                        if (res) {
+                          emitNotice("Reset Antigravity Bridge security policy to defaults.", "GATEWAY");
+                        }
+                      }}
+                      className="action-cell px-3 py-1.5 text-xs"
+                    >
+                      RESET DEFAULTS
+                    </button>
+                  </div>
                 </div>
               </div>
             </section>
@@ -1279,10 +1723,10 @@ export default function AdminPage() {
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <section className="swiss-grid">
-                <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                  <div className="cap-strip cap-strip--panel">
-                    <span>SYS.HOST // ALWAYS-ON SERVER PORTABILITY</span>
-                    <span>[{data.users.length} TENANTS]</span>
+                <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                  <div className="chrome-cap-strip">
+                    <span className="dymo-punch">SYS.HOST // ALWAYS-ON SERVER PORTABILITY</span>
+                    <span className="dymo-punch">[{data.users.length} TENANTS]</span>
                   </div>
                   <div className="p-4 sm:p-5 space-y-2.5 text-xs">
                     <p className="text-[var(--ink-secondary)]">
@@ -1303,13 +1747,13 @@ npm run start`}
               </section>
 
               <section className="swiss-grid">
-                <div className="swiss-cell swiss-cell--panel p-0 border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                  <div className="cap-strip cap-strip--panel">
-                    <span>LIVE ./DATA/SYSTEM/GLOBAL_CONFIG.JSON SNAPSHOT</span>
-                    <span>[READONLY]</span>
+                <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
+                  <div className="chrome-cap-strip">
+                    <span className="dymo-punch">LIVE ./DATA/SYSTEM/GLOBAL_CONFIG.JSON SNAPSHOT</span>
+                    <span className="dymo-punch">[READONLY]</span>
                   </div>
                   <div className="p-4 sm:p-5">
-                    <pre className="telemetry-input p-3 text-[11px] max-h-52 overflow-auto max-w-full">
+                    <pre className="telemetry-input p-3 text-[0.6875rem] max-h-52 overflow-auto max-w-full">
                       {JSON.stringify(globalCfg, null, 2)}
                     </pre>
                   </div>

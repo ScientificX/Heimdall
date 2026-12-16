@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import type {
   CalibrationLaneId,
@@ -250,28 +251,28 @@ export function StarterTriptychPanel({
   return (
     <section className="swiss-grid">
       <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-        <div className="cap-strip cap-strip--cyan">
-          <span>
+        <div className="chrome-cap-strip">
+          <span className="dymo-punch">
             {mode === "onboarding"
               ? "STEP 02 // 3-UP VISUAL-RECIPE TRIPTYCH BAKER & CALIBRATION SEEDER"
               : "SYS.TRIPTYCH // 3-UP BATCH LOOKBOOK BAKER (1 CREDIT = 3 PORTRAITS)"}
           </span>
-          <span className="tabular-nums">
+          <span className="dymo-punch tabular-nums">
             {quota?.keySource === "byok"
               ? "[BYOK UNLIMITED]"
               : quota
                 ? `[${quota.remainingShared}/${quota.effectiveCap} CREDITS LEFT]`
-                : "[LOADING]"}
+                : <HeimdallActionBusy label="SYNC" tone="cyan" />}
           </span>
         </div>
 
         <div className="p-4 sm:p-5 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
+              <div className="text-[0.6875rem] uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
                 2-IMAGE MULTIMODAL RECIPE SHEET -&gt; 16:9 RENDER -&gt; 3-TIER CV SEAM SLICER -&gt; R2
               </div>
-              <h3 className="font-editorial text-xl sm:text-2xl text-[var(--ink-primary)] mt-0.5">
+              <h3 className="font-editorial font-normal text-xl sm:text-2xl text-[var(--ink-primary)] mt-0.5">
                 {mode === "onboarding"
                   ? "Bake Starter Full-Body Lookbooks & Unlock Taste Duels"
                   : "3-Up Triptych Lookbook Accelerator"}
@@ -285,7 +286,7 @@ export function StarterTriptychPanel({
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <span
-                className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] border ${
+                className={`px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.08em] border ${
                   workerHealth?.ok
                     ? "border-[var(--signal-primary-ink)] text-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)]"
                     : "border-[var(--signal-orange)] text-[var(--signal-orange)] bg-[var(--signal-orange-tint)]"
@@ -297,7 +298,7 @@ export function StarterTriptychPanel({
                 <button
                   type="button"
                   onClick={onViewWardrobe}
-                  className="action-cell px-3 py-1.5 text-[11px]"
+                  className="action-cell px-3 py-1.5 text-[0.6875rem]"
                 >
                   VIEW WARDROBE -&gt;
                 </button>
@@ -307,13 +308,13 @@ export function StarterTriptychPanel({
 
           {/* Likeness Reference Gate & Controls */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
-            <div className="lg:col-span-5 bg-[var(--bg-void)] p-3.5 space-y-2.5">
+            <div className="lg:col-span-5 bg-[var(--bg-recessed)] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <span className="text-[0.625rem] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   SUBJECT LIKENESS REFERENCE
                 </span>
                 <span
-                  className={`px-1.5 py-0.5 text-[9px] font-bold uppercase border ${
+                  className={`px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase border ${
                     hasProfileRef
                       ? "border-[var(--signal-primary-ink)] text-[var(--signal-primary-ink)]"
                       : "border-[var(--signal-orange)] text-[var(--signal-orange)]"
@@ -324,7 +325,7 @@ export function StarterTriptychPanel({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <label className="action-cell px-2.5 py-1.5 text-[10px] cursor-pointer">
+                <label className="action-cell px-2.5 py-1.5 text-[0.625rem] cursor-pointer">
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
@@ -337,15 +338,17 @@ export function StarterTriptychPanel({
                     }}
                   />
                   <span>
-                    {uploadingRef
-                      ? "[UPLOADING...]"
-                      : hasProfileRef
-                        ? "REPLACE LIKENESS PHOTO"
-                        : "UPLOAD LIKENESS PHOTO [+]"}
+                    {uploadingRef ? (
+                      <HeimdallActionBusy label="UPLOADING" tone="volt" />
+                    ) : hasProfileRef ? (
+                      "REPLACE LIKENESS PHOTO"
+                    ) : (
+                      "UPLOAD LIKENESS PHOTO [+]"
+                    )}
                   </span>
                 </label>
 
-                <label className="inline-flex items-center gap-1.5 text-[10px] uppercase text-[var(--ink-secondary)] cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 text-[0.625rem] uppercase text-[var(--ink-secondary)] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={!useProfileRef}
@@ -358,20 +361,17 @@ export function StarterTriptychPanel({
             </div>
 
             {/* Batch Size & Calibration Seeding Readout */}
-            <div className="lg:col-span-7 bg-[var(--bg-void)] p-3.5 flex flex-col justify-between gap-2.5">
+            <div className="lg:col-span-7 bg-[var(--bg-recessed)] p-3.5 flex flex-col justify-between gap-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {[2, 3, 4].map((n) => (
                     <button
                       key={n}
                       type="button"
+                      aria-selected={tripletCount === n}
                       disabled={isRunning}
                       onClick={() => setTripletCount(n)}
-                      className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] border ${
-                        tripletCount === n
-                          ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                          : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:border-[var(--signal-primary)]"
-                      }`}
+                      className="tab-secondary px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.06em] border border-[var(--border-strong)]"
                     >
                       {n} TRIPLETS ({n * 3} LOOKS · {n} CR)
                     </button>
@@ -379,15 +379,21 @@ export function StarterTriptychPanel({
                 </div>
 
                 {preview && (
-                  <span className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-secondary)] tabular-nums">
+                  <span className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)] tabular-nums">
                     COVERS <strong>{preview.uniqueGarmentsCovered}</strong>/
                     {preview.totalActiveGarments} PIECES ({preview.coveragePct}%)
                   </span>
                 )}
               </div>
 
-              {preview && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              {loading && !preview ? (
+                <HeimdallModuleLoader
+                  compact
+                  label="CHECKING TRIPTYCH QUOTA"
+                  detail="SYNCING CV SLICER & RECIPE PREVIEW"
+                />
+              ) : preview ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-[0.625rem]">
                   <span className="text-[var(--ink-muted)] uppercase">CALIBRATION LANES:</span>
                   {(Object.keys(LANE_SHORT_LABELS) as StyleLaneId[]).map((lane) => {
                     const unlocked = preview.lanesReadyAfter.includes(lane);
@@ -409,7 +415,7 @@ export function StarterTriptychPanel({
                     );
                   })}
                 </div>
-              )}
+              ) : null}
             </div>
           </div>
 
@@ -439,7 +445,7 @@ export function StarterTriptychPanel({
                   preview.tripletCount === 0
                 }
                 onClick={() => void handleStartStarterBake()}
-                className="action-cell action-cell--volt px-4 py-2 text-xs font-bold disabled:opacity-50"
+                className="action-cell action-cell--volt chrome-frame px-4 py-2 text-xs font-bold disabled:opacity-50"
               >
                 <span>
                   {isRunning
@@ -483,7 +489,7 @@ export function StarterTriptychPanel({
                 (quota ? !quota.canRender : false) ||
                 !preview ||
                 preview.tripletCount === 0) && (
-                <div className="text-[11px] text-[var(--signal-orange)]">
+                <div className="text-[0.6875rem] text-[var(--signal-orange)]">
                   {!workerHealth?.ok
                     ? "CV Slicer sidecar (:8090) is offline — start enrichment-worker to bake triptychs."
                     : quota && !quota.canRender
@@ -510,7 +516,7 @@ export function StarterTriptychPanel({
           </div>
 
           {quota && !quota.canRender && quota.blockedReason && (
-            <div className="text-[11px] text-[var(--signal-orange)] uppercase tracking-[0.04em]">
+            <div className="text-[0.6875rem] text-[var(--signal-orange)] uppercase tracking-[0.04em]">
               GATEWAY NOTE: {quota.blockedReason}
             </div>
           )}
@@ -523,7 +529,7 @@ export function StarterTriptychPanel({
                   key={triplet.tripletIndex}
                   className="border border-[var(--border-grid)] bg-[var(--bg-void)]"
                 >
-                  <div className="px-3 py-1.5 border-b border-[var(--border-grid)] flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.08em]">
+                  <div className="px-3 py-1.5 border-b border-[var(--border-grid)] flex flex-wrap items-center justify-between gap-2 text-[0.625rem] uppercase tracking-[0.08em]">
                     <span className="font-bold text-[var(--ink-primary)]">
                       TRIPLET 0{triplet.tripletIndex + 1} //{" "}
                       {triplet.lightingTheme === "evening_city"
@@ -544,7 +550,7 @@ export function StarterTriptychPanel({
                         key={`${triplet.tripletIndex}-${panel.position}-${panel.signatureHash}`}
                         className="bg-[var(--bg-panel)] p-2.5 flex flex-col justify-between gap-2"
                       >
-                        <div className="flex items-center justify-between gap-1 text-[10px] uppercase">
+                        <div className="flex items-center justify-between gap-1 text-[0.625rem] uppercase">
                           <span className="font-semibold text-[var(--signal-primary-ink)]">
                             [{panel.position.toUpperCase()}] {panel.dayMode.replace(/_/g, " ")}
                           </span>
@@ -575,19 +581,19 @@ export function StarterTriptychPanel({
                             />
                           </button>
                         ) : (
-                          <div className="grid grid-cols-2 gap-1 p-2 specimen-well border border-[var(--border-light)] min-h-[120px] items-center">
+                          <div className="grid grid-cols-2 gap-1 p-2 specimen-well border border-[var(--border-perf)] min-h-[120px] items-center">
                             {panel.cutoutImages.slice(0, 4).map((imgUrl, idx) => (
                               <img
                                 key={idx}
                                 src={imgUrl}
                                 alt=""
-                                className="h-14 w-auto mx-auto object-contain"
+                                className="h-14 w-auto mx-auto object-contain cutout-multiply"
                               />
                             ))}
                           </div>
                         )}
 
-                        <div className="text-[11px] font-medium text-[var(--ink-primary)] truncate">
+                        <div className="text-[0.6875rem] font-medium text-[var(--ink-primary)] truncate">
                           {panel.title}
                         </div>
                       </div>

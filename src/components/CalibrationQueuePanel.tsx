@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 import {
   CALIBRATION_LANE_META,
   CALIBRATION_LANE_ORDER,
@@ -92,14 +93,18 @@ export function CalibrationQueuePanel({
       {/* Header & Global Reset Controls */}
       <div className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0">
-          <div className="cap-strip">
-            <span>SYS.TASTE // CALIBRATION LANE REGISTRY ({calibratedCount}/5)</span>
-            <span className="tabular-nums">[{totalLoggedSwipes} SWIPES · {totalAffinities} AFFINITIES]</span>
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">
+              SYS.TASTE // CALIBRATION LANE REGISTRY ({calibratedCount}/5)
+            </span>
+            <span className="dymo-punch tabular-nums">
+              [{totalLoggedSwipes} SWIPES · {totalAffinities} AFFINITIES]
+            </span>
           </div>
 
           <div className="p-4 flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <h3 className="font-editorial text-2xl text-[var(--ink-primary)] leading-none">
+              <h3 className="font-editorial font-normal text-2xl text-[var(--ink-primary)] leading-none">
                 Taste Calibration Lanes ({calibratedCount}/5)
               </h3>
               <p className="text-xs text-[var(--ink-secondary)] mt-1.5 tabular-nums">
@@ -113,7 +118,7 @@ export function CalibrationQueuePanel({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="action-cell py-1.5 px-3 text-[11px]"
+                  className="action-cell py-1.5 px-3 text-[0.6875rem]"
                 >
                   SLIDERS IN SETTINGS -&gt;
                 </button>
@@ -127,7 +132,7 @@ export function CalibrationQueuePanel({
                     setConfirmResetLane(null);
                     setConfirmResetAll(true);
                   }}
-                  className="action-cell action-cell--crimson py-1.5 px-3 text-[11px] disabled:opacity-40"
+                  className="action-cell action-cell--crimson py-1.5 px-3 text-[0.6875rem] disabled:opacity-40"
                 >
                   COMPLETE RESET ALL [X]
                 </button>
@@ -141,9 +146,9 @@ export function CalibrationQueuePanel({
       {confirmResetAll && (
         <div className="swiss-grid">
           <div className="swiss-cell p-0 bg-[var(--signal-crimson-tint)] border border-[var(--signal-crimson)]">
-            <div className="cap-strip cap-strip--crimson">
-              <span>[!] DESTRUCTIVE WIPE CONFIRMATION</span>
-              <span>[ARCHIVE PROTECTED]</span>
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">[!] DESTRUCTIVE WIPE CONFIRMATION</span>
+              <span className="vinyl-sticker vinyl-sticker--crimson">[ARCHIVE PROTECTED]</span>
             </div>
             <div className="p-4 space-y-3">
               <p className="text-xs text-[var(--ink-primary)] leading-relaxed">
@@ -167,7 +172,11 @@ export function CalibrationQueuePanel({
                   }}
                   className="action-cell action-cell--crimson py-1.5 px-3 text-xs font-semibold disabled:opacity-40"
                 >
-                  {busyTarget === "__all__" ? "[WIPING...]" : "CONFIRM COMPLETE WIPE [!]"}
+                  {busyTarget === "__all__" ? (
+                    <HeimdallActionBusy label="WIPING" tone="volt" />
+                  ) : (
+                    "CONFIRM COMPLETE WIPE [!]"
+                  )}
                 </button>
                 <button
                   type="button"
@@ -185,14 +194,14 @@ export function CalibrationQueuePanel({
 
       {/* Legacy Pre-Lane Swipe Chip */}
       {legacySwipes > 0 && (
-        <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)] px-3 py-2 text-[11px] uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+        <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)] px-3 py-2 text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
           <strong className="text-[var(--ink-primary)] tabular-nums">{legacySwipes}</strong>{" "}
           LEGACY PRE-LANE SWIPES IN SQLITE HISTORY (CLEARED ON COMPLETE RESET ALL).
         </div>
       )}
 
-      {/* 5 Calibration Lane Modules */}
-      <div className="space-y-3">
+      {/* 5 Calibration Lane Modules (Balanced 2x2 + Full-Width Audit Footer) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {CALIBRATION_LANE_ORDER.map((laneId, idx) => {
           const meta = CALIBRATION_LANE_META[laneId];
           const overview = calibrationOverview?.lanes?.[laneId];
@@ -216,15 +225,20 @@ export function CalibrationQueuePanel({
               : overview?.lastActivityAt;
 
           return (
-            <div key={laneId} className="swiss-grid">
+            <div key={laneId} className={`swiss-grid ${isAudit ? "lg:col-span-2" : ""}`.trim()}>
               <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-                <div className={`cap-strip ${laneCalibrated ? "" : "cap-strip--panel"}`}>
-                  <span>
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
                     [0{idx + 1}] {meta.label.toUpperCase()}
                   </span>
-                  <span className="tabular-nums">
-                    {laneCalibrated ? "[✓] CALIBRATED" : "[ ] BASELINE"} · {eligibleCount} LOOKS
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {laneCalibrated && (
+                      <span className="vinyl-sticker text-[0.625rem]">[✓] CALIBRATED</span>
+                    )}
+                    <span className="dymo-punch tabular-nums">
+                      {laneCalibrated ? `${eligibleCount} LOOKS` : `BASELINE · ${eligibleCount} LOOKS`}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="p-3.5 sm:p-4 space-y-3">
@@ -232,7 +246,7 @@ export function CalibrationQueuePanel({
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="min-w-0 space-y-1">
                       <p className="text-xs text-[var(--ink-secondary)]">{meta.description}</p>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums">
                         <span>
                           <strong className="text-[var(--ink-primary)]">{loggedSwipes}</strong> SWIPES
                         </span>
@@ -251,7 +265,7 @@ export function CalibrationQueuePanel({
                         type="button"
                         disabled={busyTarget !== null || eligibleCount < 2}
                         onClick={() => onOpenCalibrator(laneId)}
-                        className="action-cell action-cell--volt py-1.5 px-3 text-[11px] disabled:opacity-40"
+                        className="action-cell action-cell--volt chrome-frame py-1.5 px-3 text-[0.6875rem] disabled:opacity-40"
                       >
                         {laneCalibrated ? "RETUNE (30S) ->" : "CALIBRATE (30S) ->"}
                       </button>
@@ -269,7 +283,7 @@ export function CalibrationQueuePanel({
                               ? `Reset ${meta.label} weights, swipe history & tracked pairwise affinity`
                               : "Already at clean baseline"
                           }
-                          className="action-cell action-cell--crimson py-1.5 px-3 text-[11px] disabled:opacity-40"
+                          className="action-cell action-cell--crimson py-1.5 px-3 text-[0.6875rem] disabled:opacity-40"
                         >
                           RESET
                         </button>
@@ -298,17 +312,19 @@ export function CalibrationQueuePanel({
                               setBusyTarget(null);
                             }
                           }}
-                          className="action-cell action-cell--crimson py-1 px-2.5 text-[11px]"
+                          className="action-cell action-cell--crimson py-1 px-2.5 text-[0.6875rem]"
                         >
-                          {busyTarget === laneId
-                            ? "[RESETTING...]"
-                            : `CONFIRM RESET ${meta.shortLabel.toUpperCase()}?`}
+                          {busyTarget === laneId ? (
+                            <HeimdallActionBusy label="RESETTING" tone="volt" />
+                          ) : (
+                            `CONFIRM RESET ${meta.shortLabel.toUpperCase()}?`
+                          )}
                         </button>
                         <button
                           type="button"
                           disabled={busyTarget !== null}
                           onClick={() => setConfirmResetLane(null)}
-                          className="action-cell py-1 px-2.5 text-[11px]"
+                          className="action-cell py-1 px-2.5 text-[0.6875rem]"
                         >
                           CANCEL
                         </button>
@@ -319,11 +335,11 @@ export function CalibrationQueuePanel({
                   {/* Compact Learned Weight Snapshot Matrix */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
                     {isAudit ? (
-                      <div className="col-span-2 sm:col-span-4 bg-[var(--bg-void)] px-3 py-1.5 flex items-center justify-between text-[11px] tabular-nums">
+                      <div className="col-span-2 sm:col-span-4 bg-[var(--bg-recessed)] px-3 py-1.5 flex items-center justify-between text-[0.6875rem] tabular-nums">
                         <span className="text-[var(--ink-secondary)] uppercase">
                           GLOBAL FORMALITY COHESION
                         </span>
-                        <strong className="text-[var(--signal-primary-ink)]">
+                        <strong className="text-[var(--ink-primary)]">
                           {formatWeightVal(tasteProfile.formalityCohesion || 0)}
                         </strong>
                       </div>
@@ -340,14 +356,14 @@ export function CalibrationQueuePanel({
                         return (
                           <div
                             key={ax.key}
-                            className="bg-[var(--bg-void)] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums"
+                            className="bg-[var(--bg-recessed)] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[0.6875rem] tabular-nums"
                           >
                             <span className="text-[var(--ink-muted)]">{ax.label}</span>
                             <strong
                               className={
                                 Math.abs(val) >= 0.15
-                                  ? "text-[var(--signal-primary-ink)]"
-                                  : "text-[var(--ink-primary)]"
+                                  ? "text-[var(--ink-primary)]"
+                                  : "text-[var(--ink-secondary)]"
                               }
                             >
                               {formatWeightVal(val)}
@@ -364,7 +380,7 @@ export function CalibrationQueuePanel({
                       <button
                         type="button"
                         onClick={() => setExpandedLane(isExpanded ? null : laneId)}
-                        className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)] hover:text-[var(--signal-primary-ink)]"
+                        className="text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       >
                         {isExpanded
                           ? `[-] HIDE RECENT SWIPES (${recentDecisions.length})`
@@ -374,7 +390,7 @@ export function CalibrationQueuePanel({
                       </button>
 
                       {isExpanded && (
-                        <div className="mt-2 border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] max-h-72 overflow-y-auto bg-[var(--bg-void)]">
+                        <div className="mt-2 border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] max-h-72 overflow-y-auto bg-[var(--bg-recessed)]">
                           {recentDecisions.map((d) => {
                             const badge = formatChoiceLabel(d.choice);
                             return (
@@ -391,11 +407,11 @@ export function CalibrationQueuePanel({
                                         className="w-7 h-9 object-cover object-top border border-[var(--border-grid)]"
                                       />
                                     ) : (
-                                      <div className="w-7 h-9 bg-[var(--bg-panel)] border border-[var(--border-grid)] flex items-center justify-center text-[9px] text-[var(--ink-muted)]">
+                                      <div className="w-7 h-9 bg-[var(--bg-panel)] border border-[var(--border-grid)] flex items-center justify-center text-[0.5625rem] text-[var(--ink-muted)]">
                                         A
                                       </div>
                                     )}
-                                    <span className="text-[9px] text-[var(--ink-muted)]">//</span>
+                                    <span className="text-[0.5625rem] text-[var(--ink-muted)]">//</span>
                                     {d.rightImage ? (
                                       <img
                                         src={d.rightImage}
@@ -403,19 +419,19 @@ export function CalibrationQueuePanel({
                                         className="w-7 h-9 object-cover object-top border border-[var(--border-grid)]"
                                       />
                                     ) : (
-                                      <div className="w-7 h-9 bg-[var(--bg-panel)] border border-[var(--border-grid)] flex items-center justify-center text-[9px] text-[var(--ink-muted)]">
+                                      <div className="w-7 h-9 bg-[var(--bg-panel)] border border-[var(--border-grid)] flex items-center justify-center text-[0.5625rem] text-[var(--ink-muted)]">
                                         B
                                       </div>
                                     )}
                                   </div>
 
                                   <div className="min-w-0 flex-1">
-                                    <div className="text-[11px] font-medium text-[var(--ink-primary)] truncate">
+                                    <div className="text-[0.6875rem] font-medium text-[var(--ink-primary)] truncate">
                                       {d.leftTitle}{" "}
                                       <span className="text-[var(--ink-muted)]">VS</span>{" "}
                                       {d.rightTitle}
                                     </div>
-                                    <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-muted)] truncate tabular-nums">
+                                    <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] truncate tabular-nums">
                                       {d.axisFocus.replace(/_/g, " ")} ·{" "}
                                       {new Date(d.createdAt).toLocaleDateString()}
                                     </div>
@@ -423,7 +439,7 @@ export function CalibrationQueuePanel({
                                 </div>
 
                                 <span
-                                  className={`px-2 py-0.5 border text-[10px] font-semibold uppercase tracking-[0.06em] shrink-0 whitespace-nowrap ${badge.toneClass}`}
+                                  className={`px-2 py-0.5 border text-[0.625rem] font-semibold uppercase tracking-[0.06em] shrink-0 whitespace-nowrap ${badge.toneClass}`}
                                 >
                                   {badge.label}
                                 </span>

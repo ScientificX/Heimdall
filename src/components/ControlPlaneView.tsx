@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { ArchivedQueuePanel } from "@/components/ArchivedQueuePanel";
+import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 import {
   bucketToCalibrationLane,
   CALIBRATION_LANE_META,
@@ -12,17 +12,13 @@ import {
   STYLE_LANE_IDS,
 } from "@/lib/taste-lanes";
 import type {
-  AntigravityBridgeStatus,
   AppConfig,
   ArchivedCombination,
-  BakeQueueItem,
   CalibrationLaneId,
   CalibrationOverviewPayload,
   CurrentUserPayload,
-  DirectImgenMode,
   FormalityCombinationAudit,
   Garment,
-  ImageGenProtocol,
   ImageGenProvider,
   InstancePolicySummary,
   StyleLaneId,
@@ -51,31 +47,18 @@ interface ControlPlaneViewProps {
   onToggleTheme?: () => void;
   hasGeminiKey: boolean;
   todayLiveRendersCount: number;
-  bakeQueue: BakeQueueItem[];
   archivedCombinations: ArchivedCombination[];
   garmentsById: Map<string, Garment>;
   studioCutoutDefault: boolean;
   lookbooksCount: number;
   garmentsCount: number;
-  antigravityBridge?: AntigravityBridgeStatus;
-  activeBakingHashes?: string[];
   formalityAudit?: FormalityCombinationAudit;
   calibrationOverview?: CalibrationOverviewPayload;
   onOpenCalibrator?: (lane?: CalibrationLaneId) => void;
   onResetTasteCalibration?: (lane?: CalibrationLaneId) => Promise<void>;
   onUpdateConfig: (patch: Partial<AppConfig>) => Promise<void>;
-  onSaveApiKey: (
-    key: string,
-    keyType: "gemini" | "cli_proxy",
-    scope?: "user" | "system"
-  ) => Promise<void>;
-  onProbeGateway: (override?: {
-    provider?: ImageGenProvider;
-    baseUrl?: string;
-    protocol?: ImageGenProtocol;
-  }) => Promise<GatewayProbeResult>;
-  onFlushBakeQueueToAntigravity?: () => Promise<void>;
-  onRemoveBakeQueueItem: (signatureHash?: string, clearAll?: boolean) => Promise<void>;
+  onSaveApiKey: (key: string) => Promise<void>;
+  onProbeGateway: () => Promise<GatewayProbeResult>;
   onRestoreArchived: (signatureHash: string) => Promise<void>;
   onRestoreAllArchived: () => Promise<void>;
   onUpdateArchivedReason: (signatureHash: string, reason: string) => Promise<void>;
@@ -126,7 +109,7 @@ function buildFlagDescriptions(cityShort: string): {
     {
       key: "liveLookbookGeneration",
       title: "Live On-Demand Full-Body Image Generation (Feature Flag)",
-      desc: "Disabled by default ($0 runtime cost). Enable to render uncached outfits live via Official Gemini API or CLIProxyAPI.",
+      desc: "Disabled by default ($0 runtime cost). Enable to render uncached outfits live via the active image gateway or your personal Gemini key.",
     },
     {
       key: "nightlyPreRender",
@@ -171,14 +154,11 @@ export function ControlPlaneView({
   onToggleTheme,
   hasGeminiKey,
   todayLiveRendersCount,
-  bakeQueue,
   archivedCombinations,
   garmentsById,
   studioCutoutDefault,
   lookbooksCount,
   garmentsCount,
-  antigravityBridge = { connected: false },
-  activeBakingHashes = [],
   formalityAudit,
   calibrationOverview,
   onOpenCalibrator,
@@ -186,8 +166,6 @@ export function ControlPlaneView({
   onUpdateConfig,
   onSaveApiKey,
   onProbeGateway,
-  onFlushBakeQueueToAntigravity,
-  onRemoveBakeQueueItem,
   onRestoreArchived,
   onRestoreAllArchived,
   onUpdateArchivedReason,
@@ -196,7 +174,6 @@ export function ControlPlaneView({
   const imgCfg = config.integrations.imageGen;
   const cityShort = (config.location.city || "Local").split(",")[0].trim() || "Local";
   const flagDescriptions = buildFlagDescriptions(cityShort);
-  const isAdmin = !currentUser || currentUser.role === "admin";
   const isMultiUser = Boolean(currentUser);
   const hasPersonalGemini = Boolean(
     currentUser?.hasByokGeminiKey && instancePolicy?.allowUserByok !== false
@@ -239,9 +216,7 @@ export function ControlPlaneView({
   const [capInput, setCapInput] = useState(String(config.integrations.dailyAutoRenderCap));
 
   const [probing, setProbing] = useState(false);
-  const [flushing, setFlushing] = useState(false);
   const [probeResult, setProbeResult] = useState<GatewayProbeResult | null>(null);
-  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [selectedLane, setSelectedLane] = useState<CalibrationLaneId>("office_smart");
   const [confirmResetTarget, setConfirmResetTarget] = useState<"lane" | "all" | null>(null);
   const [resettingCal, setResettingCal] = useState(false);
@@ -399,22 +374,10 @@ export function ControlPlaneView({
   async function runProbe() {
     setProbing(true);
     try {
-      const res = await onProbeGateway(isMultiUser ? undefined : { provider: "gemini_direct" });
+      const res = await onProbeGateway();
       setProbeResult(res);
     } finally {
       setProbing(false);
-    }
-  }
-
-  async function handleCopyBakePrompt() {
-    const text =
-      "Bake all queued lookbooks in ./data/bake_queue.json and sync them into seed_catalog.json and wardrobe.db.";
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedPrompt(true);
-      setTimeout(() => setCopiedPrompt(false), 2500);
-    } catch {
-      // ignore clipboard errors
     }
   }
 
@@ -424,44 +387,45 @@ export function ControlPlaneView({
       {isMultiUser && currentUser && (
         <section className="swiss-grid">
           <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-            <div className="cap-strip cap-strip--panel">
-              <span>USER.TENANT // ACCOUNT, PERSONA &amp; STYLE PACK</span>
-              <span>
-                [@{currentUser.slug.toUpperCase()} · {currentUser.role.toUpperCase()} · STORE:{" "}
-                {currentUser.mediaStoreDriver.toUpperCase()}]
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">USER.TENANT // ACCOUNT, PERSONA &amp; STYLE PACK</span>
+              <span className="dymo-punch">
+                [@{currentUser.slug.toUpperCase()} · {currentUser.role.toUpperCase()}]
               </span>
             </div>
 
-            <div className="p-4 sm:p-5 grid grid-cols-1 xl:grid-cols-3 gap-5">
+            <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-3 gap-5">
               {/* Quota + Persona Prompt Form */}
-              <form onSubmit={handleSaveProfile} className="xl:col-span-2 space-y-3 text-xs">
+              <form onSubmit={handleSaveProfile} className="lg:col-span-2 space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-grid)]">
-                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                  <div className="text-[0.6875rem] text-[var(--ink-secondary)]">
                     SHARED TODAY QUOTA:{" "}
                     <strong className="text-[var(--ink-primary)] tabular-nums">
                       {currentUser.todaySharedRenders}/{currentUser.dailyRenderQuota}
                     </strong>{" "}
                     · BYOK TODAY:{" "}
-                    <strong className="text-[var(--signal-primary-ink)] tabular-nums">
+                    <strong className="text-[var(--ink-primary)] tabular-nums">
                       {currentUser.todayByokRenders}
                     </strong>
                   </div>
                   <button
                     type="submit"
                     disabled={savingProfile}
-                    className="action-cell action-cell--volt px-3 py-1.5 text-[11px]"
+                    className="action-cell action-cell--volt chrome-frame px-3 py-1.5 text-[0.6875rem]"
                   >
-                    {savingProfile
-                      ? "[SAVING...]"
-                      : savedProfileMsg
-                        ? "[PROFILE SAVED]"
-                        : "SAVE PERSONA"}
+                    {savingProfile ? (
+                      <HeimdallActionBusy label="SAVING" tone="volt" />
+                    ) : savedProfileMsg ? (
+                      "[PROFILE SAVED]"
+                    ) : (
+                      "SAVE PERSONA"
+                    )}
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       DISPLAY NAME
                     </label>
                     <input
@@ -471,7 +435,7 @@ export function ControlPlaneView({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       STYLE PACK (HD-028)
                     </label>
                     <select
@@ -485,7 +449,7 @@ export function ControlPlaneView({
                     </select>
                   </div>
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       LOOKBOOK SUBJECT PROMPT
                     </label>
                     <input
@@ -495,7 +459,7 @@ export function ControlPlaneView({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       BUILD / PROPORTIONS
                     </label>
                     <input
@@ -505,7 +469,7 @@ export function ControlPlaneView({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       LIKENESS NOTES
                     </label>
                     <input
@@ -515,7 +479,7 @@ export function ControlPlaneView({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       BACKDROP SETTING
                     </label>
                     <input
@@ -536,16 +500,16 @@ export function ControlPlaneView({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <span className="text-[9px] text-[var(--ink-muted)] text-center px-1 uppercase">
+                      <span className="text-[0.5625rem] text-[var(--ink-muted)] text-center px-1 uppercase">
                         NO PHOTO
                       </span>
                     )}
                   </div>
                   <div className="flex-1 min-w-[200px] space-y-2">
-                    <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <div className="text-[0.625rem] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       LIKENESS REFERENCE PHOTO (FOR LOOKBOOK GENERATION)
                     </div>
-                    <p className="text-[11px] text-[var(--ink-muted)]">
+                    <p className="text-[0.6875rem] text-[var(--ink-muted)]">
                       STORED PRIVATELY PER USER (JPEG/PNG/WEBP, MAX 15 MB).
                     </p>
                     <input
@@ -560,31 +524,33 @@ export function ControlPlaneView({
                         type="button"
                         disabled={photoUploading}
                         onClick={() => photoInputRef.current?.click()}
-                        className="action-cell action-cell--volt px-3 py-1.5 text-[11px]"
+                        className="action-cell action-cell--volt px-3 py-1.5 text-[0.6875rem]"
                       >
-                        {photoUploading
-                          ? "[UPLOADING...]"
-                          : profileRefUrl
-                            ? "REPLACE PHOTO"
-                            : "UPLOAD PHOTO"}
+                        {photoUploading ? (
+                          <HeimdallActionBusy label="UPLOADING" tone="volt" />
+                        ) : profileRefUrl ? (
+                          "REPLACE PHOTO"
+                        ) : (
+                          "UPLOAD PHOTO"
+                        )}
                       </button>
                       {profileRefUrl && (
                         <button
                           type="button"
                           disabled={photoUploading}
                           onClick={handleRemoveProfilePhoto}
-                          className="action-cell action-cell--crimson px-3 py-1.5 text-[11px]"
+                          className="action-cell action-cell--crimson px-3 py-1.5 text-[0.6875rem]"
                         >
                           REMOVE
                         </button>
                       )}
                       {photoMsg && (
-                        <span className="text-[11px] text-[var(--signal-primary-ink)]">
+                        <span className="text-[0.6875rem] text-[var(--signal-primary-ink)]">
                           {photoMsg}
                         </span>
                       )}
                       {photoErr && (
-                        <span className="text-[11px] text-[var(--signal-crimson)]">
+                        <span className="text-[0.6875rem] text-[var(--signal-crimson)]">
                           {photoErr}
                         </span>
                       )}
@@ -598,16 +564,16 @@ export function ControlPlaneView({
                 onSubmit={handleChangePassword}
                 className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-3.5 space-y-2.5 text-xs"
               >
-                <div className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <div className="text-[0.625rem] font-bold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   CHANGE ACCOUNT PASSWORD
                 </div>
                 {pwErr && (
-                  <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] px-2.5 py-1.5 text-[11px] text-[var(--signal-crimson)]">
+                  <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] px-2.5 py-1.5 text-[0.6875rem] text-[var(--signal-crimson)]">
                     {pwErr}
                   </div>
                 )}
                 {pwMsg && (
-                  <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-2.5 py-1.5 text-[11px] text-[var(--signal-primary-ink)]">
+                  <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-2.5 py-1.5 text-[0.6875rem] text-[var(--signal-primary-ink)]">
                     {pwMsg}
                   </div>
                 )}
@@ -638,9 +604,9 @@ export function ControlPlaneView({
                 <button
                   type="submit"
                   disabled={pwBusy}
-                  className="action-cell w-full py-1.5 text-[11px]"
+                  className="action-cell w-full py-1.5 text-[0.6875rem]"
                 >
-                  {pwBusy ? "[UPDATING...]" : "UPDATE PASSWORD"}
+                  {pwBusy ? <HeimdallActionBusy label="UPDATING" tone="volt" /> : "UPDATE PASSWORD"}
                 </button>
               </form>
             </div>
@@ -651,20 +617,14 @@ export function ControlPlaneView({
       {/* 1. Feature Flag Hardware Matrix */}
       <section className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-          <div className="cap-strip">
-            <span>USER.FLAGS // PERSONAL PREFERENCES</span>
-            {isAdmin && isMultiUser ? (
-              <Link href="/admin?tab=gateway" className="hover:underline text-[var(--ink-on-accent)]">
-                [ADMIN POLICIES PORTAL -&gt;]
-              </Link>
-            ) : (
-              <span>[WORKSPACE CONFIG]</span>
-            )}
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">USER.FLAGS // PERSONAL PREFERENCES</span>
+            <span className="dymo-punch">[WORKSPACE CONFIG]</span>
           </div>
 
           <div className="p-4 sm:p-5 border-b border-[var(--border-grid)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
+              <h2 className="font-editorial font-normal text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
                 Personal Wardrobe Preferences &amp; Opt-Ins
               </h2>
               <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
@@ -676,13 +636,10 @@ export function ControlPlaneView({
               <button
                 type="button"
                 onClick={onToggleTheme}
-                className="action-cell py-2 px-3 text-xs shrink-0"
+                className="action-cell py-1.5 px-3 text-[0.6875rem] shrink-0"
               >
-                <span>
-                  SURFACE:{" "}
-                  {theme === "light" ? "CLINICAL POLYMER LIGHT" : "OBSIDIAN DARK"}
-                </span>
-                <span>[{theme === "light" ? "SWITCH DARK" : "SWITCH LIGHT"}]</span>
+                <span>SURFACE: {theme === "light" ? "LIGHT" : "DARK"}</span>
+                <span>[TOGGLE]</span>
               </button>
             )}
           </div>
@@ -719,20 +676,20 @@ export function ControlPlaneView({
               return (
                 <div
                   key={f.key}
-                  className="bg-[var(--bg-void)] p-3.5 sm:p-4 flex items-start justify-between gap-3 min-w-0"
+                  className="bg-[var(--bg-recessed)] p-3.5 sm:p-4 flex items-start justify-between gap-3 min-w-0"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums mb-0.5 break-all">
+                    <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums mb-0.5 break-all">
                       [{String(idx + 1).padStart(2, "0")}] features.{f.key}
                     </div>
                     <div className="text-xs sm:text-sm font-semibold text-[var(--ink-primary)] leading-snug break-words">
                       {f.title}
                     </div>
-                    <p className="text-[11px] text-[var(--ink-secondary)] mt-1 leading-relaxed">
+                    <p className="text-[0.6875rem] text-[var(--ink-secondary)] mt-1 leading-relaxed">
                       {f.desc}
                     </p>
                     {adminLockedReason && (
-                      <p className="text-[10px] text-[var(--signal-orange)] font-semibold mt-1 uppercase">
+                      <p className="text-[0.625rem] text-[var(--signal-orange)] font-semibold mt-1 uppercase">
                         [POLICY] {adminLockedReason}
                       </p>
                     )}
@@ -740,16 +697,15 @@ export function ControlPlaneView({
 
                   <button
                     type="button"
+                    aria-pressed={active && !adminLockedReason}
                     disabled={Boolean(adminLockedReason)}
                     onClick={() =>
                       onUpdateConfig({
                         features: { ...config.features, [f.key]: !active },
                       })
                     }
-                    className={`px-3 py-1.5 border text-[11px] font-bold uppercase tracking-[0.08em] shrink-0 disabled:opacity-45 ${
-                      active && !adminLockedReason
-                        ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                        : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:border-[var(--signal-primary-ink)] hover:text-[var(--signal-primary-ink)]"
+                    className={`tab-secondary px-3 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] font-bold uppercase tracking-[0.08em] shrink-0 disabled:opacity-45 ${
+                      active && !adminLockedReason ? "is-active" : ""
                     }`}
                   >
                     {adminLockedReason ? "[ADMIN OFF]" : active ? "[ON]" : "[OFF]"}
@@ -761,13 +717,15 @@ export function ControlPlaneView({
         </div>
       </section>
 
-      {/* 2. Personal Lookbook Rendering (BYOK / Shared Quota) + Location/Thermal & Admin Bake Queue */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      {/* 2. Personal Lookbook Rendering (BYOK / Shared Quota) + Location & Thermal Calibration */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <section className="swiss-grid">
           <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-            <div className="cap-strip cap-strip--cyan">
-              <span>USER.IMGEN // LOOKBOOK RENDERING &amp; PERSONAL BYOK</span>
-              <span className="tabular-nums">
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">
+                USER.IMGEN // LOOKBOOK RENDERING &amp; PERSONAL BYOK
+              </span>
+              <span className="dymo-punch tabular-nums">
                 {isMultiUser && currentUser
                   ? hasPersonalGemini
                     ? `[BYOK · ${currentUser.todayByokRenders} TODAY]`
@@ -791,17 +749,9 @@ export function ControlPlaneView({
                               : "OFFICIAL GEMINI"
                           })`}
                   </span>
-                  {isAdmin && isMultiUser && (
-                    <Link
-                      href="/admin?tab=gateway"
-                      className="action-cell px-2.5 py-1 text-[10px]"
-                    >
-                      CONFIGURE SHARED GATEWAY -&gt;
-                    </Link>
-                  )}
                 </div>
                 {isMultiUser && instancePolicy && !hasPersonalGemini && (
-                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                  <div className="text-[0.6875rem] text-[var(--ink-secondary)]">
                     SHARED DEFAULT MODEL:{" "}
                     <strong className="text-[var(--ink-primary)]">{instancePolicy.sharedModel}</strong> ·{" "}
                     SHARED CREDENTIAL:{" "}
@@ -815,7 +765,7 @@ export function ControlPlaneView({
               {/* Model & Personal Cap */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
-                  <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     {hasPersonalGemini ? "YOUR BYOK GEMINI MODEL ID" : "ACTIVE IMAGE MODEL"}
                   </label>
                   {canEditModel ? (
@@ -837,7 +787,7 @@ export function ControlPlaneView({
                           <button
                             type="button"
                             onClick={() => modelInput.trim() && patchImageGen({ model: modelInput.trim() })}
-                            className="action-cell py-1.5 px-2.5 text-[11px]"
+                            className="action-cell py-1.5 px-2.5 text-[0.6875rem]"
                           >
                             APPLY
                           </button>
@@ -851,15 +801,12 @@ export function ControlPlaneView({
                           <button
                             key={preset}
                             type="button"
+                            aria-selected={imgCfg.model === preset}
                             onClick={() => {
                               setModelInput(preset);
                               patchImageGen({ model: preset });
                             }}
-                            className={`px-2 py-0.5 border text-[10px] ${
-                              imgCfg.model === preset
-                                ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
-                                : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                            }`}
+                            className="tab-secondary px-2 py-0.5 border border-[var(--border-grid)] text-[0.625rem]"
                           >
                             {preset}
                           </button>
@@ -869,13 +816,13 @@ export function ControlPlaneView({
                   ) : (
                     <div className="mt-1 border border-[var(--border-grid)] bg-[var(--bg-void)] px-2.5 py-2 text-xs text-[var(--ink-primary)]">
                       {instancePolicy?.sharedModel || imgCfg.model}{" "}
-                      <span className="text-[10px] text-[var(--ink-muted)]">(ADMIN-LOCKED)</span>
+                      <span className="text-[0.625rem] text-[var(--ink-muted)]">(ADMIN-LOCKED)</span>
                     </div>
                   )}
                 </div>
 
                 <div>
-                  <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                     {isMultiUser && currentUser
                       ? `PERSONAL SHARED SELF-CAP (0 = ADMIN QUOTA ${currentUser.dailyRenderQuota}/DAY)`
                       : "DAILY AUTO-RENDER CAP (0 = UNLIMITED)"}
@@ -897,7 +844,7 @@ export function ControlPlaneView({
                       }}
                       className="telemetry-input w-24 px-2.5 py-1.5 text-xs tabular-nums"
                     />
-                    <span className="text-[11px] uppercase text-[var(--ink-secondary)] tabular-nums">
+                    <span className="text-[0.6875rem] uppercase text-[var(--ink-secondary)] tabular-nums">
                       USED:{" "}
                       <strong className="text-[var(--ink-primary)]">
                         {isMultiUser && currentUser
@@ -915,65 +862,11 @@ export function ControlPlaneView({
                 </div>
               </div>
 
-              {/* Admin-only Direct-to-Imgen Routing Mode */}
-              {isAdmin && (
-                <div className="pt-3 border-t border-[var(--border-grid)] space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                      ADMIN ROUTING (RENDER NOW BUTTON)
-                    </span>
-                    <span
-                      className={`border px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                        antigravityBridge.connected
-                          ? "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
-                          : "border-[var(--border-grid)] text-[var(--ink-muted)]"
-                      }`}
-                    >
-                      {antigravityBridge.connected ? "■ BRIDGE ONLINE" : "□ BRIDGE OFFLINE"}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
-                    {(
-                      [
-                        { id: "auto", label: "AUTO", sub: "GATEWAY -> AGY" },
-                        { id: "live_gateway", label: "GATEWAY", sub: "SHARED / BYOK" },
-                        { id: "antigravity_direct", label: "ANTIGRAVITY", sub: "$0 DIRECT SPAWN" },
-                      ] as const
-                    ).map((opt) => {
-                      const active = (config.integrations.directImgenMode || "auto") === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() =>
-                            onUpdateConfig({
-                              integrations: {
-                                ...config.integrations,
-                                directImgenMode: opt.id as DirectImgenMode,
-                              },
-                            })
-                          }
-                          className={`p-2 text-left min-w-0 ${
-                            active
-                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                              : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          <div className="text-[11px] font-bold truncate">{opt.label}</div>
-                          <div className="text-[9px] opacity-75 truncate">{opt.sub}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
               {/* Personal BYOK Official Gemini Key */}
-              {(instancePolicy?.allowUserByok !== false || isAdmin) && (
+              {instancePolicy?.allowUserByok !== false && (
                 <div className="space-y-2.5 pt-3 border-t border-[var(--border-grid)]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <div className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       PERSONAL OFFICIAL GEMINI API KEY (BYOK):{" "}
                       <strong
                         className={
@@ -998,9 +891,13 @@ export function ControlPlaneView({
                       type="button"
                       disabled={probing}
                       onClick={runProbe}
-                      className="action-cell py-1 px-2.5 text-[10px]"
+                      className="action-cell py-1 px-2.5 text-[0.625rem]"
                     >
-                      {probing ? "[TESTING...]" : "TEST MY GEMINI KEY ->"}
+                      {probing ? (
+                        <HeimdallActionBusy label="TESTING" tone="cyan" />
+                      ) : (
+                        "TEST MY GEMINI KEY ->"
+                      )}
                     </button>
                   </div>
 
@@ -1020,7 +917,7 @@ export function ControlPlaneView({
                         if (!trimmed || savingGeminiKey) return;
                         setSavingGeminiKey(true);
                         try {
-                          await onSaveApiKey(trimmed, "gemini", "user");
+                          await onSaveApiKey(trimmed);
                           setGeminiKeyInput("");
                           setSavedGeminiMsg(true);
                           setTimeout(() => setSavedGeminiMsg(false), 2200);
@@ -1030,7 +927,13 @@ export function ControlPlaneView({
                       }}
                       className="action-cell action-cell--volt px-3 py-1.5 text-xs disabled:opacity-40"
                     >
-                      {savingGeminiKey ? "[SAVING...]" : savedGeminiMsg ? "[SAVED]" : "SAVE"}
+                      {savingGeminiKey ? (
+                        <HeimdallActionBusy label="SAVING" tone="volt" />
+                      ) : savedGeminiMsg ? (
+                        "[SAVED]"
+                      ) : (
+                        "SAVE"
+                      )}
                     </button>
                     {currentUser?.hasByokGeminiKey && (
                       <button
@@ -1040,7 +943,7 @@ export function ControlPlaneView({
                           if (savingGeminiKey) return;
                           setSavingGeminiKey(true);
                           try {
-                            await onSaveApiKey("", "gemini", "user");
+                            await onSaveApiKey("");
                             setProbeResult(null);
                           } finally {
                             setSavingGeminiKey(false);
@@ -1071,10 +974,10 @@ export function ControlPlaneView({
                         ? `CONNECTED (${probeResult.latencyMs}MS) · ${(probeResult.models || []).length} MODELS`
                         : "BYOK GEMINI CHECK FAILED"}
                     </span>
-                    <span className="text-[10px] opacity-80 truncate">{probeResult.endpoint}</span>
+                    <span className="text-[0.625rem] opacity-80 truncate">{probeResult.endpoint}</span>
                   </div>
-                  {probeResult.error && <p className="text-[11px]">{probeResult.error}</p>}
-                  {probeResult.warning && <p className="text-[11px]">{probeResult.warning}</p>}
+                  {probeResult.error && <p className="text-[0.6875rem]">{probeResult.error}</p>}
+                  {probeResult.warning && <p className="text-[0.6875rem]">{probeResult.warning}</p>}
                   {(probeResult.imageModels || []).length > 0 && canEditModel && (
                     <div className="flex flex-wrap gap-1 pt-1">
                       {(probeResult.imageModels || []).map((m) => (
@@ -1085,7 +988,7 @@ export function ControlPlaneView({
                             setModelInput(m);
                             patchImageGen({ model: m });
                           }}
-                          className="px-2 py-0.5 bg-[var(--bg-void)] border border-[var(--border-strong)] text-[10px] text-[var(--ink-primary)] hover:border-[var(--signal-primary)]"
+                          className="px-2 py-0.5 bg-[var(--bg-void)] border border-[var(--border-strong)] text-[0.625rem] text-[var(--ink-primary)] hover:border-[var(--signal-primary)]"
                         >
                           {m}
                         </button>
@@ -1098,122 +1001,22 @@ export function ControlPlaneView({
           </div>
         </section>
 
-        {/* Right Column: Location/Thermal + (Admin Only) Offline Antigravity Bake Queue */}
+        {/* Right Column: Location & Thermal Calibration */}
         <div className="space-y-4 min-w-0">
-          {isAdmin && (
-            <section className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-                <div className="cap-strip">
-                  <span>ANTIGRAVITY OFFLINE BAKE QUEUE ({bakeQueue.length})</span>
-                  <span>{antigravityBridge.connected ? "■ ONLINE" : "□ OFFLINE"}</span>
-                </div>
-
-                <div className="p-4 sm:p-5 space-y-3">
-                  <p className="text-[11px] text-[var(--ink-secondary)]">
-                    STAGED IN LOCAL QUEUE FOR ANTIGRAVITY HOST BRIDGE — ZERO API COST.
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {onOpenQueuesHub && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenQueuesHub("bake")}
-                        className="action-cell py-1.5 px-2.5 text-[11px]"
-                      >
-                        OPEN QUEUES HUB -&gt;
-                      </button>
-                    )}
-                    {bakeQueue.length > 0 && (
-                      <>
-                        {onFlushBakeQueueToAntigravity && (
-                          <button
-                            type="button"
-                            disabled={!antigravityBridge.connected || flushing}
-                            onClick={async () => {
-                              setFlushing(true);
-                              try {
-                                await onFlushBakeQueueToAntigravity();
-                              } finally {
-                                setFlushing(false);
-                              }
-                            }}
-                            className="action-cell action-cell--volt py-1.5 px-2.5 text-[11px] disabled:opacity-40"
-                          >
-                            {flushing
-                              ? "[FLUSHING...]"
-                              : `FLUSH (${
-                                  bakeQueue.filter((q) => !activeBakingHashes.includes(q.signatureHash))
-                                    .length
-                                }) ->`}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleCopyBakePrompt}
-                          className="action-cell py-1.5 px-2.5 text-[11px]"
-                        >
-                          {copiedPrompt ? "[COPIED]" : "COPY PROMPT"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveBakeQueueItem(undefined, true)}
-                          className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
-                        >
-                          CLEAR [X]
-                        </button>
-                      </>
-                    )}
-                  </div>
-
-                  {bakeQueue.length === 0 ? (
-                    <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-4 text-xs text-[var(--ink-secondary)]">
-                      QUEUE EMPTY // TAP + QUEUE FOR ANTIGRAVITY BAKE ($0) IN DECK CYCLER OR TODAY VIEW TO STAGE COMBINATIONS HERE.
-                    </div>
-                  ) : (
-                    <div className="border border-[var(--border-grid)] divide-y divide-[var(--border-grid)] max-h-60 overflow-y-auto bg-[var(--bg-void)]">
-                      {bakeQueue.map((item) => (
-                        <div
-                          key={item.signatureHash}
-                          className="p-2.5 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-medium text-[var(--ink-primary)] truncate">
-                              {item.title}
-                            </div>
-                            <div className="text-[10px] text-[var(--ink-muted)] flex items-center gap-2 mt-0.5 tabular-nums">
-                              <span className="text-[var(--signal-primary-ink)]">#{item.signatureHash}</span>
-                              <span>· {item.dayMode}</span>
-                              <span>· {item.garmentIds.length} PCS</span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveBakeQueueItem(item.signatureHash)}
-                            className="action-cell action-cell--crimson py-1 px-2 text-[10px] shrink-0"
-                          >
-                            [X]
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-          )}
-
           {/* Location & Thermal Calibration */}
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-              <div className="cap-strip cap-strip--panel">
-                <span>{cityShort.toUpperCase()} LOCATION &amp; THERMAL CALIBRATION</span>
-                <span>[{config.location.city.toUpperCase()}]</span>
+              <div className="chrome-cap-strip">
+                <span className="dymo-punch">
+                  {cityShort.toUpperCase()} LOCATION &amp; THERMAL CALIBRATION
+                </span>
+                <span className="dymo-punch">[{config.location.city.toUpperCase()}]</span>
               </div>
               <div className="p-4 sm:p-5 space-y-4 text-xs">
                 {/* City Presets */}
                 <div className="space-y-2 pb-3 border-b border-[var(--border-grid)]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <span className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       WEATHER &amp; COMMUTE CITY
                     </span>
                     <button
@@ -1244,7 +1047,7 @@ export function ControlPlaneView({
                         setSavedLocationMsg(true);
                         setTimeout(() => setSavedLocationMsg(false), 2000);
                       }}
-                      className="action-cell action-cell--volt px-3 py-1 text-[10px]"
+                      className="action-cell action-cell--volt chrome-frame px-3 py-1 text-[0.625rem]"
                     >
                       {savedLocationMsg ? "[SAVED]" : "SAVE LOCATION"}
                     </button>
@@ -1254,6 +1057,7 @@ export function ControlPlaneView({
                       <button
                         key={p.id}
                         type="button"
+                        aria-selected={cityInput === p.city}
                         onClick={async () => {
                           setCityInput(p.city);
                           setLatInput(String(p.lat));
@@ -1269,11 +1073,7 @@ export function ControlPlaneView({
                             },
                           });
                         }}
-                        className={`px-2 py-0.5 border text-[10px] uppercase ${
-                          cityInput === p.city
-                            ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-bold"
-                            : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="tab-secondary px-2 py-0.5 border border-[var(--border-grid)] text-[0.625rem] uppercase"
                       >
                         {p.city.split(",")[0]}
                       </button>
@@ -1313,7 +1113,7 @@ export function ControlPlaneView({
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       HEATED OFFICE TEMP (°C)
                     </label>
                     <input
@@ -1329,7 +1129,7 @@ export function ControlPlaneView({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                    <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                       PERSONAL THERMAL OFFSET (°C)
                     </label>
                     <input
@@ -1368,9 +1168,11 @@ export function ControlPlaneView({
 
             return (
               <>
-                <div className="cap-strip">
-                  <span>SYS.TASTE // PER-LANE WEIGHTS &amp; FORMALITY AUDIT</span>
-                  <span className="tabular-nums">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
+                    SYS.TASTE // PER-LANE WEIGHTS &amp; FORMALITY AUDIT
+                  </span>
+                  <span className="dymo-punch tabular-nums">
                     [{calibratedLanesCount}/{STYLE_LANE_IDS.length} LANES CALIBRATED]
                   </span>
                 </div>
@@ -1378,7 +1180,7 @@ export function ControlPlaneView({
                 <div className="p-4 sm:p-5 space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <h3 className="font-editorial text-2xl text-[var(--ink-primary)] leading-none">
+                      <h3 className="font-editorial font-normal text-2xl text-[var(--ink-primary)] leading-none">
                         Taste Calibrator &amp; Formality Matrix
                       </h3>
                       <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
@@ -1393,7 +1195,7 @@ export function ControlPlaneView({
                         <button
                           type="button"
                           onClick={() => onOpenQueuesHub("calibration")}
-                          className="action-cell py-1.5 px-2.5 text-[11px] max-w-full"
+                          className="action-cell py-1.5 px-2.5 text-[0.6875rem] max-w-full"
                         >
                           MANAGE IN QUEUES -&gt;
                         </button>
@@ -1402,7 +1204,7 @@ export function ControlPlaneView({
                         <button
                           type="button"
                           onClick={() => onOpenCalibrator(selectedLane)}
-                          className="action-cell action-cell--volt py-1.5 px-2.5 sm:px-3 text-[11px] max-w-full whitespace-normal text-left"
+                          className="action-cell action-cell--volt chrome-frame py-1.5 px-2.5 sm:px-3 text-[0.6875rem] max-w-full whitespace-normal text-left"
                         >
                           {isAuditTab
                             ? "RUN HIGH-LOW AUDIT (30S) ->"
@@ -1417,7 +1219,7 @@ export function ControlPlaneView({
                             onClick={() =>
                               setConfirmResetTarget(confirmResetTarget === "lane" ? null : "lane")
                             }
-                            className="action-cell py-1.5 px-2.5 text-[11px]"
+                            className="action-cell py-1.5 px-2.5 text-[0.6875rem]"
                           >
                             {isAuditTab ? "RESET COHESION" : "RESET LANE"}
                           </button>
@@ -1427,7 +1229,7 @@ export function ControlPlaneView({
                             onClick={() =>
                               setConfirmResetTarget(confirmResetTarget === "all" ? null : "all")
                             }
-                            className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
+                            className="action-cell action-cell--crimson py-1.5 px-2.5 text-[0.6875rem]"
                           >
                             RESET ALL
                           </button>
@@ -1471,19 +1273,21 @@ export function ControlPlaneView({
                               setResettingCal(false);
                             }
                           }}
-                          className="action-cell action-cell--crimson py-1 px-2.5 text-[11px]"
+                          className="action-cell action-cell--crimson py-1 px-2.5 text-[0.6875rem]"
                         >
-                          {resettingCal
-                            ? "[RESETTING...]"
-                            : confirmResetTarget === "all"
-                              ? "CONFIRM WIPE ALL [!]"
-                              : `CONFIRM RESET ${activeMeta.shortLabel.toUpperCase()}`}
+                          {resettingCal ? (
+                            <HeimdallActionBusy label="RESETTING" tone="orange" />
+                          ) : confirmResetTarget === "all" ? (
+                            "CONFIRM WIPE ALL [!]"
+                          ) : (
+                            `CONFIRM RESET ${activeMeta.shortLabel.toUpperCase()}`
+                          )}
                         </button>
                         <button
                           type="button"
                           disabled={resettingCal}
                           onClick={() => setConfirmResetTarget(null)}
-                          className="action-cell py-1 px-2.5 text-[11px]"
+                          className="action-cell py-1 px-2.5 text-[0.6875rem]"
                         >
                           CANCEL
                         </button>
@@ -1502,20 +1306,20 @@ export function ControlPlaneView({
                         },
                       })
                     }
-                    className="w-full p-3 border border-[var(--border-grid)] bg-[var(--bg-void)] flex items-center justify-between gap-2 text-left hover:border-[var(--signal-primary)]"
+                    className="w-full p-3 border border-[var(--border-grid)] bg-[var(--bg-recessed)] flex items-center justify-between gap-2 text-left hover:border-[var(--ink-primary)]"
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-semibold uppercase tracking-[0.04em] text-[var(--ink-primary)]">
                         FACTOR ARCHIVED COMBINATIONS INTO WEIGHT SOLVER
                       </div>
-                      <div className="text-[11px] text-[var(--ink-secondary)]">
+                      <div className="text-[0.6875rem] text-[var(--ink-secondary)]">
                         USES {formalityAudit?.totalArchived ?? archivedCombinations.length} ARCHIVED OUTFITS (SCOPED PER-LANE PRIORS + GLOBAL CLASH PENALTIES)
                       </div>
                     </div>
                     <span
-                      className={`px-2.5 py-1 border text-[10px] font-bold uppercase shrink-0 ${
+                      className={`px-2.5 py-1 border text-[0.625rem] font-bold uppercase shrink-0 ${
                         config.tasteProfile.includeArchiveSignals
-                          ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
+                          ? "bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)] border-[var(--tab-active-bg)]"
                           : "bg-[var(--bg-panel)] text-[var(--ink-muted)] border-[var(--border-strong)]"
                       }`}
                     >
@@ -1523,7 +1327,7 @@ export function ControlPlaneView({
                     </span>
                   </button>
 
-                  {/* Lane Selector Matrix */}
+                  {/* Lane Selector Matrix (Layer 3 Ink Inversion) */}
                   <div className="flex flex-wrap gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] min-w-0">
                     {CALIBRATION_LANE_ORDER.map((laneId) => {
                       const meta = CALIBRATION_LANE_META[laneId];
@@ -1533,12 +1337,9 @@ export function ControlPlaneView({
                         <button
                           key={laneId}
                           type="button"
+                          aria-selected={active}
                           onClick={() => setSelectedLane(laneId)}
-                          className={`flex-1 sm:flex-initial justify-center px-2.5 py-2 text-[11px] uppercase tracking-[0.06em] whitespace-nowrap flex items-center gap-1.5 ${
-                            active
-                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-bold"
-                              : "bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                          }`}
+                          className="tab-secondary flex-1 sm:flex-initial justify-center px-2.5 py-2 text-[0.6875rem] uppercase tracking-[0.06em] whitespace-nowrap flex items-center gap-1.5"
                         >
                           {laneDone && <span>[✓]</span>}
                           <span>{meta.label}</span>
@@ -1547,10 +1348,10 @@ export function ControlPlaneView({
                     })}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-[var(--ink-secondary)]">
                     <span>{activeMeta.description}</span>
                     <span
-                      className={`px-2 py-0.5 border text-[10px] font-semibold uppercase ${
+                      className={`px-2 py-0.5 border text-[0.625rem] font-semibold uppercase ${
                         selectedCalibrated
                           ? "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
                           : "border-[var(--border-grid)] text-[var(--ink-muted)]"
@@ -1572,7 +1373,7 @@ export function ControlPlaneView({
                         const archivePrior = formalityAudit?.archiveDerivedPriors.formalityCohesion;
                         return (
                           <div className="p-3 border border-[var(--border-grid)] bg-[var(--bg-void)] space-y-2 min-w-0">
-                            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                            <div className="flex items-center justify-between gap-2 text-[0.6875rem] tabular-nums">
                               <span className="text-[var(--ink-secondary)]">HIGH-LOW MIX</span>
                               <span className="font-semibold text-[var(--signal-primary-ink)]">
                                 {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
@@ -1602,7 +1403,7 @@ export function ControlPlaneView({
                               config.tasteProfile.includeArchiveSignals &&
                               typeof archivePrior === "number" &&
                               archivePrior !== 0 && (
-                                <div className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                <div className="text-[0.625rem] text-[var(--ink-muted)] tabular-nums">
                                   GLOBAL ARCHIVE COHESION PRIOR ACTIVE:{" "}
                                   {archivePrior >= 0 ? `+${archivePrior.toFixed(2)}` : archivePrior.toFixed(2)}
                                 </div>
@@ -1627,7 +1428,7 @@ export function ControlPlaneView({
                             key={`${selectedLane}-${ax.key}`}
                             className="p-3 bg-[var(--bg-void)] space-y-2 min-w-0"
                           >
-                            <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                            <div className="flex items-center justify-between gap-2 text-[0.6875rem] tabular-nums">
                               <span className="text-[var(--ink-secondary)]">{ax.left}</span>
                               <span className="font-semibold text-[var(--signal-primary-ink)]">
                                 {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
@@ -1681,7 +1482,7 @@ export function ControlPlaneView({
                           {formalityAudit.archiveDominantTraits.map((trait) => (
                             <span
                               key={trait}
-                              className="px-2 py-0.5 bg-[var(--signal-crimson-tint)] border border-[var(--signal-crimson)] text-[var(--signal-crimson)] text-[10px] font-semibold uppercase"
+                              className="px-2 py-0.5 bg-[var(--signal-crimson-tint)] border border-[var(--signal-crimson)] text-[var(--signal-crimson)] text-[0.625rem] font-semibold uppercase"
                             >
                               {trait}
                             </span>
@@ -1702,16 +1503,16 @@ export function ControlPlaneView({
                                   <span className="text-xs font-semibold text-[var(--ink-primary)]">
                                     {b.label}
                                   </span>
-                                  <span className="px-1.5 py-0.5 border border-[var(--border-grid)] text-[10px] text-[var(--ink-secondary)] tabular-nums">
+                                  <span className="px-1.5 py-0.5 border border-[var(--border-grid)] text-[0.625rem] text-[var(--ink-secondary)] tabular-nums">
                                     {b.lookbookCount} LOOKS
                                   </span>
                                   {b.archivedCount > 0 && (
-                                    <span className="px-1.5 py-0.5 bg-[var(--signal-crimson-tint)] border border-[var(--signal-crimson)] text-[10px] text-[var(--signal-crimson)] tabular-nums">
+                                    <span className="px-1.5 py-0.5 bg-[var(--signal-crimson-tint)] border border-[var(--signal-crimson)] text-[0.625rem] text-[var(--signal-crimson)] tabular-nums">
                                       {b.archivedCount} ARCHIVED
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
+                                <p className="text-[0.6875rem] text-[var(--ink-muted)] mt-0.5">
                                   {b.description}
                                 </p>
                               </div>
@@ -1723,7 +1524,7 @@ export function ControlPlaneView({
                                     setSelectedLane(targetLane);
                                     onOpenCalibrator(targetLane);
                                   }}
-                                  className="action-cell py-1 px-2.5 text-[10px] shrink-0"
+                                  className="action-cell py-1 px-2.5 text-[0.625rem] shrink-0"
                                 >
                                   AUDIT -&gt;
                                 </button>
@@ -1734,7 +1535,7 @@ export function ControlPlaneView({
                       </div>
 
                       {formalityAudit.archiveDerivedPriors.penalizedRolePairs.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[10px] text-[var(--ink-muted)]">
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[0.625rem] text-[var(--ink-muted)]">
                           <span className="font-semibold uppercase text-[var(--ink-secondary)]">
                             DOWN-RANKED ARCHIVE PATTERNS:
                           </span>

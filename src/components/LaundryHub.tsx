@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import type { Garment, LaundryState } from "@/lib/types";
 
@@ -126,55 +127,67 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
     <div className="space-y-4">
       {/* Header Telemetry & Wash Day Reset */}
       <section className="swiss-grid">
-        <div className="swiss-cell swiss-cell--panel p-0">
-          <div className="cap-strip">
-            <span>SYS.CARE // LAUNDRY TELEMETRY MATRIX</span>
-            <span>[{active.length} TRACKED PCS]</span>
-          </div>
-          <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
-                CARE CYCLE CONTROLLER // WEAR BUDGETS &amp; BATCH QUEUES
-              </div>
-              <h2 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
-                Garment Care &amp; Laundry State
-              </h2>
-              <p className="text-xs text-[var(--ink-secondary)] mt-2 max-w-2xl">
-                {pendingActionIds.length === 0
-                  ? "ALL ROTATION GARMENTS NOMINAL // ZERO PENDING WASH, DRY, OR PRESS CYCLES."
-                  : `${pendingActionIds.length} GARMENT(S) IN ACTIVE CARE CYCLE // ${buckets.in_hamper.length} HAMPER · ${buckets.hang_drying.length} DRYING · ${buckets.needs_ironing.length} PRESS · ${buckets.dry_clean_queue.length} DRY CLEAN`}
-              </p>
+        <div className="grid grid-cols-1 md:grid-cols-[1.875rem_minmax(0,1fr)] gap-[1px] bg-[var(--border-grid)]">
+          <aside className="ticket-spine hidden md:flex">
+            <span>HEIMDALL // 03</span>
+            <span>CARE</span>
+          </aside>
+
+          <div className="bg-[var(--bg-panel)] min-w-0">
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">SYS.CARE // LAUNDRY TELEMETRY MATRIX</span>
+              <span className="dymo-punch tabular-nums">[{active.length} TRACKED PCS]</span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={pendingActionIds.length === 0 || busyKey !== null}
-                onClick={() =>
-                  runBatch(
-                    "wash_day_reset",
-                    pendingActionIds,
-                    "wash_day_reset"
-                  )
-                }
-                className="action-cell action-cell--volt disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <span>
-                  {busyKey === "wash_day_reset"
-                    ? "[RESETTING...]"
-                    : `WASH DAY RESET (${pendingActionIds.length}) ->`}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCleanInventory((v) => !v)}
-                className={`action-cell ${showCleanInventory ? "action-cell--light" : ""}`}
-              >
-                <span>
-                  {showCleanInventory
-                    ? `HIDE CLEAN (${buckets.clean_ready.length})`
-                    : `VIEW CLEAN (${buckets.clean_ready.length})`}
-                </span>
-              </button>
+            <div className="swiss-cell reg-mark overflow-hidden p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <span className="poster-numeral" aria-hidden="true">03</span>
+
+              <div className="relative z-[1] min-w-0">
+                <div className="text-[0.6875rem] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
+                  CARE CYCLE CONTROLLER // WEAR BUDGETS &amp; BATCH QUEUES
+                </div>
+                <h2 className="font-editorial font-normal text-[clamp(1.75rem,3vw,2.5rem)] text-[var(--ink-primary)] leading-[1.02]">
+                  Garment Care &amp; Laundry State
+                </h2>
+                <p className="text-xs text-[var(--ink-secondary)] mt-2 max-w-2xl">
+                  {pendingActionIds.length === 0
+                    ? "ALL ROTATION GARMENTS NOMINAL // ZERO PENDING WASH, DRY, OR PRESS CYCLES."
+                    : `${pendingActionIds.length} GARMENT(S) IN ACTIVE CARE CYCLE // ${buckets.in_hamper.length} HAMPER · ${buckets.hang_drying.length} DRYING · ${buckets.needs_ironing.length} PRESS · ${buckets.dry_clean_queue.length} DRY CLEAN`}
+                </p>
+              </div>
+              <div className="relative z-[1] flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={pendingActionIds.length === 0 || busyKey !== null}
+                  onClick={() =>
+                    runBatch(
+                      "wash_day_reset",
+                      pendingActionIds,
+                      "wash_day_reset"
+                    )
+                  }
+                  className="action-cell action-cell--volt chrome-frame disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <span>
+                    {busyKey === "wash_day_reset" ? (
+                      <HeimdallActionBusy label="RESETTING" tone="volt" />
+                    ) : (
+                      `WASH DAY RESET (${pendingActionIds.length}) ->`
+                    )}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-selected={showCleanInventory}
+                  onClick={() => setShowCleanInventory((v) => !v)}
+                  className="tab-secondary px-3 py-2 border border-[var(--border-strong)] text-[0.6875rem] font-semibold uppercase tracking-[0.08em]"
+                >
+                  <span>
+                    {showCleanInventory
+                      ? `HIDE CLEAN (${buckets.clean_ready.length})`
+                      : `VIEW CLEAN (${buckets.clean_ready.length})`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -184,8 +197,8 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
           {STATE_META.map((m) => {
             const count = buckets[m.key].length;
             return (
-              <div key={m.key} className="swiss-cell reg-mark p-3 bg-[var(--bg-void)]">
-                <div className="text-[10px] tracking-[0.1em] text-[var(--ink-muted)] uppercase">
+              <div key={m.key} className="swiss-cell swiss-cell--recessed reg-mark p-3">
+                <div className="text-[0.625rem] tracking-[0.1em] text-[var(--ink-muted)] uppercase">
                   [{m.code}] {m.label}
                 </div>
                 <div
@@ -204,19 +217,22 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
       {/* Hamper Batch Loads */}
       <section className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0">
-          <div className="cap-strip cap-strip--orange">
-            <span>[03] HAMPER WASH LOADS // COLOUR &amp; FIBRE SEPARATION</span>
-            <span>[{buckets.in_hamper.length} IN HAMPER]</span>
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">
+              <span className="w-1.5 h-1.5 bg-[var(--signal-orange)] inline-block shrink-0" />
+              [03] HAMPER WASH LOADS // COLOUR &amp; FIBRE SEPARATION
+            </span>
+            <span className="dymo-punch tabular-nums">[{buckets.in_hamper.length} IN HAMPER]</span>
           </div>
 
           {buckets.in_hamper.length === 0 ? (
-            <div className="p-5 text-xs uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-              HAMPER EMPTY // ZERO WASH LOADS QUEUED.
+            <div className="chamber-halftone m-4 p-5 text-center text-xs uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+              HAMPER EMPTY // ZERO WASH LOADS QUEUED
             </div>
           ) : (
             <div className="p-3 sm:p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-grid)]">
-                <span className="text-[11px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                <span className="text-[0.6875rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                   BATCH DISPATCH // START WASH MOVES SELECTED LOAD TO HANG DRYING OR CLEAN READY PER CARE TRACK
                 </span>
                 <button
@@ -229,12 +245,14 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                       "start_wash"
                     )
                   }
-                  className="action-cell action-cell--volt py-1.5 px-3 text-[11px]"
+                  className="action-cell action-cell--volt chrome-frame py-1.5 px-3 text-[0.6875rem]"
                 >
                   <span>
-                    {busyKey === "hamper_all"
-                      ? "[STARTING...]"
-                      : `START ALL (${buckets.in_hamper.length}) ->`}
+                    {busyKey === "hamper_all" ? (
+                      <HeimdallActionBusy label="STARTING" tone="volt" />
+                    ) : (
+                      `START ALL (${buckets.in_hamper.length}) ->`
+                    )}
                   </span>
                 </button>
               </div>
@@ -260,18 +278,18 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                   <div key={load.key} className="bg-[var(--bg-panel)] p-3 flex flex-col justify-between gap-3">
                     <div>
                       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-grid)] pb-2 mb-2.5">
-                        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-primary)]">
+                        <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-[var(--ink-primary)]">
                           {load.label}
                         </span>
-                        <span className="text-[11px] font-semibold tabular-nums text-[var(--signal-orange)]">
+                        <span className="text-[0.6875rem] font-semibold tabular-nums text-[var(--signal-orange)]">
                           [{load.items.length}]
                         </span>
                       </div>
 
                       {load.items.length === 0 ? (
-                        <p className="text-[11px] text-[var(--ink-muted)] uppercase">
+                        <div className="chamber-halftone p-3 text-center text-[0.6875rem] text-[var(--ink-muted)] uppercase">
                           NO ITEMS QUEUED
-                        </p>
+                        </div>
                       ) : (
                         <div className="space-y-2">
                           {load.items.map((g) => (
@@ -300,12 +318,14 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                             "start_wash"
                           )
                         }
-                        className="action-cell w-full justify-between py-2 text-[11px]"
+                        className="action-cell w-full justify-between py-2 text-[0.6875rem]"
                       >
                         <span>
-                          {busyKey === `load_${load.key}`
-                            ? "[WASHING...]"
-                            : `START ${load.key.toUpperCase()} (${load.items.length})`}
+                          {busyKey === `load_${load.key}` ? (
+                            <HeimdallActionBusy label="WASHING" tone="volt" />
+                          ) : (
+                            `START ${load.key.toUpperCase()} (${load.items.length})`
+                          )}
                         </span>
                         <span>-&gt;</span>
                       </button>
@@ -324,7 +344,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
         <CareLanePanel
           code="04"
           title="HANG DRYING"
-          capClass="cap-strip--cyan"
+          dotColor="bg-[var(--signal-cyan)]"
           emptyText="ZERO GARMENTS ON DRYING RACK."
           items={buckets.hang_drying}
           batchLabel={`MARK ALL DRY (${buckets.hang_drying.length}) ->`}
@@ -352,7 +372,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
         <CareLanePanel
           code="05"
           title="NEEDS IRON / STEAM"
-          capClass="cap-strip--orange"
+          dotColor="bg-[var(--signal-orange)]"
           emptyText="PRESS BOARD CLEAR // ZERO CREASE ITEMS."
           items={buckets.needs_ironing}
           batchLabel={`MARK ALL PRESSED (${buckets.needs_ironing.length}) ->`}
@@ -381,7 +401,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
           <CareLanePanel
             code="06"
             title="DRY CLEAN QUEUE"
-            capClass="cap-strip--crimson"
+            dotColor="bg-[var(--signal-crimson)]"
             emptyText="ZERO ITEMS AT DRY CLEANER."
             items={buckets.dry_clean_queue}
             batchLabel={`RETURN ALL CLEAN (${buckets.dry_clean_queue.length}) ->`}
@@ -408,7 +428,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
           <CareLanePanel
             code="02"
             title="AIRING / 24H REST"
-            capClass="cap-strip--panel"
+            dotColor="bg-[#8E96A4]"
             emptyText="NO GARMENTS CURRENTLY RESTING."
             items={buckets.airing_rest}
             batchLabel={`RELEASE RESTING (${buckets.airing_rest.length}) ->`}
@@ -436,19 +456,19 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
         </div>
       </div>
 
-      {/* Expandable Clean Ready Matrix (allows tossing into hamper manually) */}
+      {/* Expandable Clean Ready Matrix (Tyvek Stock) */}
       {showCleanInventory && (
         <section className="swiss-grid">
-          <div className="swiss-cell swiss-cell--light p-0">
-            <div className="cap-strip cap-strip--light">
-              <span>[01] CLEAN READY // MANUAL OVERRIDE INVENTORY</span>
-              <span>[{buckets.clean_ready.length} PCS]</span>
+          <div className="swiss-cell stock-tyvek p-0">
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">[01] CLEAN READY // MANUAL OVERRIDE INVENTORY</span>
+              <span className="dymo-punch tabular-nums">[{buckets.clean_ready.length} PCS]</span>
             </div>
             <div className="p-3 sm:p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2">
               {buckets.clean_ready.map((g) => (
                 <div
                   key={g.id}
-                  className="bg-[var(--bg-polymer-light)] border border-[var(--border-light)] p-2.5 flex items-center gap-2.5 min-w-0"
+                  className="bg-[#F3F4F0] border border-[#B5B8B0] p-2.5 flex items-center gap-2.5 min-w-0"
                 >
                   <button
                     type="button"
@@ -462,19 +482,19 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                         surface: "light",
                       })
                     }
-                    className="w-11 h-11 shrink-0 specimen-well border border-[var(--border-light)] overflow-hidden flex items-center justify-center cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                    className="w-11 h-11 shrink-0 specimen-well border border-[#C8CBC2] overflow-hidden flex items-center justify-center cursor-zoom-in hover:border-[#090A0D]"
                   >
                     <img
                       src={g.cutoutImage || g.cardImage}
                       alt={g.name}
-                      className="w-full h-full object-contain p-0.5"
+                      className="w-full h-full object-contain p-0.5 cutout-multiply"
                     />
                   </button>
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-[var(--ink-on-light)] truncate">
+                    <div className="text-xs font-semibold text-[#090A0D] truncate">
                       {g.name}
                     </div>
-                    <div className="text-[10px] uppercase tracking-[0.06em] text-[#4E5564] tabular-nums">
+                    <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[#4A505C] tabular-nums">
                       WEARS {g.wearsSinceWash}
                       {g.maxWearsOverride != null ? `/${g.maxWearsOverride}` : ""} · {g.careLevel}
                     </div>
@@ -483,7 +503,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                         type="button"
                         disabled={busyKey !== null}
                         onClick={() => runBatch(`h_${g.id}`, [g.id], "toss_in_hamper")}
-                        className="border border-[var(--ink-on-light)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] hover:bg-[#090A0D] hover:text-[#C8FF00]"
+                        className="border border-[#090A0D] bg-[#EAE8E1] text-[#090A0D] px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.06em] hover:bg-[var(--signal-volt)]"
                       >
                         TO HAMPER
                       </button>
@@ -491,7 +511,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
                         type="button"
                         disabled={busyKey !== null}
                         onClick={() => runBatch(`dc2_${g.id}`, [g.id], "send_dry_clean")}
-                        className="border border-[var(--border-light)] px-1.5 py-0.5 text-[10px] uppercase tracking-[0.06em] text-[#4E5564] hover:border-[var(--signal-crimson)] hover:text-[var(--signal-crimson)]"
+                        className="border border-[#B5B8B0] px-1.5 py-0.5 text-[0.625rem] uppercase tracking-[0.06em] text-[#4A505C] hover:border-[var(--signal-crimson)] hover:text-[var(--signal-crimson)]"
                       >
                         DRY CLEAN
                       </button>
@@ -510,7 +530,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
 function CareLanePanel({
   code,
   title,
-  capClass,
+  dotColor,
   emptyText,
   items,
   batchLabel,
@@ -521,7 +541,7 @@ function CareLanePanel({
 }: {
   code: string;
   title: string;
-  capClass: string;
+  dotColor: string;
   emptyText: string;
   items: Garment[];
   batchLabel: string;
@@ -534,17 +554,18 @@ function CareLanePanel({
     <section className="swiss-grid">
       <div className="swiss-cell swiss-cell--panel p-0 flex flex-col justify-between">
         <div>
-          <div className={`cap-strip ${capClass}`}>
-            <span>
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">
+              <span className={`w-1.5 h-1.5 ${dotColor} inline-block shrink-0`} />
               [{code}] {title}
             </span>
-            <span>[{items.length}]</span>
+            <span className="dymo-punch tabular-nums">[{items.length}]</span>
           </div>
           <div className="p-3 space-y-2">
             {items.length === 0 ? (
-              <p className="text-[11px] uppercase tracking-[0.06em] text-[var(--ink-muted)] py-2">
+              <div className="chamber-halftone p-3 text-center text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
                 {emptyText}
-              </p>
+              </div>
             ) : (
               items.map(renderItem)
             )}
@@ -556,9 +577,9 @@ function CareLanePanel({
               type="button"
               disabled={busy}
               onClick={onBatch}
-              className="action-cell action-cell--volt w-full justify-between py-2 text-[11px]"
+              className="action-cell action-cell--volt chrome-frame w-full justify-between py-2 text-[0.6875rem]"
             >
-              <span>{busyBatch ? "[UPDATING...]" : batchLabel}</span>
+              <span>{busyBatch ? <HeimdallActionBusy label="UPDATING" tone="volt" /> : batchLabel}</span>
             </button>
           </div>
         )}
@@ -584,7 +605,7 @@ function GarmentCareRow({
 }) {
   const { openLightbox } = useImageLightbox();
   return (
-    <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-2 flex items-center gap-2.5 min-w-0">
+    <div className="border border-[var(--border-grid)] bg-[var(--bg-recessed)] p-2 flex items-center gap-2.5 min-w-0">
       <button
         type="button"
         onClick={() =>
@@ -597,19 +618,19 @@ function GarmentCareRow({
             surface: "light",
           })
         }
-        className="w-10 h-10 shrink-0 specimen-well border border-[var(--border-grid)] overflow-hidden flex items-center justify-center cursor-zoom-in hover:border-[var(--signal-primary)]"
+        className="w-10 h-10 shrink-0 specimen-well border border-[var(--border-perf)] overflow-hidden flex items-center justify-center cursor-zoom-in hover:border-[#090A0D]"
       >
         <img
           src={garment.cutoutImage || garment.cardImage}
           alt={garment.name}
-          className="w-full h-full object-contain p-0.5"
+          className="w-full h-full object-contain p-0.5 cutout-multiply"
         />
       </button>
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-[var(--ink-primary)] truncate">
           {garment.name}
         </div>
-        <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-secondary)] truncate">
+        <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)] truncate">
           {garment.careTrack} · {garment.primaryColor}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -617,7 +638,7 @@ function GarmentCareRow({
             type="button"
             disabled={busy}
             onClick={onPrimary}
-            className="border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[var(--signal-primary)]"
+            className="action-cell px-2 py-0.5 text-[0.625rem]"
           >
             {primaryLabel}
           </button>
@@ -626,7 +647,7 @@ function GarmentCareRow({
               type="button"
               disabled={busy}
               onClick={onSecondary}
-              className="border border-[var(--border-grid)] px-2 py-0.5 text-[10px] uppercase tracking-[0.06em] text-[var(--ink-secondary)] hover:bg-[var(--signal-crimson)] hover:text-[var(--ink-on-crimson)] hover:border-[var(--signal-crimson)]"
+              className="action-cell action-cell--crimson px-2 py-0.5 text-[0.625rem]"
             >
               {secondaryLabel}
             </button>

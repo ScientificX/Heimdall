@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { HeimdallActionBusy, HeimdallSyncBadge } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import type {
   AntigravityBakeJob,
@@ -10,6 +12,7 @@ import type {
   CalibrationLaneId,
   CalibrationOverviewPayload,
   DayMode,
+  DirectImgenMode,
   Garment,
   TasteProfileConfig,
   VisionRetagQueueState,
@@ -31,6 +34,10 @@ interface QueuesHubViewProps {
   calibrationOverview?: CalibrationOverviewPayload;
   studioCutoutDefault: boolean;
   liveGenEnabled: boolean;
+  liveGatewayReady?: boolean;
+  isAdmin?: boolean;
+  adminDirectImgenMode?: DirectImgenMode;
+  flushingProgress?: { done: number; total: number; activeHash?: string } | null;
   canDirectRender?: boolean;
   laundryPendingCount: number;
   antigravityBridge?: AntigravityBridgeStatus;
@@ -44,7 +51,7 @@ interface QueuesHubViewProps {
   onRemoveBakeQueueItem: (signatureHash?: string, clearAll?: boolean) => Promise<void>;
   onArchiveBakeQueueItem: (item: BakeQueueItem) => Promise<void>;
   onRenderBakeQueueItemLive?: (item: BakeQueueItem) => Promise<void>;
-  onFlushBakeQueueToAntigravity?: (hashes?: string[]) => Promise<void>;
+  onFlushBakeQueue?: (hashes?: string[]) => Promise<void>;
   onBrowseDeckCutouts?: () => void;
   onOpenLaundryHub?: () => void;
   onOpenGatewayConfig?: () => void;
@@ -84,6 +91,10 @@ export function QueuesHubView({
   calibrationOverview,
   studioCutoutDefault,
   liveGenEnabled,
+  liveGatewayReady = false,
+  isAdmin = false,
+  adminDirectImgenMode = "auto",
+  flushingProgress = null,
   canDirectRender = false,
   laundryPendingCount,
   antigravityBridge,
@@ -97,7 +108,7 @@ export function QueuesHubView({
   onRemoveBakeQueueItem,
   onArchiveBakeQueueItem,
   onRenderBakeQueueItemLive,
-  onFlushBakeQueueToAntigravity,
+  onFlushBakeQueue,
   onBrowseDeckCutouts,
   onOpenLaundryHub,
   onOpenGatewayConfig,
@@ -188,6 +199,18 @@ export function QueuesHubView({
 
   const activeSet = new Set(activeBakingHashes);
   const bridgeOnline = Boolean(antigravityBridge?.connected);
+  const routingMode: DirectImgenMode = isAdmin ? adminDirectImgenMode || "auto" : "live_gateway";
+  const resolvedEngine: "live_gateway" | "antigravity_direct" = !isAdmin
+    ? "live_gateway"
+    : routingMode === "live_gateway"
+      ? "live_gateway"
+      : routingMode === "antigravity_direct"
+        ? "antigravity_direct"
+        : liveGatewayReady
+          ? "live_gateway"
+          : "antigravity_direct";
+  const canFlush =
+    bakeQueue.length > 0 && (resolvedEngine === "live_gateway" ? liveGenEnabled : bridgeOnline);
   const hasExpiringJobs = antigravityJobs.some((j) => j.status !== "running");
 
   useEffect(() => {
@@ -215,10 +238,10 @@ export function QueuesHubView({
   }
 
   async function handleFlushAll() {
-    if (!onFlushBakeQueueToAntigravity || bakeQueue.length === 0 || flushing) return;
+    if (!onFlushBakeQueue || bakeQueue.length === 0 || flushing) return;
     setFlushing(true);
     try {
-      await onFlushBakeQueueToAntigravity();
+      await onFlushBakeQueue();
     } finally {
       setFlushing(false);
     }
@@ -226,147 +249,153 @@ export function QueuesHubView({
 
   return (
     <div className="space-y-4">
-      {/* Queues Sub-Navigation & Status Matrix */}
-      <section className="swiss-grid">
-        <div className="swiss-cell swiss-cell--panel p-0">
-          <div className="cap-strip">
-            <span>SYS.QUEUES // ARCHIVE · IMGEN BAKE · CALIBRATION</span>
-            <span>[05] HUB</span>
-          </div>
+      {/* Queues Sub-Navigation & Status Matrix (Section 7 Module Blueprint) */}
+      <section className="relative mt-3">
+        <span className="vinyl-sticker vinyl-sticker--seam">[05] HUB</span>
 
-          <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
-                PIPELINE TELEMETRY &amp; EXCLUSION REGISTRIES
+        <div className="swiss-grid md:grid-cols-[1.875rem_minmax(0,1fr)]">
+          <aside className="ticket-spine hidden md:flex">
+            <span>HEIMDALL // 05</span>
+            <span>QUEUES</span>
+          </aside>
+
+          <div className="bg-[var(--bg-panel)] min-w-0">
+            <header className="chrome-cap-strip pr-24 sm:pr-28">
+              <span className="dymo-punch truncate">
+                SYS.QUEUES // ARCHIVE · IMGEN BAKE · CALIBRATION
+              </span>
+            </header>
+
+            <div className="swiss-cell reg-mark overflow-hidden p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <span className="poster-numeral" aria-hidden="true">05</span>
+
+              <div className="relative z-[1] min-w-0">
+                <div className="text-[0.6875rem] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
+                  PIPELINE TELEMETRY &amp; EXCLUSION REGISTRIES
+                </div>
+                <h2 className="font-editorial font-normal text-[clamp(1.75rem,3vw,2.5rem)] text-[var(--ink-primary)] leading-[1.02]">
+                  Queues &amp; Calibration Hub
+                </h2>
               </div>
-              <h2 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
-                Queues &amp; Calibration Hub
-              </h2>
+
+              <div className="relative z-[1] flex flex-wrap items-center gap-2">
+                {laundryPendingCount > 0 && onOpenLaundryHub && (
+                  <button
+                    type="button"
+                    onClick={onOpenLaundryHub}
+                    className="action-cell chrome-frame py-1.5 px-3 text-[0.6875rem]"
+                  >
+                    <span>LAUNDRY ({laundryPendingCount}) -&gt;</span>
+                  </button>
+                )}
+                {onBrowseDeckCutouts && (
+                  <button
+                    type="button"
+                    onClick={onBrowseDeckCutouts}
+                    className="action-cell chrome-frame py-1.5 px-3 text-[0.6875rem]"
+                  >
+                    <span>BROWSE DECK -&gt;</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {laundryPendingCount > 0 && onOpenLaundryHub && (
-                <button
-                  type="button"
-                  onClick={onOpenLaundryHub}
-                  className="action-cell py-1.5 px-3 text-[11px]"
-                >
-                  <span>LAUNDRY ({laundryPendingCount}) -&gt;</span>
-                </button>
-              )}
-              {onBrowseDeckCutouts && (
-                <button
-                  type="button"
-                  onClick={onBrowseDeckCutouts}
-                  className="action-cell py-1.5 px-3 text-[11px]"
-                >
-                  <span>BROWSE DECK -&gt;</span>
-                </button>
-              )}
+            {/* 5-Cell Queue Mode Switcher (Layer 3 High-Contrast Ink Inversion) */}
+            <div
+              role="tablist"
+              aria-label="Queue hub views"
+              className="grid grid-cols-2 sm:grid-cols-5 gap-[1px] bg-[var(--border-grid)] border-t border-[var(--border-grid)]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={queueView === "all"}
+                onClick={() => onQueueViewChange("all")}
+                className="tab-secondary p-3 text-left flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="text-[0.625rem] uppercase tracking-[0.1em] opacity-75">
+                    [00] OVERVIEW
+                  </div>
+                  <div className="font-display text-xl font-bold uppercase leading-tight tabular-nums">
+                    ALL ({archivedCombinations.length + bakeQueue.length + retagItems.length})
+                  </div>
+                </div>
+                <span className="text-xs font-semibold">-&gt;</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={queueView === "archived"}
+                onClick={() => onQueueViewChange("archived")}
+                className="tab-secondary p-3 text-left flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="text-[0.625rem] uppercase tracking-[0.1em] opacity-75">
+                    [01] ARCHIVE
+                  </div>
+                  <div className="font-display text-xl font-bold uppercase leading-tight tabular-nums">
+                    NEVER SHOW ({archivedCombinations.length})
+                  </div>
+                </div>
+                <span className="text-xs font-semibold">-&gt;</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={queueView === "bake"}
+                onClick={() => onQueueViewChange("bake")}
+                className="tab-secondary p-3 text-left flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="text-[0.625rem] uppercase tracking-[0.1em] opacity-75">
+                    [02] IMGEN BAKE
+                  </div>
+                  <div className="font-display text-xl font-bold uppercase leading-tight tabular-nums">
+                    RENDER ({bakeQueue.length})
+                  </div>
+                </div>
+                <span className="text-xs font-semibold">-&gt;</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={queueView === "calibration"}
+                onClick={() => onQueueViewChange("calibration")}
+                className="tab-secondary p-3 text-left flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="text-[0.625rem] uppercase tracking-[0.1em] opacity-75">
+                    [03] WEIGHTS
+                  </div>
+                  <div className="font-display text-xl font-bold uppercase leading-tight">
+                    CALIBRATION
+                  </div>
+                </div>
+                <span className="text-xs font-semibold">-&gt;</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={queueView === "retag"}
+                onClick={() => onQueueViewChange("retag")}
+                className="tab-secondary p-3 text-left flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="text-[0.625rem] uppercase tracking-[0.1em] opacity-75">
+                    [04] VISION AI
+                  </div>
+                  <div className="font-display text-xl font-bold uppercase leading-tight tabular-nums">
+                    RE-TAG ({retagItems.length})
+                  </div>
+                </div>
+                <span className="text-xs font-semibold">-&gt;</span>
+              </button>
             </div>
-          </div>
-
-          {/* 5-Cell Queue Mode Switcher */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-[1px] bg-[var(--border-grid)] border-t border-[var(--border-grid)]">
-            <button
-              type="button"
-              onClick={() => onQueueViewChange("all")}
-              className={`p-3 text-left flex items-center justify-between gap-2 ${
-                queueView === "all"
-                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                  : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-              }`}
-            >
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.1em] opacity-75">
-                  [00] OVERVIEW
-                </div>
-                <div className="font-display text-xl font-bold uppercase leading-tight">
-                  ALL ({archivedCombinations.length + bakeQueue.length + retagItems.length})
-                </div>
-              </div>
-              <span className="text-xs font-semibold">-&gt;</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onQueueViewChange("archived")}
-              className={`p-3 text-left flex items-center justify-between gap-2 ${
-                queueView === "archived"
-                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                  : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-              }`}
-            >
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.1em] opacity-75">
-                  [01] ARCHIVE
-                </div>
-                <div className="font-display text-xl font-bold uppercase leading-tight">
-                  NEVER SHOW ({archivedCombinations.length})
-                </div>
-              </div>
-              <span className="text-xs font-semibold">-&gt;</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onQueueViewChange("bake")}
-              className={`p-3 text-left flex items-center justify-between gap-2 ${
-                queueView === "bake"
-                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                  : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-              }`}
-            >
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.1em] opacity-75">
-                  [02] IMGEN BAKE
-                </div>
-                <div className="font-display text-xl font-bold uppercase leading-tight">
-                  RENDER ({bakeQueue.length})
-                </div>
-              </div>
-              <span className="text-xs font-semibold">-&gt;</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onQueueViewChange("calibration")}
-              className={`p-3 text-left flex items-center justify-between gap-2 ${
-                queueView === "calibration"
-                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                  : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-              }`}
-            >
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.1em] opacity-75">
-                  [03] WEIGHTS
-                </div>
-                <div className="font-display text-xl font-bold uppercase leading-tight">
-                  CALIBRATION
-                </div>
-              </div>
-              <span className="text-xs font-semibold">-&gt;</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onQueueViewChange("retag")}
-              className={`p-3 text-left flex items-center justify-between gap-2 ${
-                queueView === "retag"
-                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                  : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-              }`}
-            >
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.1em] opacity-75">
-                  [04] VISION AI
-                </div>
-                <div className="font-display text-xl font-bold uppercase leading-tight">
-                  RE-TAG ({retagItems.length})
-                </div>
-              </div>
-              <span className="text-xs font-semibold">-&gt;</span>
-            </button>
           </div>
         </div>
       </section>
@@ -375,9 +404,11 @@ export function QueuesHubView({
       {(queueView === "retag" || (queueView === "all" && retagItems.length > 0)) && (
         <section className="swiss-grid">
           <div className="swiss-cell swiss-cell--panel p-0">
-            <div className="cap-strip cap-strip--cyan">
-              <span>SYS.RETAG // VISION AI FALLBACK &amp; SCOPED RE-TAG QUEUE</span>
-              <span>[{retagItems.length} QUEUED]</span>
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">
+                SYS.RETAG // VISION AI FALLBACK &amp; SCOPED RE-TAG QUEUE
+              </span>
+              <span className="dymo-punch tabular-nums">[{retagItems.length} QUEUED]</span>
             </div>
             <div className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -390,13 +421,15 @@ export function QueuesHubView({
                     type="button"
                     disabled={retagging}
                     onClick={() => void handleBatchRunRetagQueue()}
-                    className="action-cell action-cell--volt px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
+                    className="action-cell action-cell--volt chrome-frame px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
                   >
-                    {retagging
-                      ? "[BATCH RE-TAGGING...]"
-                      : retagItems.length > 0
-                        ? `BATCH RE-RUN ALL (${retagItems.length}) ->`
-                        : "SCAN & RE-TAG FALLBACK ITEMS ->"}
+                    {retagging ? (
+                      <HeimdallActionBusy label="RE-TAGGING" tone="volt" />
+                    ) : retagItems.length > 0 ? (
+                      `BATCH RE-RUN ALL (${retagItems.length}) ->`
+                    ) : (
+                      "SCAN & RE-TAG FALLBACK ITEMS ->"
+                    )}
                   </button>
                   {retagItems.length > 0 && (
                     <button
@@ -417,38 +450,39 @@ export function QueuesHubView({
                 </div>
               )}
               {retagNotice && (
-                <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-3 py-2 text-xs text-[var(--signal-primary-ink)]">
+                <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] px-3 py-2 text-xs text-[var(--ink-primary)]">
                   OK // {retagNotice}
                 </div>
               )}
 
               {retagItems.length === 0 ? (
-                <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-3 text-xs text-[var(--ink-muted)] uppercase">
-                  ZERO ITEMS AWAITING VISION AI RE-TAG. YOU CAN ALSO ENQUEUE ANY FILTERED OR
-                  SELECTED SUBSET FROM CLOSET.
+                <div className="chamber-halftone p-5 text-center text-xs text-[var(--ink-secondary)] uppercase tracking-[0.08em]">
+                  ZERO ITEMS AWAITING VISION AI RE-TAG // ENQUEUE ANY SUBSET FROM CLOSET
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
                   {retagItems.map((q) => (
                     <div
                       key={q.id}
-                      className="bg-[var(--bg-void)] p-3 flex items-center justify-between gap-2.5 min-w-0"
+                      className="bg-[var(--bg-recessed)] p-3 flex items-center justify-between gap-2.5 min-w-0"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <img
-                          src={q.cardImage}
-                          alt={q.name}
-                          className="w-11 h-14 object-contain border border-[var(--border-grid)] bg-[var(--bg-panel)] shrink-0"
-                        />
+                        <div className="w-11 h-14 specimen-well flex items-center justify-center shrink-0 p-0.5 overflow-hidden">
+                          <img
+                            src={q.cardImage}
+                            alt={q.name}
+                            className="w-full h-full object-contain"
+                          />
+                        </div>
                         <div className="min-w-0">
-                          <div className="text-[10px] uppercase text-[var(--signal-orange)] font-semibold truncate">
+                          <div className="text-[0.625rem] uppercase text-[var(--signal-orange)] font-semibold truncate">
                             {q.targetType === "draft_item" ? "DRAFT" : "CLOSET"} · CURRENT:{" "}
                             {q.currentCategory}
                           </div>
                           <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">
                             {q.name}
                           </div>
-                          <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                          <div className="text-[0.625rem] text-[var(--ink-muted)] truncate">
                             {q.lastError || q.reason}
                           </div>
                         </div>
@@ -457,7 +491,7 @@ export function QueuesHubView({
                         type="button"
                         disabled={retagging}
                         onClick={() => void handleRemoveRetagItem(q.id)}
-                        className="action-cell px-2 py-1 text-[10px] shrink-0"
+                        className="action-cell px-2 py-1 text-[0.625rem] shrink-0"
                       >
                         [-]
                       </button>
@@ -507,81 +541,115 @@ export function QueuesHubView({
           {/* Bridge & Dispatch Control Panel */}
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0">
-              <div className="cap-strip cap-strip--cyan">
-                <span>SYS.BRIDGE // ANTIGRAVITY &amp; LIVE IMGEN DISPATCH</span>
-                <span className="font-semibold">
-                  {bridgeOnline ? "■ ONLINE" : "□ OFFLINE"}
+              <div className="chrome-cap-strip">
+                <span className="dymo-punch">
+                  {isAdmin
+                    ? "SYS.DISPATCH // BAKE QUEUE & ENGINE ROUTING"
+                    : "SYS.DISPATCH // LOOKBOOK BAKE QUEUE"}
+                </span>
+                <span className="dymo-punch font-semibold">
+                  {isAdmin
+                    ? `[${routingMode.toUpperCase()} -> ${resolvedEngine === "live_gateway" ? "GATEWAY" : "ANTIGRAVITY"}]`
+                    : `[GATEWAY: ${liveGatewayReady ? "ARMED" : liveGenEnabled ? "STANDBY" : "OFF"}]`}
                 </span>
               </div>
 
-              <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="p-4 space-y-3">
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {isAdmin && (
+                      <span
+                        className={`border px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] ${
+                          bridgeOnline
+                            ? "border-[var(--signal-cyan)] bg-[var(--signal-cyan-tint)] text-[var(--signal-cyan)]"
+                            : "border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] text-[var(--signal-orange)]"
+                        }`}
+                      >
+                        {bridgeOnline ? "■ BRIDGE ONLINE" : "□ BRIDGE OFFLINE"}
+                      </span>
+                    )}
                     <span
-                      className={`border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] ${
-                        bridgeOnline
-                          ? "border-[var(--signal-cyan)] bg-[var(--signal-cyan-tint)] text-[var(--signal-cyan)]"
-                          : "border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] text-[var(--signal-orange)]"
-                      }`}
-                    >
-                      {bridgeOnline ? "■ BRIDGE ONLINE" : "□ BRIDGE OFFLINE"}
-                    </span>
-                    <span
-                      className={`border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] ${
-                        liveGenEnabled
-                          ? "border-[var(--signal-primary-ink)] text-[var(--signal-primary-ink)]"
+                      className={`border px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] ${
+                        liveGatewayReady
+                          ? "border-[var(--border-strong)] bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)]"
                           : "border-[var(--border-grid)] text-[var(--ink-secondary)]"
                       }`}
                     >
-                      LIVE GATEWAY: {liveGenEnabled ? "ARMED" : "STANDBY"}
+                      LIVE GATEWAY: {liveGatewayReady ? "ARMED" : liveGenEnabled ? "STANDBY" : "OFF"}
                     </span>
-                    {antigravityBridge?.reason && !bridgeOnline && (
-                      <span className="text-[11px] text-[var(--ink-secondary)]">
+                    {isAdmin && antigravityBridge?.reason && !bridgeOnline && (
+                      <span className="text-[0.6875rem] text-[var(--ink-secondary)]">
                         // {antigravityBridge.reason}
                       </span>
                     )}
                   </div>
                   <p className="text-xs text-[var(--ink-secondary)]">
-                    QUEUED SIGNATURES WRITE TO{" "}
-                    <code className="text-[var(--ink-primary)] bg-[var(--bg-void)] px-1 border border-[var(--border-grid)]">
-                      ./data/bake_queue.json
-                    </code>{" "}
-                    FOR BATCH OR DIRECT RENDER DISPATCH.
+                    {isAdmin
+                      ? `RENDER NOW & FLUSH FOLLOW ADMIN ROUTING (${routingMode.toUpperCase()}) -> ${
+                          resolvedEngine === "live_gateway"
+                            ? "SHARED / BYOK IMAGE GATEWAY"
+                            : "ANTIGRAVITY NANO BANANA ($0)"
+                        }.`
+                      : "QUEUED SIGNATURES RENDER SEQUENTIALLY VIA YOUR ACTIVE IMAGE GATEWAY OR PERSONAL BYOK KEY."}
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {onFlushBakeQueueToAntigravity && bakeQueue.length > 0 && (
+                <div className="pt-3 border-t border-[var(--border-grid)] flex flex-wrap items-center gap-2">
+                  {onFlushBakeQueue && bakeQueue.length > 0 && (
                     <button
                       type="button"
-                      disabled={flushing || !bridgeOnline}
+                      disabled={flushing || !canFlush}
                       onClick={handleFlushAll}
-                      className="action-cell action-cell--volt py-2 px-3 text-xs disabled:opacity-40"
+                      className="action-cell action-cell--volt chrome-frame py-1.5 px-3 text-[0.6875rem] disabled:opacity-40"
                     >
                       <span>
-                        {flushing
-                          ? "[FLUSHING...]"
-                          : `FLUSH ALL TO ANTIGRAVITY (${bakeQueue.length}) ->`}
+                        {flushing ? (
+                          <HeimdallActionBusy
+                            label={
+                              flushingProgress
+                                ? `FLUSHING ${Math.min(flushingProgress.done + 1, flushingProgress.total)}/${flushingProgress.total}`
+                                : "FLUSHING"
+                            }
+                            tone="volt"
+                          />
+                        ) : isAdmin ? (
+                          `FLUSH ALL -> ${
+                            resolvedEngine === "live_gateway" ? "GATEWAY" : "ANTIGRAVITY"
+                          } (${bakeQueue.length}) ->`
+                        ) : (
+                          `FLUSH ALL (${bakeQueue.length}) ->`
+                        )}
                       </span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleCopyAgentPrompt}
-                    className="action-cell py-2 px-3 text-xs"
-                  >
-                    <span>
-                      {copiedPrompt ? "[COPIED PROMPT]" : "COPY AGENT PROMPT"}
-                    </span>
-                  </button>
-                  {onOpenGatewayConfig && (
+                  {isAdmin && (
                     <button
                       type="button"
-                      onClick={onOpenGatewayConfig}
-                      className="action-cell py-2 px-3 text-xs"
+                      onClick={handleCopyAgentPrompt}
+                      className="action-cell py-1.5 px-3 text-[0.6875rem]"
                     >
-                      <span>GATEWAY CONFIG -&gt;</span>
+                      <span>
+                        {copiedPrompt ? "[COPIED PROMPT]" : "COPY AGENT PROMPT"}
+                      </span>
                     </button>
+                  )}
+                  {isAdmin ? (
+                    <Link
+                      href="/admin?tab=gateway"
+                      className="action-cell py-1.5 px-3 text-[0.6875rem]"
+                    >
+                      <span>ADMIN ROUTING -&gt;</span>
+                    </Link>
+                  ) : (
+                    onOpenGatewayConfig && (
+                      <button
+                        type="button"
+                        onClick={onOpenGatewayConfig}
+                        className="action-cell py-1.5 px-3 text-[0.6875rem]"
+                      >
+                        <span>RENDER SETTINGS -&gt;</span>
+                      </button>
+                    )
                   )}
                   {bakeQueue.length > 0 && (
                     <button
@@ -595,7 +663,7 @@ export function QueuesHubView({
                           setBusyHash(null);
                         }
                       }}
-                      className="action-cell action-cell--crimson py-2 px-3 text-xs"
+                      className="action-cell action-cell--crimson py-1.5 px-3 text-[0.6875rem]"
                     >
                       <span>CLEAR QUEUE [X]</span>
                     </button>
@@ -606,27 +674,31 @@ export function QueuesHubView({
           </section>
 
           {/* Active Antigravity Jobs */}
-          {visibleJobs.length > 0 && (
+          {isAdmin && visibleJobs.length > 0 && (
             <section className="swiss-grid">
               <div className="swiss-cell swiss-cell--panel p-0">
-                <div className="cap-strip cap-strip--panel">
-                  <span>ACTIVE DISPATCH JOBS</span>
-                  <span>[{visibleJobs.length}]</span>
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">ACTIVE DISPATCH JOBS</span>
+                  <span className="dymo-punch tabular-nums">[{visibleJobs.length}]</span>
                 </div>
-                <div className="divide-y divide-[var(--border-grid)]">
+                <div
+                  className={`grid grid-cols-1 ${
+                    visibleJobs.length > 1 ? "lg:grid-cols-2" : ""
+                  } gap-[1px] bg-[var(--border-grid)]`}
+                >
                   {visibleJobs.map((job) => (
                     <div
                       key={job.jobId}
-                      className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[var(--bg-void)]"
+                      className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[var(--bg-recessed)]"
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] border ${
+                            className={`px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] border ${
                               job.status === "running"
                                 ? "border-[var(--signal-cyan)] text-[var(--signal-cyan)] bg-[var(--signal-cyan-tint)]"
                                 : job.status === "completed"
-                                ? "border-[var(--signal-primary-ink)] text-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)]"
+                                ? "border-[#090A0D] bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)]"
                                 : "border-[var(--signal-orange)] text-[var(--signal-orange)] bg-[var(--signal-orange-tint)]"
                             }`}
                           >
@@ -636,18 +708,18 @@ export function QueuesHubView({
                             {job.title}
                           </span>
                         </div>
-                        <div className="text-[11px] text-[var(--ink-secondary)] mt-1 tabular-nums">
+                        <div className="text-[0.6875rem] text-[var(--ink-secondary)] mt-1 tabular-nums">
                           {renderSubagentRunState(job.runState)} · {job.completedHashes.length}/
                           {job.signatureHashes.length} COMPLETE
                           {job.dispatchTraceId ? ` · ${job.dispatchTraceId}` : ""}
                         </div>
                         {job.error && (
-                          <div className="text-[11px] text-[var(--signal-crimson)] mt-1">
+                          <div className="text-[0.6875rem] text-[var(--signal-crimson)] mt-1">
                             ERR: {job.error}
                           </div>
                         )}
                       </div>
-                      <span className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums shrink-0">
+                      <span className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums shrink-0">
                         {new Date(job.updatedAt).toLocaleTimeString()}
                       </span>
                     </div>
@@ -660,17 +732,17 @@ export function QueuesHubView({
           {/* Bake Queue Items */}
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0">
-              <div className="cap-strip cap-strip--panel">
-                <span>QUEUED OUTFIT SIGNATURES</span>
-                <span>[{bakeQueue.length} ITEMS]</span>
+              <div className="chrome-cap-strip">
+                <span className="dymo-punch">QUEUED OUTFIT SIGNATURES</span>
+                <span className="dymo-punch tabular-nums">[{bakeQueue.length} ITEMS]</span>
               </div>
 
               {bakeQueue.length === 0 ? (
-                <div className="p-6 text-center text-xs uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
-                  BAKE QUEUE EMPTY // QUEUE COMBINATIONS FROM TODAY OR LOOK DECK.
+                <div className="chamber-halftone m-4 p-6 text-center text-xs uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                  BAKE QUEUE EMPTY // QUEUE COMBINATIONS FROM TODAY OR LOOK DECK
                 </div>
               ) : (
-                <div className="divide-y divide-[var(--border-grid)]">
+                <div className="p-3 sm:p-4 grid grid-cols-1 lg:grid-cols-2 gap-3">
                   {bakeQueue.map((item) => {
                     const isBaking = activeSet.has(item.signatureHash);
                     const isBusy = busyHash === "__clear_all__" || busyHash === item.signatureHash;
@@ -681,67 +753,65 @@ export function QueuesHubView({
                     return (
                       <article
                         key={item.signatureHash}
-                        className="p-3 sm:p-4 bg-[var(--bg-void)] flex flex-col lg:flex-row gap-3.5"
+                        className="swiss-grid"
                       >
-                        {/* Specimen Thumbnails */}
-                        <div className="w-full lg:w-32 shrink-0 grid grid-cols-4 lg:grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
-                          {resolvedGarments.slice(0, 4).map((g) => {
-                            const pieceSrc = studioCutoutDefault
-                              ? g.cutoutImage || g.cardImage
-                              : g.cardImage || g.cutoutImage;
-                            return (
-                              <button
-                                key={g.id}
-                                type="button"
-                                onClick={() =>
-                                  openLightbox({
-                                    src: pieceSrc,
-                                    alt: g.name,
-                                    title: g.name,
-                                    subtitle: `BAKE QUEUE // ${item.title}`,
-                                    badge: "SYS.BAKE // SPECIMEN",
-                                    surface: studioCutoutDefault ? "light" : "dark",
-                                  })
-                                }
-                                className="aspect-square specimen-well flex items-center justify-center overflow-hidden p-0.5 cursor-zoom-in hover:border-[var(--ink-on-light)]"
-                              >
-                                <img
-                                  src={pieceSrc}
-                                  alt={g.name}
-                                  className="w-full h-full object-contain"
-                                />
-                              </button>
-                            );
-                          })}
-                        </div>
+                        <div className="swiss-cell swiss-cell--panel p-3 sm:p-4 flex flex-col sm:flex-row gap-3">
+                          {/* Square-Locked 2x2 Specimen Thumbnails */}
+                          <div className="w-24 sm:w-28 aspect-square shrink-0 self-start grid grid-cols-2 grid-rows-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
+                            {resolvedGarments.slice(0, 4).map((g) => {
+                              const pieceSrc = studioCutoutDefault
+                                ? g.cutoutImage || g.cardImage
+                                : g.cardImage || g.cutoutImage;
+                              return (
+                                <button
+                                  key={g.id}
+                                  type="button"
+                                  onClick={() =>
+                                    openLightbox({
+                                      src: pieceSrc,
+                                      alt: g.name,
+                                      title: g.name,
+                                      subtitle: `BAKE QUEUE // ${item.title}`,
+                                      badge: "SYS.BAKE // SPECIMEN",
+                                      surface: studioCutoutDefault ? "light" : "dark",
+                                    })
+                                  }
+                                  className="w-full h-full specimen-well border-0 flex items-center justify-center overflow-hidden p-0.5 text-[0.5rem] leading-tight text-center cursor-zoom-in hover:bg-[#DFDDD5]"
+                                >
+                                  <img
+                                    src={pieceSrc}
+                                    alt={g.name}
+                                    className={`w-full h-full object-contain ${
+                                      studioCutoutDefault ? "cutout-multiply" : ""
+                                    }`}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
 
-                        {/* Metadata & Prompt */}
-                        <div className="flex-1 min-w-0 space-y-2">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                                <span className="border border-[var(--border-grid)] px-1.5 py-0.5 text-[10px] uppercase tracking-[0.08em] text-[var(--signal-primary-ink)]">
+                          {/* Metadata & Actions */}
+                          <div className="flex-1 min-w-0 space-y-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] px-1.5 py-0.5 text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-primary)] font-semibold">
                                   {MODE_LABELS[item.dayMode] ?? item.dayMode}
                                 </span>
-                                <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                <span className="text-[0.625rem] text-[var(--ink-muted)] tabular-nums">
                                   #{item.signatureHash.slice(0, 10)} · {new Date(item.queuedAt).toLocaleString()}
                                 </span>
-                                {isBaking && (
-                                  <span className="border border-[var(--signal-cyan)] bg-[var(--signal-cyan-tint)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--signal-cyan)]">
-                                    [RENDERING...]
-                                  </span>
-                                )}
+                                <HeimdallSyncBadge active={isBaking} label="BAKING" tone="cyan" />
                               </div>
-                              <h3 className="font-editorial text-xl text-[var(--ink-primary)] truncate">
+                              <h3 className="font-editorial font-normal text-lg text-[var(--ink-primary)] leading-snug">
                                 {item.title}
                               </h3>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               {canDirectRender && onRenderBakeQueueItemLive && (
                                 <button
                                   type="button"
-                                  disabled={isBaking || isBusy}
+                                  disabled={isBaking || isBusy || flushing}
                                   onClick={async () => {
                                     setBusyHash(item.signatureHash);
                                     try {
@@ -750,31 +820,23 @@ export function QueuesHubView({
                                       setBusyHash(null);
                                     }
                                   }}
-                                  className="action-cell action-cell--volt py-1.5 px-2.5 text-[11px] disabled:opacity-40"
+                                  className="action-cell action-cell--volt chrome-frame py-1 px-2.5 text-[0.625rem] disabled:opacity-40"
                                 >
-                                  {isBaking || isBusy ? "[RENDERING...]" : "RENDER NOW ->"}
-                                </button>
-                              )}
-                              {onFlushBakeQueueToAntigravity && bridgeOnline && (
-                                <button
-                                  type="button"
-                                  disabled={isBaking || isBusy || flushing}
-                                  onClick={async () => {
-                                    setBusyHash(item.signatureHash);
-                                    try {
-                                      await onFlushBakeQueueToAntigravity([item.signatureHash]);
-                                    } finally {
-                                      setBusyHash(null);
-                                    }
-                                  }}
-                                  className="action-cell action-cell--cyan py-1.5 px-2.5 text-[11px] disabled:opacity-40"
-                                >
-                                  ANTIGRAVITY -&gt;
+                                  {isBaking ||
+                                  isBusy ||
+                                  flushingProgress?.activeHash === item.signatureHash ? (
+                                    <HeimdallActionBusy
+                                      label={isBaking ? "BAKING" : "RENDERING"}
+                                      tone="volt"
+                                    />
+                                  ) : (
+                                    "RENDER NOW ->"
+                                  )}
                                 </button>
                               )}
                               <button
                                 type="button"
-                                disabled={isBusy}
+                                disabled={isBusy || flushing}
                                 onClick={async () => {
                                   setBusyHash(item.signatureHash);
                                   try {
@@ -783,7 +845,7 @@ export function QueuesHubView({
                                     setBusyHash(null);
                                   }
                                 }}
-                                className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px] disabled:opacity-40"
+                                className="action-cell action-cell--crimson py-1 px-2.5 text-[0.625rem] disabled:opacity-40"
                               >
                                 ARCHIVE [X]
                               </button>
@@ -798,27 +860,27 @@ export function QueuesHubView({
                                     setBusyHash(null);
                                   }
                                 }}
-                                className="action-cell py-1.5 px-2.5 text-[11px] disabled:opacity-40"
+                                className="action-cell py-1 px-2.5 text-[0.625rem] disabled:opacity-40"
                               >
                                 DEQUEUE [-]
                               </button>
                             </div>
-                          </div>
 
-                          <div className="flex flex-wrap gap-1">
-                            {resolvedGarments.map((g) => (
-                              <span
-                                key={g.id}
-                                className="border border-[var(--border-grid)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] uppercase tracking-[0.04em] text-[var(--ink-secondary)]"
-                              >
-                                {g.name}
-                              </span>
-                            ))}
-                          </div>
+                            <div className="flex flex-wrap gap-1">
+                              {resolvedGarments.map((g) => (
+                                <span
+                                  key={g.id}
+                                  className="border border-[var(--border-grid)] bg-[var(--bg-recessed)] px-2 py-0.5 text-[0.625rem] uppercase tracking-[0.04em] text-[var(--ink-secondary)]"
+                                >
+                                  {g.name}
+                                </span>
+                              ))}
+                            </div>
 
-                          <p className="text-[11px] text-[var(--ink-muted)] border-t border-[var(--border-grid)] pt-2 line-clamp-2">
-                            {item.prompt}
-                          </p>
+                            <p className="text-[0.6875rem] text-[var(--ink-muted)] border-t border-[var(--border-grid)] pt-2 line-clamp-2">
+                              {item.prompt}
+                            </p>
+                          </div>
                         </div>
                       </article>
                     );

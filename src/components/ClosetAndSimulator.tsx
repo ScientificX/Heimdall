@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { OnboardingEnrichmentView } from "@/components/OnboardingEnrichmentView";
 import { extractGarmentProfileFromFile, type ExtractedScreenshotProfile } from "@/lib/screenshot-oklch";
@@ -705,20 +706,29 @@ export function ClosetAndSimulator({
 
   return (
     <div className="space-y-4">
-      {/* Top Structural Header & 3-Way Mode Matrix */}
-      <section className="swiss-grid">
-        <div className="swiss-cell swiss-cell--panel p-0">
-          <div className="cap-strip">
-            <span>SYS.CLOSET // GARMENT INVENTORY &amp; UNLOCK ANALYZER</span>
-            <span className="tabular-nums">[{garments.length} SPECIMENS]</span>
+      {/* Top Structural Header & 4-Way Mode Matrix */}
+      <section className="swiss-grid md:grid-cols-[1.875rem_minmax(0,1fr)]">
+        <aside className="ticket-spine hidden md:flex">
+          <span>HEIMDALL // 04</span>
+          <span>CLOSET</span>
+        </aside>
+
+        <div className="bg-[var(--bg-panel)] min-w-0">
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">
+              SYS.CLOSET // GARMENT INVENTORY &amp; UNLOCK ANALYZER
+            </span>
+            <span className="dymo-punch tabular-nums">[{garments.length} SPECIMENS]</span>
           </div>
 
-          <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
+          <div className="swiss-cell reg-mark overflow-hidden p-4 sm:p-5">
+            <span className="poster-numeral" aria-hidden="true">04</span>
+
+            <div className="relative z-[1] min-w-0 pr-12">
+              <div className="text-[0.6875rem] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
                 WARDROBE TELEMETRY // STUDIO SPECIMENS &amp; MARGINAL SIMULATOR
               </div>
-              <h2 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
+              <h2 className="font-editorial font-normal text-[clamp(1.75rem,3vw,2.5rem)] text-[var(--ink-primary)] leading-[1.02]">
                 {closetSection === "wardrobe"
                   ? `Studio Wardrobe (${filtered.length})`
                   : closetSection === "analytics"
@@ -737,36 +747,38 @@ export function ClosetAndSimulator({
                       : "DROP STORE SCREENSHOT OR CONFIGURE WEAVE & EUR PRICE TO SIMULATE 90+ SCORE UNLOCKS."}
               </p>
             </div>
+          </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] w-full lg:w-auto shrink-0">
-              {[
-                { id: "wardrobe" as const, code: "01", label: "WARDROBE", shortLabel: "CLOSET" },
-                { id: "analytics" as const, code: "02", label: "ANALYTICS", shortLabel: "STATS" },
-                { id: "simulator" as const, code: "03", label: "SIMULATOR", shortLabel: "SIM" },
-                { id: "enrich" as const, code: "04", label: "ENRICH / ZIP", shortLabel: "IMPORT" },
-              ].map((sec) => {
-                const active = closetSection === sec.id;
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    onClick={() => setClosetSection(sec.id)}
-                    className={`px-2 sm:px-3 py-2 text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap text-center ${
-                      active
-                        ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                        : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-                    }`}
-                  >
-                    <span className="sm:hidden">
-                      [{sec.code}] {sec.shortLabel}
-                    </span>
-                    <span className="hidden sm:inline">
-                      [{sec.code}] {sec.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+          <div
+            role="tablist"
+            aria-label="Closet sections"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-[1px] bg-[var(--border-grid)] border-t border-[var(--border-grid)]"
+          >
+            {[
+              { id: "wardrobe" as const, code: "01", label: "WARDROBE", shortLabel: "CLOSET" },
+              { id: "analytics" as const, code: "02", label: "ANALYTICS", shortLabel: "STATS" },
+              { id: "simulator" as const, code: "03", label: "SIMULATOR", shortLabel: "SIM" },
+              { id: "enrich" as const, code: "04", label: "ENRICH / ZIP", shortLabel: "IMPORT" },
+            ].map((sec) => {
+              const active = closetSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setClosetSection(sec.id)}
+                  className="tab-secondary px-2.5 sm:px-3 py-2.5 text-[0.625rem] sm:text-[0.6875rem] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap text-center"
+                >
+                  <span className="sm:hidden">
+                    [{sec.code}] {sec.shortLabel}
+                  </span>
+                  <span className="hidden sm:inline">
+                    [{sec.code}] {sec.label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -788,9 +800,9 @@ export function ClosetAndSimulator({
         >
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0">
-              <div className="cap-strip cap-strip--panel">
-                <span>MARGINAL OUTFIT-UNLOCK SIMULATOR</span>
-                <span>[{garments.length}-PIECE GRAPH]</span>
+              <div className="chrome-cap-strip">
+                <span className="dymo-punch">MARGINAL OUTFIT-UNLOCK SIMULATOR</span>
+                <span className="dymo-punch tabular-nums">[{garments.length}-PIECE GRAPH]</span>
               </div>
 
               <div className="p-4 sm:p-5 space-y-4">
@@ -803,10 +815,9 @@ export function ClosetAndSimulator({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      aria-selected={showCustomBuilder}
                       onClick={() => setShowCustomBuilder((v) => !v)}
-                      className={`action-cell py-2 px-3 text-xs ${
-                        showCustomBuilder ? "action-cell--light" : ""
-                      }`}
+                      className="tab-secondary border border-[var(--border-strong)] py-2 px-3 text-xs font-semibold uppercase tracking-[0.08em]"
                     >
                       {showCustomBuilder ? "HIDE SCREENSHOT LAB [-]" : "SCREENSHOT / CUSTOM [+]"}
                     </button>
@@ -815,31 +826,28 @@ export function ClosetAndSimulator({
                       type="button"
                       disabled={simLoading}
                       onClick={() => runSimulation(simForm)}
-                      className="action-cell action-cell--volt py-2 px-4 text-xs"
+                      className="action-cell action-cell--volt chrome-frame py-2 px-4 text-xs"
                     >
-                      {simLoading ? "[SIMULATING...]" : "SIMULATE IMPACT ->"}
+                      {simLoading ? <HeimdallActionBusy label="SIMULATING" tone="volt" /> : "SIMULATE IMPACT ->"}
                     </button>
                   </div>
                 </div>
 
-                {/* Benchmark Presets */}
+                {/* Benchmark Presets (Layer 3 Ink Inversion) */}
                 <div className="flex flex-wrap gap-1.5 min-w-0">
                   {SIM_PRESETS.map((p) => {
-                    const active = simForm.presetKey && simForm.presetKey === p.presetKey;
+                    const active = Boolean(simForm.presetKey && simForm.presetKey === p.presetKey);
                     return (
                       <button
                         key={p.label}
                         type="button"
+                        aria-selected={active}
                         onClick={() => {
                           setScreenshotProfile(null);
                           setSimForm(p);
                           runSimulation(p);
                         }}
-                        className={`px-3 py-1.5 border text-[11px] uppercase tracking-[0.04em] text-left max-w-full ${
-                          active
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)] font-semibold"
-                            : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:border-[var(--signal-primary)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="tab-secondary px-3 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] uppercase tracking-[0.04em] text-left max-w-full"
                       >
                         {p.label}
                       </button>
@@ -849,7 +857,7 @@ export function ClosetAndSimulator({
 
                 {/* Custom / Screenshot Dropzone */}
                 {showCustomBuilder && (
-                  <div className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-4">
+                  <div className="border border-[var(--border-grid)] bg-[var(--bg-recessed)] p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-4">
                     <div className="lg:col-span-4">
                       <label
                         onDragOver={(e) => {
@@ -863,10 +871,10 @@ export function ClosetAndSimulator({
                           const f = e.dataTransfer.files?.[0];
                           if (f && f.type.startsWith("image/")) handleScreenshotFile(f);
                         }}
-                        className={`h-full min-h-[175px] border-2 border-dashed p-3.5 flex flex-col items-center justify-center text-center cursor-pointer ${
+                        className={`chamber-halftone h-full min-h-[175px] p-3.5 flex flex-col items-center justify-center text-center cursor-pointer ${
                           dragActive
-                            ? "border-[var(--signal-primary)] bg-[var(--signal-primary-tint)]"
-                            : "border-[var(--border-strong)] bg-[var(--bg-panel)] hover:border-[var(--signal-primary)]"
+                            ? "border-2 border-[var(--ink-primary)] bg-[var(--signal-primary-tint)]"
+                            : "hover:border-[var(--ink-primary)]"
                         }`}
                       >
                         <input
@@ -901,7 +909,7 @@ export function ClosetAndSimulator({
                             />
                             <div className="min-w-0 flex-1 space-y-1">
                               <div className="flex items-center justify-between gap-1">
-                                <span className="text-[10px] uppercase tracking-[0.08em] font-semibold text-[var(--signal-primary-ink)]">
+                                <span className="text-[0.625rem] uppercase tracking-[0.08em] font-semibold text-[var(--signal-primary-ink)]">
                                   OKLCH EXTRACTED
                                 </span>
                                 <button
@@ -918,7 +926,7 @@ export function ClosetAndSimulator({
                               <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">
                                 {screenshotProfile.primaryColor}
                               </div>
-                              <div className="text-[10px] text-[var(--ink-secondary)] tabular-nums">
+                              <div className="text-[0.625rem] text-[var(--ink-secondary)] tabular-nums">
                                 L:{screenshotProfile.oklch.L.toFixed(2)} · C:
                                 {screenshotProfile.oklch.C.toFixed(3)} · H:
                                 {Math.round(screenshotProfile.oklch.H)}°
@@ -932,7 +940,7 @@ export function ClosetAndSimulator({
                                     title={sw.hex}
                                   />
                                 ))}
-                                <span className="text-[10px] text-[var(--signal-primary-ink)] ml-1 uppercase">
+                                <span className="text-[0.625rem] text-[var(--signal-primary-ink)] ml-1 uppercase">
                                   TAP TO REPLACE
                                 </span>
                               </div>
@@ -945,9 +953,9 @@ export function ClosetAndSimulator({
                                 ? "[EXTRACTING OKLCH SWATCHES...]"
                                 : "[+] DROP PRODUCT SCREENSHOT"}
                             </div>
-                            <p className="text-[11px] text-[var(--ink-secondary)]">
+                            <p className="text-[0.6875rem] text-[var(--ink-secondary)]">
                               CLICK TO BROWSE, DRAG IMAGE, OR PRESS{" "}
-                              <kbd className="px-1.5 py-0.5 bg-[var(--bg-void)] border border-[var(--border-strong)] text-[10px]">
+                              <kbd className="px-1.5 py-0.5 bg-[var(--bg-void)] border border-[var(--border-strong)] text-[0.625rem]">
                                 ⌘V
                               </kbd>
                             </p>
@@ -958,7 +966,7 @@ export function ClosetAndSimulator({
 
                     <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 items-end">
                       <div>
-                        <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                           CANDIDATE NAME
                         </label>
                         <input
@@ -972,7 +980,7 @@ export function ClosetAndSimulator({
                       </div>
 
                       <div>
-                        <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                           CATEGORY &amp; WEAVE
                         </label>
                         <select
@@ -1005,7 +1013,7 @@ export function ClosetAndSimulator({
                       </div>
 
                       <div>
-                        <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)] flex items-center justify-between">
+                        <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)] flex items-center justify-between">
                           <span>COLOUR FAMILY</span>
                           <span
                             className="inline-block w-3 h-3 border border-[var(--border-strong)]"
@@ -1037,7 +1045,7 @@ export function ClosetAndSimulator({
                       </div>
 
                       <div>
-                        <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                           PATTERN SCALE
                         </label>
                         <select
@@ -1062,7 +1070,7 @@ export function ClosetAndSimulator({
                       </div>
 
                       <div>
-                        <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                        <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                           SILHOUETTE / HEM FIT
                         </label>
                         <select
@@ -1086,7 +1094,7 @@ export function ClosetAndSimulator({
 
                       <div className="flex items-end gap-2">
                         <div className="flex-1">
-                          <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                          <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                             PRICE (€)
                           </label>
                           <input
@@ -1117,14 +1125,22 @@ export function ClosetAndSimulator({
                   </div>
                 )}
 
-                {/* High-Contrast Clinical Polymer Verdict & Sample Outfits */}
+                {/* High-Contrast Tyvek Verdict & Sample Outfits */}
                 {simResult && (
                   <div className="space-y-4 pt-3 border-t border-[var(--border-grid)]">
                     <div className="swiss-grid">
-                      <div className="swiss-cell swiss-cell--light p-0">
-                        <div className="cap-strip cap-strip--light">
-                          <span>SIMULATION VERDICT // {simResult.candidateName.toUpperCase()}</span>
-                          <span>
+                      <div className="swiss-cell stock-tyvek p-0">
+                        <div className="chrome-cap-strip">
+                          <span className="dymo-punch">
+                            SIMULATION VERDICT // {simResult.candidateName.toUpperCase()}
+                          </span>
+                          <span
+                            className={
+                              simResult.verdict === "strong_buy"
+                                ? "vinyl-sticker text-[0.625rem]"
+                                : "dymo-punch"
+                            }
+                          >
                             {simResult.verdict === "strong_buy"
                               ? "[STRONG BUY]"
                               : simResult.verdict === "selective_buy"
@@ -1133,33 +1149,33 @@ export function ClosetAndSimulator({
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-4 gap-[1px] bg-[var(--border-light)]">
-                          <div className="bg-[var(--bg-polymer-light)] p-3.5">
-                            <div className="text-[10px] uppercase tracking-[0.08em] text-[#4E5564]">
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-[1px] bg-[#B5B8B0]">
+                          <div className="bg-[var(--bg-tyvek)] p-3.5">
+                            <div className="text-[0.625rem] uppercase tracking-[0.08em] text-[#4A505C]">
                               NEW 90+ SCORE UNLOCKS
                             </div>
-                            <div className="font-display text-4xl font-bold text-[var(--ink-on-light)] tabular-nums mt-1">
+                            <div className="font-display text-4xl font-bold text-[#090A0D] tabular-nums mt-1">
                               +{simResult.unlocked90Plus}
                             </div>
-                            <div className="text-[11px] text-[#4E5564] tabular-nums">
+                            <div className="text-[0.6875rem] text-[#4A505C] tabular-nums">
                               {simResult.unlocked85Plus} TOTAL 85+ OUTFITS
                             </div>
                           </div>
 
-                          <div className="bg-[var(--bg-polymer-light)] p-3.5">
-                            <div className="text-[10px] uppercase tracking-[0.08em] text-[#4E5564]">
+                          <div className="bg-[var(--bg-tyvek)] p-3.5">
+                            <div className="text-[0.625rem] uppercase tracking-[0.08em] text-[#4A505C]">
                               PROJECTED COST / WEAR
                             </div>
-                            <div className="font-display text-4xl font-bold text-[var(--ink-on-light)] tabular-nums mt-1">
+                            <div className="font-display text-4xl font-bold text-[#090A0D] tabular-nums mt-1">
                               €{simResult.projectedCostPerWear.toFixed(2)}
                             </div>
-                            <div className="text-[11px] text-[#4E5564] tabular-nums">
+                            <div className="text-[0.6875rem] text-[#4A505C] tabular-nums">
                               ~{simResult.projectedAnnualWears} WEARS/YR @ €{simResult.costEur}
                             </div>
                           </div>
 
-                          <div className="md:col-span-2 bg-[var(--bg-polymer-light)] p-3.5 flex flex-col justify-center">
-                            <div className="text-xs font-bold uppercase tracking-[0.06em] text-[var(--ink-on-light)]">
+                          <div className="md:col-span-2 bg-[var(--bg-tyvek)] p-3.5 flex flex-col justify-center">
+                            <div className="text-xs font-bold uppercase tracking-[0.06em] text-[#090A0D]">
                               {simResult.similarOwned.length === 0
                                 ? "ZERO DUPLICATE OVERLAP // FILLS CLOSET GAP"
                                 : `OVERLAP WARNING // ${simResult.similarOwned.length} SIMILAR OWNED`}
@@ -1174,7 +1190,7 @@ export function ClosetAndSimulator({
                                 {simResult.topElevatedPartners.slice(0, 3).map((pt) => (
                                   <span
                                     key={pt.id}
-                                    className="border border-[var(--ink-on-light)] px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                                    className="border border-[#090A0D] px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase text-[#090A0D]"
                                   >
                                     {pt.name} (+{pt.count})
                                   </span>
@@ -1188,7 +1204,7 @@ export function ClosetAndSimulator({
 
                     {simResult.topSampleOutfits.length > 0 && (
                       <div className="space-y-2">
-                        <div className="text-[11px] uppercase tracking-[0.08em] font-semibold text-[var(--ink-secondary)]">
+                        <div className="text-[0.6875rem] uppercase tracking-[0.08em] font-semibold text-[var(--ink-secondary)]">
                           TOP NEWLY UNLOCKED 90+ OUTFITS WITH {simResult.candidateName.toUpperCase()}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)]">
@@ -1204,19 +1220,19 @@ export function ClosetAndSimulator({
                             return (
                               <div
                                 key={so.signatureHash}
-                                className="bg-[var(--bg-void)] p-3 flex flex-col justify-between gap-2.5"
+                                className="bg-[var(--bg-recessed)] p-3 flex flex-col justify-between gap-2.5"
                               >
                                 <div>
                                   <div className="flex items-center justify-between gap-1 mb-2 border-b border-[var(--border-grid)] pb-1.5">
-                                    <span className="bg-[var(--signal-primary)] text-[var(--ink-on-accent)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                                    <span className="vinyl-sticker text-[0.625rem] tabular-nums">
                                       {so.totalScore}/99
                                     </span>
-                                    <span className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+                                    <span className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
                                       {MODE_SHORT[so.dayMode]}
                                     </span>
                                   </div>
 
-                                  <div className="grid grid-cols-2 gap-1.5 specimen-well border border-[var(--border-grid)] p-2 min-h-[120px] items-center">
+                                  <div className="stock-tyvek grid grid-cols-2 grid-rows-2 aspect-square gap-1.5 specimen-well border border-[var(--border-perf)] p-2 items-center">
                                     {stack.slice(0, 4).map((piece) => {
                                       const pieceSrc = piece.cutoutImage || piece.cardImage;
                                       return (
@@ -1234,19 +1250,19 @@ export function ClosetAndSimulator({
                                               surface: "light",
                                             })
                                           }
-                                          className="h-14 w-auto mx-auto object-contain cursor-zoom-in"
+                                          className="h-14 w-auto mx-auto object-contain cursor-zoom-in cutout-multiply"
                                         />
                                       );
                                     })}
                                   </div>
 
-                                  <div className="mt-2 space-y-0.5 text-[11px] text-[var(--ink-secondary)]">
+                                  <div className="mt-2 space-y-0.5 text-[0.6875rem] text-[var(--ink-secondary)]">
                                     {stack.map((piece) => (
                                       <div
                                         key={piece.id}
                                         className={`truncate ${
                                           piece.id === "sim_candidate"
-                                            ? "text-[var(--signal-primary-ink)] font-semibold"
+                                            ? "text-[var(--ink-primary)] font-semibold"
                                             : ""
                                         }`}
                                       >
@@ -1276,11 +1292,15 @@ export function ClosetAndSimulator({
       {closetSection === "analytics" && (
         <section className="swiss-grid">
           <div className="swiss-cell swiss-cell--panel p-0">
-            <div className="cap-strip cap-strip--panel">
-              <span>UTILIZATION, CPW &amp; ORPHAN TELEMETRY</span>
-              <span>[ANALYTICS]</span>
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">UTILIZATION, CPW &amp; ORPHAN TELEMETRY</span>
+              <span className="dymo-punch">[ANALYTICS]</span>
             </div>
-            <div className="px-4 py-2.5 border-b border-[var(--border-grid)] bg-[var(--bg-void)] flex flex-wrap items-center gap-1.5">
+            <div
+              role="tablist"
+              aria-label="Analytics sub-tabs"
+              className="px-4 py-2.5 border-b border-[var(--border-grid)] bg-[var(--bg-recessed)] flex flex-wrap items-center gap-1.5"
+            >
               {[
                 {
                   id: "orphans" as const,
@@ -1295,12 +1315,10 @@ export function ClosetAndSimulator({
                 <button
                   key={tb.id}
                   type="button"
+                  role="tab"
+                  aria-selected={analyticsTab === tb.id}
                   onClick={() => setAnalyticsTab(tb.id)}
-                  className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] border ${
-                    analyticsTab === tb.id
-                      ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                      : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:text-[var(--ink-primary)]"
-                  }`}
+                  className="tab-secondary px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.06em] border border-[var(--border-strong)]"
                 >
                   {tb.label}
                 </button>
@@ -1309,21 +1327,23 @@ export function ClosetAndSimulator({
 
             <div className="p-4 sm:p-5 space-y-4">
               {analyticsLoading && !analytics ? (
-                <div className="py-8 text-center text-xs uppercase tracking-[0.1em] text-[var(--ink-secondary)]">
-                  [COMPUTING UTILIZATION GRAPH &amp; ORPHAN DIAGNOSTICS...]
-                </div>
+                <HeimdallModuleLoader
+                  compact
+                  label="COMPUTING UTILIZATION GRAPH"
+                  detail="ANALYZING ORPHANS, CPW & 90+ WORKHORSES"
+                />
               ) : (
                 analytics && (
                   <>
-                    {/* High-Contrast Clinical Polymer Summary KPIs */}
+                    {/* High-Contrast Tyvek Summary KPIs */}
                     <div className="swiss-grid border border-[var(--border-strong)]">
-                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-[1px] bg-[var(--border-light)]">
-                        <div className="bg-[var(--bg-polymer-light)] text-[var(--ink-on-light)] p-3.5">
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-[1px] bg-[#B5B8B0]">
+                        <div className="stock-tyvek p-3.5">
                           <div className="flex items-baseline justify-between gap-1">
                             <span className="font-display text-3xl sm:text-4xl font-bold tabular-nums">
                               {analytics.summary.utilizationPct}%
                             </span>
-                            <span className="text-[11px] font-semibold uppercase tabular-nums">
+                            <span className="text-[0.6875rem] font-semibold uppercase tabular-nums">
                               {analytics.summary.wornAtLeastOnce}/
                               {analytics.summary.totalActiveWearable} WORN
                             </span>
@@ -1334,39 +1354,39 @@ export function ClosetAndSimulator({
                               style={{ width: `${Math.max(4, analytics.summary.utilizationPct)}%` }}
                             />
                           </div>
-                          <div className="text-[10px] uppercase tracking-[0.06em] text-[#4E5564] mt-1.5 tabular-nums">
+                          <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[#4A505C] mt-1.5 tabular-nums">
                             UTILIZATION ({analytics.summary.totalLoggedWears} LOGGED WEARS)
                           </div>
                         </div>
 
-                        <div className="bg-[var(--bg-polymer-light)] text-[var(--ink-on-light)] p-3.5">
+                        <div className="stock-tyvek p-3.5">
                           <div className="font-display text-3xl sm:text-4xl font-bold tabular-nums">
                             {analytics.summary.workhorse90Count}
                           </div>
-                          <div className="text-[10px] uppercase tracking-[0.06em] text-[#4E5564] mt-1">
+                          <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[#4A505C] mt-1">
                             90+ SCORE WORKHORSES (6+ TOP LOOKS EACH)
                           </div>
                         </div>
 
-                        <div className="bg-[var(--bg-polymer-light)] text-[var(--ink-on-light)] p-3.5">
+                        <div className="stock-tyvek p-3.5">
                           <div className="flex items-baseline justify-between gap-1">
                             <span className="font-display text-3xl sm:text-4xl font-bold tabular-nums">
                               €{analytics.summary.avgProjectedCpwEur.toFixed(2)}
                             </span>
-                            <span className="text-[11px] font-semibold text-[#4E5564] tabular-nums">
+                            <span className="text-[0.6875rem] font-semibold text-[#4A505C] tabular-nums">
                               €{Math.round(analytics.summary.trackedInvestmentEur)}
                             </span>
                           </div>
-                          <div className="text-[10px] uppercase tracking-[0.06em] text-[#4E5564] mt-1">
+                          <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[#4A505C] mt-1">
                             AVG CPW ({analytics.summary.pricedItemsCount} PRICED ITEMS)
                           </div>
                         </div>
 
-                        <div className="bg-[var(--bg-polymer-light)] text-[var(--ink-on-light)] p-3.5">
+                        <div className="stock-tyvek p-3.5">
                           <div className="font-display text-3xl sm:text-4xl font-bold tabular-nums">
                             {analytics.summary.orphanOrConstrainedCount}
                           </div>
-                          <div className="text-[10px] uppercase tracking-[0.06em] text-[#4E5564] mt-1">
+                          <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[#4A505C] mt-1">
                             CONSTRAINED / LOW-ROTATION PIECES
                           </div>
                         </div>
@@ -1380,16 +1400,16 @@ export function ClosetAndSimulator({
                           {analytics.gapOpportunities.map((gap) => (
                             <div
                               key={gap.presetKey}
-                              className="p-3 bg-[var(--bg-void)] flex items-center justify-between gap-2"
+                              className="p-3 bg-[var(--bg-recessed)] flex items-center justify-between gap-2"
                             >
                               <div className="min-w-0">
-                                <div className="text-[10px] uppercase tracking-[0.08em] font-semibold text-[var(--signal-primary-ink)]">
+                                <div className="text-[0.625rem] uppercase tracking-[0.08em] font-semibold text-[var(--ink-secondary)]">
                                   TOP GAP MULTIPLIER
                                 </div>
                                 <div className="text-xs font-semibold text-[var(--ink-primary)] truncate mt-0.5">
                                   {gap.name}
                                 </div>
-                                <div className="text-[11px] text-[var(--ink-secondary)] mt-0.5 tabular-nums">
+                                <div className="text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5 tabular-nums">
                                   UNLOCKS <strong>+{gap.totalNew90Outfits}</strong> 90+ ·{" "}
                                   <strong>{gap.rescuedGarmentsCount}</strong> PIECES
                                 </div>
@@ -1397,7 +1417,7 @@ export function ClosetAndSimulator({
                               <button
                                 type="button"
                                 onClick={() => triggerPresetSimulation(gap.presetKey)}
-                                className="action-cell action-cell--volt py-1.5 px-2.5 text-[10px] shrink-0"
+                                className="action-cell action-cell--volt chrome-frame py-1.5 px-2.5 text-[0.625rem] shrink-0"
                               >
                                 SIM -&gt;
                               </button>
@@ -1426,12 +1446,9 @@ export function ClosetAndSimulator({
                             <button
                               key={key}
                               type="button"
+                              aria-selected={orphanFilter === key}
                               onClick={() => setOrphanFilter(key)}
-                              className={`px-3 py-1 border text-[11px] uppercase tracking-[0.06em] whitespace-nowrap ${
-                                orphanFilter === key
-                                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)] font-semibold"
-                                  : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:border-[var(--signal-primary)]"
-                              }`}
+                              className="tab-secondary px-3 py-1 border border-[var(--border-strong)] text-[0.6875rem] uppercase tracking-[0.06em] whitespace-nowrap"
                             >
                               {lbl}
                             </button>
@@ -1442,7 +1459,7 @@ export function ClosetAndSimulator({
                           {filteredOrphans.map((item: OrphanDiagnosisItem) => (
                             <div
                               key={item.id}
-                              className="bg-[var(--bg-void)] p-3 flex flex-col justify-between gap-2.5"
+                              className="bg-[var(--bg-recessed)] p-3 flex flex-col justify-between gap-2.5"
                             >
                               <div className="flex items-start gap-2.5">
                                 <button
@@ -1457,20 +1474,20 @@ export function ClosetAndSimulator({
                                       surface: "light",
                                     })
                                   }
-                                  className="w-12 h-14 specimen-well border border-[var(--border-grid)] p-1 flex items-center justify-center shrink-0 cursor-zoom-in hover:border-[var(--signal-primary)]"
+                                  className="w-12 h-14 specimen-well border border-[var(--border-perf)] p-1 flex items-center justify-center shrink-0 cursor-zoom-in hover:border-[#090A0D]"
                                 >
                                   <img
                                     src={item.cutoutImage}
                                     alt={item.name}
                                     loading="lazy"
                                     decoding="async"
-                                    className="max-h-full max-w-full object-contain"
+                                    className="max-h-full max-w-full object-contain cutout-multiply"
                                   />
                                 </button>
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span
-                                      className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase border ${
+                                      className={`px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase border ${
                                         item.severity === "gap_bottleneck"
                                           ? "border-[var(--signal-orange)] text-[var(--signal-orange)] bg-[var(--signal-orange-tint)]"
                                           : item.severity === "fit_friction"
@@ -1480,14 +1497,14 @@ export function ClosetAndSimulator({
                                     >
                                       {item.reasonBadge}
                                     </span>
-                                    <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                    <span className="text-[0.625rem] text-[var(--ink-muted)] tabular-nums">
                                       {item.totalWears}W · {item.unlocked90Count} 90+
                                     </span>
                                   </div>
                                   <div className="text-xs font-semibold text-[var(--ink-primary)] truncate mt-1">
                                     {item.name}
                                   </div>
-                                  <p className="text-[11px] text-[var(--ink-secondary)] mt-1 leading-snug">
+                                  <p className="text-[0.6875rem] text-[var(--ink-secondary)] mt-1 leading-snug">
                                     {item.explanation}
                                   </p>
                                 </div>
@@ -1497,7 +1514,7 @@ export function ClosetAndSimulator({
                                 <button
                                   type="button"
                                   onClick={() => onPinToToday(item.id)}
-                                  className="action-cell py-1 px-2.5 text-[10px]"
+                                  className="action-cell py-1 px-2.5 text-[0.625rem]"
                                 >
                                   STYLE TODAY -&gt;
                                 </button>
@@ -1508,7 +1525,7 @@ export function ClosetAndSimulator({
                                     onClick={() =>
                                       triggerPresetSimulation(item.rescueSuggestion!.presetKey)
                                     }
-                                    className="action-cell action-cell--volt py-1 px-2.5 text-[10px]"
+                                    className="action-cell action-cell--volt chrome-frame py-1 px-2.5 text-[0.625rem]"
                                   >
                                     FIX (+{item.rescueSuggestion.extra90Outfits}) -&gt;
                                   </button>
@@ -1540,7 +1557,7 @@ export function ClosetAndSimulator({
                           }}
                           className="border border-[var(--border-grid)] bg-[var(--bg-void)] p-3 flex flex-col sm:flex-row sm:items-center gap-2"
                         >
-                          <span className="text-[11px] uppercase tracking-[0.06em] text-[var(--ink-primary)] font-semibold shrink-0">
+                          <span className="text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-primary)] font-semibold shrink-0">
                             TAG PRICE (€):
                           </span>
                           <select
@@ -1577,7 +1594,7 @@ export function ClosetAndSimulator({
                               disabled={!priceEditId || savingPrice}
                               className="action-cell action-cell--volt py-1.5 px-3 text-xs disabled:opacity-40"
                             >
-                              {savingPrice ? "[SAVING...]" : "SAVE €"}
+                              {savingPrice ? <HeimdallActionBusy label="SAVING" tone="volt" /> : "SAVE €"}
                             </button>
                           </div>
                         </form>
@@ -1586,7 +1603,7 @@ export function ClosetAndSimulator({
                           {analytics.cpwMetrics.map((m) => (
                             <div
                               key={m.id}
-                              className="bg-[var(--bg-void)] p-3 flex items-center gap-3"
+                              className="bg-[var(--bg-recessed)] p-3 flex items-center gap-3"
                             >
                               <button
                                 type="button"
@@ -1600,26 +1617,26 @@ export function ClosetAndSimulator({
                                     surface: "light",
                                   })
                                 }
-                                className="w-11 h-13 specimen-well border border-[var(--border-grid)] p-1 flex items-center justify-center shrink-0 cursor-zoom-in hover:border-[var(--signal-primary)]"
+                                className="w-11 h-13 specimen-well border border-[var(--border-perf)] p-1 flex items-center justify-center shrink-0 cursor-zoom-in hover:border-[#090A0D]"
                               >
                                 <img
                                   src={m.cutoutImage}
                                   alt={m.name}
                                   loading="lazy"
                                   decoding="async"
-                                  className="max-h-full max-w-full object-contain"
+                                  className="max-h-full max-w-full object-contain cutout-multiply"
                                 />
                               </button>
                               <div className="min-w-0 flex-1">
                                 <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">
                                   {m.name}
                                 </div>
-                                <div className="text-[11px] text-[var(--ink-muted)] mt-0.5 tabular-nums">
+                                <div className="text-[0.6875rem] text-[var(--ink-muted)] mt-0.5 tabular-nums">
                                   €{m.costEur} · {m.totalWears}X
                                 </div>
                                 <div className="mt-1 text-xs font-semibold tabular-nums">
                                   {m.realizedCpwEur !== null ? (
-                                    <span className="text-[var(--signal-primary-ink)]">
+                                    <span className="text-[var(--ink-primary)]">
                                       REALIZED €{m.realizedCpwEur.toFixed(2)}/W
                                     </span>
                                   ) : (
@@ -1641,7 +1658,7 @@ export function ClosetAndSimulator({
                         {analytics.topWorkhorses.map((w, idx) => (
                           <div
                             key={w.id}
-                            className="bg-[var(--bg-void)] p-3 flex items-center justify-between gap-2.5"
+                            className="bg-[var(--bg-recessed)] p-3 flex items-center justify-between gap-2.5"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <button
@@ -1656,22 +1673,22 @@ export function ClosetAndSimulator({
                                     surface: "light",
                                   })
                                 }
-                                className="w-12 h-14 specimen-well border border-[var(--border-grid)] p-1 flex items-center justify-center shrink-0 cursor-zoom-in hover:border-[var(--signal-primary)]"
+                                className="w-12 h-14 specimen-well border border-[var(--border-perf)] p-1 flex items-center justify-center shrink-0 cursor-zoom-in hover:border-[#090A0D]"
                               >
                                 <img
                                   src={w.cutoutImage}
                                   alt={w.name}
-                                  className="max-h-full max-w-full object-contain"
+                                  className="max-h-full max-w-full object-contain cutout-multiply"
                                 />
                               </button>
                               <div className="min-w-0">
-                                <span className="text-[10px] uppercase font-semibold text-[var(--signal-primary-ink)] tabular-nums">
+                                <span className="text-[0.625rem] uppercase font-semibold text-[var(--ink-secondary)] tabular-nums">
                                   #{idx + 1} MVP · PEAK {w.peakScore}/99
                                 </span>
                                 <div className="text-xs font-semibold text-[var(--ink-primary)] truncate">
                                   {w.name}
                                 </div>
-                                <div className="text-[11px] text-[var(--ink-muted)] mt-0.5 tabular-nums">
+                                <div className="text-[0.6875rem] text-[var(--ink-muted)] mt-0.5 tabular-nums">
                                   {w.unlocked90Count} AT 90+ · {w.unlocked85Count} AT 85+ ·{" "}
                                   {w.totalWears}X
                                 </div>
@@ -1680,7 +1697,7 @@ export function ClosetAndSimulator({
                             <button
                               type="button"
                               onClick={() => onPinToToday(w.id)}
-                              className="action-cell py-1.5 px-2.5 text-[11px] shrink-0"
+                              className="action-cell py-1.5 px-2.5 text-[0.6875rem] shrink-0"
                             >
                               STYLE
                             </button>
@@ -1717,9 +1734,9 @@ export function ClosetAndSimulator({
         <div className="space-y-4">
           {garments.length === 0 && (
             <section className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border border-[var(--signal-primary)]">
+              <div className="swiss-cell chamber-halftone p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-xs font-bold uppercase text-[var(--signal-primary-ink)]">
+                  <div className="text-xs font-bold uppercase text-[var(--ink-primary)]">
                     EMPTY CLOSET // IMPORT YOUR WARDROBE IN ONE BATCH
                   </div>
                   <p className="text-xs text-[var(--ink-secondary)] mt-1">
@@ -1730,7 +1747,7 @@ export function ClosetAndSimulator({
                 <button
                   type="button"
                   onClick={() => setClosetSection("enrich")}
-                  className="action-cell action-cell--volt px-4 py-2 text-xs font-bold"
+                  className="action-cell action-cell--volt chrome-frame px-4 py-2 text-xs font-bold"
                 >
                   OPEN BULK IMPORT &amp; REVIEW -&gt;
                 </button>
@@ -1780,7 +1797,7 @@ export function ClosetAndSimulator({
               <button
                 type="button"
                 onClick={() => setShowUpload(!showUpload)}
-                className="action-cell action-cell--volt py-2 px-3.5 text-xs"
+                className="action-cell action-cell--volt chrome-frame py-2 px-3.5 text-xs"
               >
                 {showUpload ? "CLOSE UPLOAD [X]" : "ADD GARMENT [+]"}
               </button>
@@ -1790,14 +1807,16 @@ export function ClosetAndSimulator({
           {isRetagBarOpen && (
             <section className="swiss-grid">
               <div className="swiss-cell swiss-cell--panel p-0">
-                <div className="cap-strip cap-strip--cyan">
-                  <span>VISION AI RE-TAG QUEUE // SCOPED 3×3 CONTACT-SHEET RE-CLASSIFICATION</span>
-                  <span>[{queuedRetagCount} IN QUEUE]</span>
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
+                    VISION AI RE-TAG QUEUE // SCOPED 3×3 CONTACT-SHEET RE-CLASSIFICATION
+                  </span>
+                  <span className="dymo-punch tabular-nums">[{queuedRetagCount} IN QUEUE]</span>
                 </div>
                 <div className="p-3.5 sm:p-4 space-y-3">
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mr-1">
+                      <span className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-muted)] mr-1">
                         SCOPE:
                       </span>
                       {(
@@ -1823,13 +1842,10 @@ export function ClosetAndSimulator({
                         <button
                           key={opt.id}
                           type="button"
+                          aria-selected={retagScope === opt.id}
                           disabled={retagBusy}
                           onClick={() => setRetagScope(opt.id)}
-                          className={`px-2.5 py-1 text-[10px] font-semibold uppercase border ${
-                            retagScope === opt.id
-                              ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                              : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:border-[var(--signal-primary)]"
-                          }`}
+                          className="tab-secondary px-2.5 py-1 text-[0.625rem] font-semibold uppercase border border-[var(--border-strong)]"
                         >
                           {opt.label}
                         </button>
@@ -1848,7 +1864,7 @@ export function ClosetAndSimulator({
                                 )
                               )
                             }
-                            className="action-cell px-2 py-1 text-[10px]"
+                            className="action-cell px-2 py-1 text-[0.625rem]"
                           >
                             SELECT FILTERED
                           </button>
@@ -1856,7 +1872,7 @@ export function ClosetAndSimulator({
                             <button
                               type="button"
                               onClick={() => setSelectedGarmentIds(new Set())}
-                              className="action-cell px-2 py-1 text-[10px]"
+                              className="action-cell px-2 py-1 text-[0.625rem]"
                             >
                               CLEAR
                             </button>
@@ -1878,7 +1894,7 @@ export function ClosetAndSimulator({
                         type="button"
                         disabled={retagBusy}
                         onClick={() => void handleScopedRetag(true)}
-                        className="action-cell action-cell--volt px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
+                        className="action-cell action-cell--volt chrome-frame px-3.5 py-1.5 text-xs font-bold disabled:opacity-50"
                       >
                         {retagBusy ? "[RE-TAGGING VIA VISION AI...]" : "BATCH RE-TAG NOW ->"}
                       </button>
@@ -1891,7 +1907,7 @@ export function ClosetAndSimulator({
                     </div>
                   )}
                   {retagMsg && (
-                    <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-3 py-2 text-xs text-[var(--signal-primary-ink)]">
+                    <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] px-3 py-2 text-xs text-[var(--ink-primary)]">
                       OK // {retagMsg}
                     </div>
                   )}
@@ -1903,9 +1919,9 @@ export function ClosetAndSimulator({
           {showUpload && (
             <section className="swiss-grid">
               <div className="swiss-cell swiss-cell--panel p-0">
-                <div className="cap-strip cap-strip--cyan">
-                  <span>INGEST NEW OWNED GARMENT</span>
-                  <span>[CUTOUT + OKLCH + VLM]</span>
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">INGEST NEW OWNED GARMENT</span>
+                  <span className="dymo-punch">[CUTOUT + OKLCH + VLM]</span>
                 </div>
                 <form
                   onSubmit={handleUploadSubmit}
@@ -1913,7 +1929,7 @@ export function ClosetAndSimulator({
                 >
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
                     <div>
-                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                         PHOTO FILE
                       </label>
                       <input
@@ -1925,7 +1941,7 @@ export function ClosetAndSimulator({
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                         ITEM NAME {uploadAutoTag ? "(OPTIONAL W/ AI)" : ""}
                       </label>
                       <input
@@ -1937,7 +1953,7 @@ export function ClosetAndSimulator({
                       />
                     </div>
                     <div>
-                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                         CATEGORY
                       </label>
                       <select
@@ -1958,7 +1974,7 @@ export function ClosetAndSimulator({
                       </select>
                     </div>
                     <div>
-                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                         COLOUR FAMILY
                       </label>
                       <select
@@ -1991,7 +2007,7 @@ export function ClosetAndSimulator({
                       </select>
                     </div>
                     <div>
-                      <label className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                      <label className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                         PRICE (€)
                       </label>
                       <input
@@ -2008,7 +2024,7 @@ export function ClosetAndSimulator({
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-grid)] text-xs">
                     <div className="flex flex-wrap items-center gap-4">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-[0.6875rem]">
                         <input
                           type="checkbox"
                           checked={uploadRunCutout}
@@ -2017,7 +2033,7 @@ export function ClosetAndSimulator({
                         />
                         STUDIO 800×960 CUTOUT SEGMENTATION
                       </label>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer text-[0.6875rem]">
                         <input
                           type="checkbox"
                           checked={uploadAutoTag}
@@ -2029,7 +2045,7 @@ export function ClosetAndSimulator({
                     </div>
 
                     {uploadOklchProfile && (
-                      <div className="flex items-center gap-2 text-[10px] text-[var(--ink-secondary)]">
+                      <div className="flex items-center gap-2 text-[0.625rem] text-[var(--ink-secondary)]">
                         <span>CLIENT OKLCH: {uploadOklchProfile.primaryColor.toUpperCase()}</span>
                         <div className="flex items-center gap-1">
                           {uploadOklchProfile.swatches.slice(0, 3).map((sw, idx) => (
@@ -2121,7 +2137,9 @@ export function ClosetAndSimulator({
                         });
                       }
                     }}
-                    className="relative aspect-[4/5] specimen-well border-b border-[var(--border-grid)] p-2.5 flex items-center justify-center overflow-hidden cursor-zoom-in group"
+                    className={`relative aspect-[4/5] border-b border-[var(--border-grid)] flex items-center justify-center overflow-hidden cursor-zoom-in group ${
+                      showRawPhotos ? "bg-[#090A0D]" : "specimen-well border-0 border-b border-[var(--border-grid)] p-2.5"
+                    }`}
                   >
                     <img
                       src={showRawPhotos ? g.cardImage : g.cutoutImage}
@@ -2129,10 +2147,10 @@ export function ClosetAndSimulator({
                       loading="lazy"
                       decoding="async"
                       className={`max-h-full max-w-full ${
-                        showRawPhotos ? "object-cover w-full h-full" : "object-contain"
+                        showRawPhotos ? "object-cover w-full h-full" : "object-contain cutout-multiply"
                       }`}
                     />
-                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 bg-[#090A0D]/85 border border-[var(--border-strong)] group-hover:bg-[var(--signal-primary)] group-hover:text-[var(--ink-on-accent)] text-[9px] font-bold uppercase text-[#F2F4F0]">
+                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 bg-[#090A0D]/85 border border-[#3B414F] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] text-[0.5625rem] font-bold uppercase text-[#F2F4F0]">
                       [+]
                     </span>
 
@@ -2146,27 +2164,27 @@ export function ClosetAndSimulator({
                               setRetagScope("selected");
                               toggleSelectGarment(g.id);
                             }}
-                            className={`px-1.5 py-0.5 text-[9px] font-bold uppercase border ${
+                            className={`px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase border ${
                               selectedGarmentIds.has(g.id)
-                                ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                                : "bg-[#090A0D]/85 text-[#F2F4F0] border-[var(--border-strong)]"
+                                ? "bg-[var(--signal-volt)] text-[#090A0D] border-[#090A0D]"
+                                : "bg-[#090A0D]/85 text-[#F2F4F0] border-[#3B414F]"
                             }`}
                           >
                             {selectedGarmentIds.has(g.id) ? "[✓ SELECTED]" : "[SELECT]"}
                           </button>
                         )}
                       {g.status === "incoming" && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-[var(--signal-cyan)] text-[var(--ink-on-cyan)]">
+                        <span className="px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase bg-[#090A0D] text-[#00E5FF] border border-[#090A0D]">
                           INCOMING
                         </span>
                       )}
                       {g.status === "wishlist" && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-[var(--signal-primary)] text-[#090A0D]">
+                        <span className="vinyl-sticker text-[0.5625rem] px-1.5 py-0.5">
                           WISHLIST
                         </span>
                       )}
                       {g.laundryState !== "clean_ready" && (
-                        <span className="px-1.5 py-0.5 text-[9px] font-semibold uppercase bg-[var(--signal-orange)] text-[var(--ink-on-orange)]">
+                        <span className="px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase bg-[var(--signal-orange)] text-[#090A0D] border border-[#090A0D]">
                           {g.laundryState.replace("_", " ")}
                         </span>
                       )}
@@ -2187,14 +2205,14 @@ export function ClosetAndSimulator({
                   </div>
 
                   <div className="p-2.5">
-                    <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-muted)] flex items-center justify-between gap-1 tabular-nums">
+                    <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] flex items-center justify-between gap-1 tabular-nums">
                       <span className="truncate">{g.brand || g.category.replace("_", " ")}</span>
                       {g.totalWears > 0 && <span className="shrink-0">{g.totalWears}W</span>}
                     </div>
                     <h3 className="text-xs font-semibold text-[var(--ink-primary)] line-clamp-2 mt-0.5">
                       {g.name}
                     </h3>
-                    <p className="text-[10px] uppercase text-[var(--ink-secondary)] truncate mt-0.5 tabular-nums">
+                    <p className="text-[0.625rem] uppercase text-[var(--ink-secondary)] truncate mt-0.5 tabular-nums">
                       {g.primaryColor}
                       {g.costEur ? ` · €${g.costEur}` : ""}
                     </p>
@@ -2203,14 +2221,14 @@ export function ClosetAndSimulator({
 
                 <div className="px-2.5 pb-2.5 pt-1 flex items-center justify-between gap-1.5">
                   {g.category === "accessory" ? (
-                    <span className="flex-1 py-1.5 border border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)] text-[10px] uppercase text-center">
+                    <span className="flex-1 py-1.5 border border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-muted)] text-[0.625rem] uppercase text-center">
                       ACCESSORY
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={() => onPinToToday(g.id)}
-                      className="action-cell flex-1 py-1.5 px-2 text-[10px] justify-between"
+                      className="action-cell flex-1 py-1.5 px-2 text-[0.625rem] justify-between"
                     >
                       <span>STYLE</span>
                       <span>-&gt;</span>
@@ -2227,7 +2245,7 @@ export function ClosetAndSimulator({
                         )
                       }
                       title={g.laundryState === "clean_ready" ? "Toss in hamper" : "Mark clean"}
-                      className={`border px-2 py-1.5 text-[10px] font-semibold ${
+                      className={`border px-2 py-1.5 text-[0.625rem] font-semibold ${
                         g.laundryState === "clean_ready"
                           ? "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:border-[var(--signal-orange)] hover:text-[var(--signal-orange)]"
                           : "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"

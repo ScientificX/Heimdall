@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import type { ArchivedCombination, DayMode, Garment } from "@/lib/types";
 
@@ -119,14 +120,16 @@ export function ArchivedQueuePanel({
 
   const content = (
     <div
-      className={`flex flex-col min-w-0 max-w-full bg-[var(--bg-void)] ${
+      className={`flex flex-col min-w-0 max-w-full bg-[var(--bg-canvas)] ${
         variant === "drawer" ? "h-full" : fullHeight ? "min-h-[520px]" : ""
       }`}
     >
       {/* Header Cap & Actions */}
-      <div className="cap-strip cap-strip--crimson">
-        <span>SYS.ARCHIVE // NEVER SHOW SIGNATURES</span>
-        <span>[{items.length} BLOCKED]</span>
+      <div className={`chrome-cap-strip ${variant !== "drawer" ? "pr-28 sm:pr-36" : ""}`.trim()}>
+        <span className="dymo-punch truncate">SYS.ARCHIVE // NEVER SHOW SIGNATURES</span>
+        {variant === "drawer" && (
+          <span className="vinyl-sticker vinyl-sticker--crimson">[{items.length} BLOCKED]</span>
+        )}
       </div>
 
       <div className="p-3 sm:p-4 border-b border-[var(--border-grid)] bg-[var(--bg-panel)] space-y-3 min-w-0">
@@ -135,7 +138,7 @@ export function ArchivedQueuePanel({
             <h2 className="font-display text-xl font-bold uppercase tracking-[0.04em] text-[var(--ink-primary)]">
               ARCHIVED COMBINATIONS ({items.length})
             </h2>
-            <p className="text-[11px] uppercase tracking-[0.06em] text-[var(--ink-secondary)] mt-0.5">
+            <p className="text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)] mt-0.5">
               PERMANENTLY EXCLUDED BY EXACT HASH + SEMANTIC TWIN // ZERO SURFACE RISK
             </p>
           </div>
@@ -144,7 +147,7 @@ export function ArchivedQueuePanel({
               <button
                 type="button"
                 onClick={onOpenFullHub}
-                className="action-cell py-1.5 px-2.5 text-[11px]"
+                className="action-cell py-1.5 px-2.5 text-[0.6875rem]"
               >
                 OPEN HUB -&gt;
               </button>
@@ -153,7 +156,7 @@ export function ArchivedQueuePanel({
               <button
                 type="button"
                 onClick={onClose}
-                className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
+                className="action-cell action-cell--crimson py-1.5 px-2.5 text-[0.6875rem]"
               >
                 CLOSE [X]
               </button>
@@ -189,14 +192,18 @@ export function ArchivedQueuePanel({
                   type="button"
                   disabled={busyHash !== null}
                   onClick={handleRestoreAll}
-                  className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
+                  className="action-cell action-cell--crimson py-1.5 px-2.5 text-[0.6875rem]"
                 >
-                  {busyHash === "__all__" ? "[RESTORING...]" : "CONFIRM RESTORE ALL [!]"}
+                  {busyHash === "__all__" ? (
+                    <HeimdallActionBusy label="RESTORING" tone="volt" />
+                  ) : (
+                    "CONFIRM RESTORE ALL [!]"
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
-                  className="action-cell py-1.5 px-2.5 text-[11px]"
+                  className="action-cell py-1.5 px-2.5 text-[0.6875rem]"
                 >
                   CANCEL
                 </button>
@@ -205,7 +212,7 @@ export function ArchivedQueuePanel({
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="action-cell py-1.5 px-2.5 text-[11px]"
+                className="action-cell py-1.5 px-2.5 text-[0.6875rem]"
               >
                 RESTORE ALL
               </button>
@@ -214,9 +221,9 @@ export function ArchivedQueuePanel({
       </div>
 
       {/* Body Matrix */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-4">
         {filtered.length === 0 ? (
-          <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)] p-6 text-center">
+          <div className="chamber-halftone p-6 text-center">
             <div className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--ink-secondary)]">
               {items.length === 0
                 ? "ZERO ARCHIVED SIGNATURES // ALL COMBINATIONS ACTIVE"
@@ -224,46 +231,53 @@ export function ArchivedQueuePanel({
             </div>
           </div>
         ) : (
-          filtered.map((item) => {
-            const draft = reasonDrafts[item.signatureHash] ?? item.reason;
-            const dirty = draft.trim() !== item.reason.trim();
-            const isBusy = busyHash === "__all__" || busyHash === item.signatureHash;
-            const resolvedGarments = item.garmentIds
-              .map((id) => garmentsById.get(id))
-              .filter((g): g is Garment => Boolean(g));
+          <div
+            className={
+              variant === "drawer"
+                ? "space-y-3"
+                : "grid grid-cols-1 lg:grid-cols-2 gap-3"
+            }
+          >
+            {filtered.map((item) => {
+              const draft = reasonDrafts[item.signatureHash] ?? item.reason;
+              const dirty = draft.trim() !== item.reason.trim();
+              const isBusy = busyHash === "__all__" || busyHash === item.signatureHash;
+              const resolvedGarments = item.garmentIds
+                .map((id) => garmentsById.get(id))
+                .filter((g): g is Garment => Boolean(g));
 
-            return (
-              <article
-                key={item.signatureHash}
-                className="swiss-grid"
-              >
-                <div className="swiss-cell swiss-cell--panel p-3 sm:p-4">
-                  <div className="flex flex-col md:flex-row gap-3.5">
-                    {/* Thumbnail Preview: Lookbook or Composite Grid */}
-                    <div className="w-full md:w-28 shrink-0 flex md:flex-col gap-1.5">
-                      {item.lookbookImage ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openLightbox({
-                              src: item.lookbookImage!,
-                              alt: item.title,
-                              title: item.title,
-                              subtitle: `ARCHIVED · ${MODE_LABELS[item.dayMode] ?? item.dayMode}${item.reason ? ` · ${item.reason}` : ""}`,
-                              badge: "SYS.ARCHIVE // LOOKBOOK INSPECT",
-                              surface: "dark",
-                            })
-                          }
-                          className="w-24 md:w-28 aspect-[3/4] border border-[var(--border-strong)] bg-[var(--bg-void)] overflow-hidden shrink-0 cursor-zoom-in hover:border-[var(--signal-primary)]"
-                        >
-                          <img
-                            src={item.lookbookImage}
-                            alt={item.title}
-                            className="w-full h-full object-cover object-top"
-                          />
-                        </button>
-                      ) : (
-                        <div className="w-24 md:w-28 aspect-square grid grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] shrink-0">
+              return (
+                <article
+                  key={item.signatureHash}
+                  className="swiss-grid"
+                >
+                  <div className="swiss-cell swiss-cell--panel p-3 sm:p-4">
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      {/* Thumbnail Preview: Lookbook or Composite Grid */}
+                      <div className="w-full sm:w-24 shrink-0 flex sm:flex-col gap-1.5">
+                        {item.lookbookImage ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openLightbox({
+                                src: item.lookbookImage!,
+                                alt: item.title,
+                                title: item.title,
+                                subtitle: `ARCHIVED · ${MODE_LABELS[item.dayMode] ?? item.dayMode}${item.reason ? ` · ${item.reason}` : ""}`,
+                                badge: "SYS.ARCHIVE // LOOKBOOK INSPECT",
+                                surface: "dark",
+                              })
+                            }
+                            className="w-24 aspect-[3/4] border border-[var(--border-strong)] bg-[#090A0D] overflow-hidden shrink-0 cursor-zoom-in hover:border-[var(--ink-primary)]"
+                          >
+                            <img
+                              src={item.lookbookImage}
+                              alt={item.title}
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </button>
+                        ) : (
+                          <div className="w-24 aspect-square grid grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] shrink-0">
                           {resolvedGarments.slice(0, 4).map((g) => {
                             const pieceSrc = studioCutoutDefault
                               ? g.cutoutImage || g.cardImage
@@ -282,19 +296,21 @@ export function ArchivedQueuePanel({
                                     surface: studioCutoutDefault ? "light" : "dark",
                                   })
                                 }
-                                className="specimen-well flex items-center justify-center overflow-hidden p-0.5 cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                                className="specimen-well border-0 flex items-center justify-center overflow-hidden p-0.5 cursor-zoom-in hover:bg-[#DFDDD5]"
                               >
                                 <img
                                   src={pieceSrc}
                                   alt={g.name}
-                                  className="w-full h-full object-contain"
+                                  className={`w-full h-full object-contain ${
+                                    studioCutoutDefault ? "cutout-multiply" : ""
+                                  }`}
                                 />
                               </button>
                             );
                           })}
                         </div>
                       )}
-                      <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums">
+                      <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-muted)] tabular-nums">
                         <div>{item.signatureHash.slice(0, 10)}</div>
                         <div>{new Date(item.archivedAt).toLocaleDateString()}</div>
                       </div>
@@ -305,14 +321,14 @@ export function ArchivedQueuePanel({
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                            <span className="bg-[var(--signal-crimson-tint)] border border-[var(--signal-crimson)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--signal-crimson)]">
+                            <span className="bg-[var(--signal-crimson-tint)] border border-[var(--signal-crimson)] px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--signal-crimson)]">
                               ARCHIVED
                             </span>
-                            <span className="border border-[var(--border-grid)] px-1.5 py-0.5 text-[10px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+                            <span className="border border-[var(--border-grid)] px-1.5 py-0.5 text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                               {MODE_LABELS[item.dayMode] ?? item.dayMode}
                             </span>
                           </div>
-                          <h3 className="font-editorial text-xl text-[var(--ink-primary)] leading-tight truncate">
+                          <h3 className="font-editorial font-normal text-lg text-[var(--ink-primary)] leading-snug">
                             {item.title}
                           </h3>
                         </div>
@@ -321,9 +337,9 @@ export function ArchivedQueuePanel({
                           type="button"
                           disabled={busyHash !== null}
                           onClick={() => handleRestore(item.signatureHash)}
-                          className="action-cell action-cell--volt py-1.5 px-3 text-[11px] shrink-0"
+                          className="action-cell action-cell--volt chrome-frame py-1 px-2.5 text-[0.625rem] shrink-0"
                         >
-                          {isBusy ? "[RESTORING...]" : "RESTORE ->"}
+                          {isBusy ? <HeimdallActionBusy label="RESTORING" tone="volt" /> : "RESTORE ->"}
                         </button>
                       </div>
 
@@ -332,7 +348,7 @@ export function ArchivedQueuePanel({
                         {resolvedGarments.map((g) => (
                           <span
                             key={g.id}
-                            className="border border-[var(--border-grid)] bg-[var(--bg-void)] px-2 py-0.5 text-[10px] uppercase tracking-[0.04em] text-[var(--ink-secondary)]"
+                            className="border border-[var(--border-grid)] bg-[var(--bg-recessed)] px-2 py-0.5 text-[0.625rem] uppercase tracking-[0.04em] text-[var(--ink-secondary)]"
                           >
                             {g.name}
                           </span>
@@ -342,24 +358,24 @@ export function ArchivedQueuePanel({
                       {/* Reason Note + Quick Chips */}
                       <div className="pt-2 border-t border-[var(--border-grid)] space-y-2">
                         <div className="flex flex-wrap items-center gap-1">
-                          <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mr-1">
+                          <span className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-muted)] mr-1">
                             NOTE TAGS:
                           </span>
-                          {QUICK_REASONS.map((r) => (
-                            <button
-                              key={r}
-                              type="button"
-                              disabled={busyHash !== null}
-                              onClick={() => handleSaveReason(item, r)}
-                              className={`border px-1.5 py-0.5 text-[10px] uppercase tracking-[0.06em] ${
-                                item.reason.toLowerCase() === r.toLowerCase()
-                                  ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-semibold"
-                                  : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)] hover:border-[var(--signal-primary-ink)] hover:text-[var(--signal-primary-ink)]"
-                              }`}
-                            >
-                              {r}
-                            </button>
-                          ))}
+                          {QUICK_REASONS.map((r) => {
+                            const selected = item.reason.toLowerCase() === r.toLowerCase();
+                            return (
+                              <button
+                                key={r}
+                                type="button"
+                                aria-selected={selected}
+                                disabled={busyHash !== null}
+                                onClick={() => handleSaveReason(item, r)}
+                                className="tab-secondary border border-[var(--border-grid)] px-1.5 py-0.5 text-[0.625rem] uppercase tracking-[0.06em]"
+                              >
+                                {r}
+                              </button>
+                            );
+                          })}
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -381,13 +397,13 @@ export function ArchivedQueuePanel({
                               type="button"
                               disabled={busyHash !== null}
                               onClick={() => handleSaveReason(item)}
-                              className="action-cell py-1 px-2.5 text-[10px]"
+                              className="action-cell py-1 px-2.5 text-[0.625rem]"
                             >
                               SAVE
                             </button>
                           )}
                           {savedHash === item.signatureHash && (
-                            <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--signal-primary-ink)]">
+                            <span className="text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-primary)]">
                               [SAVED]
                             </span>
                           )}
@@ -397,8 +413,9 @@ export function ArchivedQueuePanel({
                   </div>
                 </div>
               </article>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </div>
     </div>
@@ -412,7 +429,7 @@ export function ArchivedQueuePanel({
           onClick={onClose}
           aria-hidden="true"
         />
-        <aside className="relative z-10 w-full max-w-[520px] h-full border-l border-[var(--border-strong)] bg-[var(--bg-void)]">
+        <aside className="relative z-10 w-full max-w-[32.5rem] h-full border-l border-[var(--border-strong)] bg-[var(--bg-canvas)]">
           {content}
         </aside>
       </div>
@@ -420,8 +437,13 @@ export function ArchivedQueuePanel({
   }
 
   return (
-    <section className="swiss-grid">
-      <div className="swiss-cell p-0">{content}</div>
+    <section className="relative mt-3">
+      <span className="vinyl-sticker vinyl-sticker--crimson vinyl-sticker--seam">
+        [{items.length} BLOCKED]
+      </span>
+      <div className="swiss-grid">
+        <div className="swiss-cell p-0">{content}</div>
+      </div>
     </section>
   );
 }

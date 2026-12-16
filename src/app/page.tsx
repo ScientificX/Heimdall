@@ -5,6 +5,14 @@ import Link from "next/link";
 import { ArchivedQueuePanel } from "@/components/ArchivedQueuePanel";
 import { ClosetAndSimulator } from "@/components/ClosetAndSimulator";
 import { ControlPlaneView } from "@/components/ControlPlaneView";
+import {
+  HeimdallBootChassis,
+  HeimdallCompletionDock,
+  HeimdallSyncBadge,
+  HeimdallSyncRail,
+  type CompletionTicket,
+  type CompletionTone,
+} from "@/components/HeimdallLoader";
 import { LaundryHub } from "@/components/LaundryHub";
 import { LookDeckCycler } from "@/components/LookDeckCycler";
 import { OutfitCard } from "@/components/OutfitCard";
@@ -32,6 +40,7 @@ import type {
   CurrentUserPayload,
   DailyForecastSummary,
   DayMode,
+  DirectImgenMode,
   FormalityCombinationAudit,
   Garment,
   InstancePolicySummary,
@@ -55,6 +64,8 @@ interface AppStatePayload {
   config: AppConfig;
   hasGeminiKey: boolean;
   hasCliProxyKey: boolean;
+  liveGatewayReady?: boolean;
+  adminDirectImgenMode?: DirectImgenMode;
   antigravityBridge?: AntigravityBridgeStatus;
   antigravityJobs?: AntigravityBakeJob[];
   activeBakingHashes?: string[];
@@ -72,8 +83,12 @@ interface AppStatePayload {
   weekPlan: { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null }[];
 }
 
-interface ToastPayload {
-  message: string;
+interface NotifyOptions {
+  tone?: CompletionTone;
+  category?: string;
+  detail?: string;
+  durationMs?: number;
+  ttlMs?: number;
   actionLabel?: string;
   onAction?: () => void;
   secondaryLabel?: string;
@@ -87,25 +102,34 @@ export default function HomePage() {
   const [rainOverride, setRainOverride] = useState<"" | "true" | "false">("");
 
   const [revalidating, setRevalidating] = useState(false);
-  const [toast, setToast] = useState<ToastPayload | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [flushingProgress, setFlushingProgress] = useState<{
+    done: number;
+    total: number;
+    activeHash?: string;
+  } | null>(null);
+  const [tickets, setTickets] = useState<CompletionTicket[]>([]);
+  const ticketSeqRef = useRef(0);
   const [state, setState] = useState<AppStatePayload | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const bootErrorRef = useRef<string | null>(null);
+  const bootStartRef = useRef<number | null>(null);
   const [calibratorState, setCalibratorState] = useState<{
     open: boolean;
     initialLane?: CalibrationLaneId;
   }>({ open: false });
 
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [theme, setTheme] = useState<"dark" | "light">("light");
 
   useEffect(() => {
     try {
       const stored =
-        document.documentElement.dataset.theme === "light" ||
-        localStorage.getItem("heimdall_theme") === "light"
-          ? "light"
-          : "dark";
+        document.documentElement.dataset.theme === "dark" ||
+        localStorage.getItem("heimdall_theme") === "dark"
+          ? "dark"
+          : "light";
       setTheme(stored);
       document.documentElement.dataset.theme = stored;
+      document.documentElement.classList.toggle("dark", stored === "dark");
     } catch {
       // ignore storage failure
     }
@@ -116,9 +140,10 @@ export default function HomePage() {
       const next = prev === "light" ? "dark" : "light";
       try {
         document.documentElement.dataset.theme = next;
+        document.documentElement.classList.toggle("dark", next === "dark");
         localStorage.setItem("heimdall_theme", next);
         const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", next === "light" ? "#ECEEE9" : "#090A0D");
+        if (meta) meta.setAttribute("content", next === "dark" ? "#090A0D" : "#EAEBE6");
       } catch {
         // ignore storage failure
       }
@@ -163,12 +188,6 @@ export default function HomePage() {
     };
   }, [filtersOpen]);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
   const clientCacheRef = useRef<
     Map<string, { todayWeather: DailyForecastSummary; todayOutfits: ScoredOutfit[]; lookbooksCount: number }>
   >(new Map());
@@ -176,28 +195,28 @@ export default function HomePage() {
   const hydratedRef = useRef(false);
   const mutationEpochRef = useRef(0);
 
-  const notify = useCallback(
-    (
-      msg: string,
-      actions?: {
-        actionLabel?: string;
-        onAction?: () => void;
-        secondaryLabel?: string;
-        onSecondary?: () => void;
-      }
-    ) => {
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-      }
-      const nextToast: ToastPayload = { message: msg, ...(actions || {}) };
-      setToast(nextToast);
-      const ttl = actions?.actionLabel ? 5500 : 3000;
-      toastTimerRef.current = setTimeout(() => {
-        setToast((cur) => (cur === nextToast ? null : cur));
-      }, ttl);
-    },
-    []
-  );
+  const dismissTicket = useCallback((id: string) => {
+    setTickets((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const notify = useCallback((msg: string, opts?: NotifyOptions) => {
+    ticketSeqRef.current += 1;
+    const id = `tkt_${ticketSeqRef.current}_${Date.now().toString(36)}`;
+    const nextTicket: CompletionTicket = {
+      id,
+      tone: opts?.tone ?? "done",
+      category: opts?.category ?? "SYS",
+      message: msg,
+      detail: opts?.detail,
+      durationMs: opts?.durationMs,
+      ttlMs: opts?.ttlMs,
+      actionLabel: opts?.actionLabel,
+      onAction: opts?.onAction,
+      secondaryLabel: opts?.secondaryLabel,
+      onSecondary: opts?.onSecondary,
+    };
+    setTickets((prev) => [...prev.slice(-2), nextTicket]);
+  }, []);
 
   const buildTodayKey = useCallback(
     (m: DayMode, locks: string[], temp: string, rain: string, epoch: number) =>
@@ -212,6 +231,15 @@ export default function HomePage() {
       const temp = opts?.temp ?? tempOverride;
       const rain = opts?.rain ?? rainOverride;
 
+      const wasHydrated = hydratedRef.current;
+      const hadBootError = Boolean(bootErrorRef.current);
+      const startedAt = Date.now();
+      if (!wasHydrated && (bootStartRef.current === null || hadBootError)) {
+        bootStartRef.current = startedAt;
+      }
+
+      bootErrorRef.current = null;
+      setBootError(null);
       setRevalidating(true);
       try {
         const params = new URLSearchParams({ mode: m, includeWeek: "1" });
@@ -223,8 +251,18 @@ export default function HomePage() {
           if (typeof window !== "undefined") window.location.assign("/login");
           return;
         }
+        if (!res.ok) {
+          let errText = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            if (errJson?.error) errText = String(errJson.error);
+          } catch {
+            // ignore non-JSON body
+          }
+          throw new Error(errText);
+        }
         const data: AppStatePayload = await res.json();
-        if (!hydratedRef.current && data?.config?.features) {
+        if (!wasHydrated && data?.config?.features) {
           applyConfigDefaults({
             defaultView: data.config.features.deckCyclerDefault ? "deck" : "top5",
             defaultPhotosOnly: data.config.features.lookbookOnlyInDeck,
@@ -239,11 +277,30 @@ export default function HomePage() {
           todayOutfits: data.todayOutfits,
           lookbooksCount: data.lookbooksCount,
         });
+
+        if (!wasHydrated) {
+          const elapsed = Date.now() - (bootStartRef.current ?? startedAt);
+          if (elapsed >= 2500 || hadBootError) {
+            notify(`Workspace telemetry synchronized (${data.garments.length} pcs)`, {
+              tone: "done",
+              category: "BOOT",
+              durationMs: elapsed,
+            });
+          }
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : "Failed to load telemetry";
+        if (!hydratedRef.current) {
+          bootErrorRef.current = errMsg;
+          setBootError(errMsg);
+        } else {
+          notify(errMsg, { tone: "fault", category: "SYNC" });
+        }
       } finally {
         setRevalidating(false);
       }
     },
-    [mode, lockedIds, tempOverride, rainOverride, buildTodayKey, applyConfigDefaults]
+    [mode, lockedIds, tempOverride, rainOverride, buildTodayKey, applyConfigDefaults, notify]
   );
 
   useEffect(() => {
@@ -338,7 +395,8 @@ export default function HomePage() {
   async function postAction(
     payload: Record<string, unknown>,
     successMsg?: string,
-    optimisticUpdater?: (prev: AppStatePayload) => AppStatePayload
+    optimisticUpdater?: (prev: AppStatePayload) => AppStatePayload,
+    meta?: { category?: string; tone?: CompletionTone; handleErrorLocally?: boolean }
   ) {
     mutationEpochRef.current += 1;
     clientCacheRef.current.clear();
@@ -346,7 +404,12 @@ export default function HomePage() {
     if (optimisticUpdater) {
       setState((prev) => (prev ? optimisticUpdater(prev) : prev));
     }
-    if (successMsg) notify(successMsg);
+    if (successMsg) {
+      notify(successMsg, {
+        tone: meta?.tone ?? "done",
+        category: meta?.category ?? "WARDROBE",
+      });
+    }
 
     const clientTraceId = `tr_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6).padEnd(4, "0")}`;
 
@@ -382,6 +445,13 @@ export default function HomePage() {
         }).catch(() => {});
       }
 
+      if ((!res.ok || data?.ok === false) && !meta?.handleErrorLocally) {
+        notify(String(data?.reason || data?.error || `HTTP ${res.status}`), {
+          tone: "fault",
+          category: meta?.category ?? "ACTION",
+        });
+      }
+
       await fetchFullState();
       return { ...data, traceId: effectiveTraceId };
     } catch (err) {
@@ -400,6 +470,12 @@ export default function HomePage() {
             viewportWidth: typeof window !== "undefined" ? window.innerWidth : undefined,
           }),
         }).catch(() => {});
+      }
+      if (!meta?.handleErrorLocally) {
+        notify(errMsg, {
+          tone: "fault",
+          category: meta?.category ?? "NETWORK",
+        });
       }
       return { ok: false, error: errMsg, traceId: clientTraceId };
     }
@@ -454,7 +530,12 @@ export default function HomePage() {
           clientCacheRef.current.clear();
           await fetchFullState();
           if (prevCount !== null && newCount !== null && newCount > prevCount) {
-            notify("New 1:1 full-body lookbook baked & ready!");
+            notify("New 1:1 full-body lookbook baked & ready!", {
+              tone: "done",
+              category: "LOOKBOOK",
+              actionLabel: "View Today",
+              onAction: () => navigate({ tab: "today" }, { scrollTop: true }),
+            });
           }
         }
       } catch {
@@ -501,20 +582,15 @@ export default function HomePage() {
 
   if (!state) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg-void)] text-[var(--ink-primary)] p-4">
-        <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)] w-full max-w-sm">
-          <div className="cap-strip">
-            <span>SYS.BOOT // HEIMDALL</span>
-            <span>[SYNC]</span>
-          </div>
-          <div className="p-5 flex items-center justify-between gap-3">
-            <span className="font-display text-xl font-bold tracking-tight">
-              INITIALIZING TELEMETRY
-            </span>
-            <span className="w-3 h-3 bg-[var(--signal-primary)] inline-block shrink-0" />
-          </div>
-        </div>
-      </div>
+      <HeimdallBootChassis
+        variant="workspace"
+        activeTab={tab}
+        activeMode={mode}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        error={bootError}
+        onRetry={() => void fetchFullState()}
+      />
     );
   }
 
@@ -524,7 +600,21 @@ export default function HomePage() {
   const retagQueueCount = state.retagQueue?.items?.length || 0;
   const totalQueueCount =
     archivedCombinations.length + (state.bakeQueue?.length || 0) + retagQueueCount;
-  const canDirectRender = config.features.liveLookbookGeneration || antigravityBridge.connected;
+  const isAdmin = state.currentUser?.role === "admin";
+  const adminDirectImgenMode: DirectImgenMode =
+    isAdmin ? state.adminDirectImgenMode || "auto" : "live_gateway";
+  const liveGatewayReady = Boolean(state.liveGatewayReady);
+  const resolvedImgenEngine: "live_gateway" | "antigravity_direct" = !isAdmin
+    ? "live_gateway"
+    : adminDirectImgenMode === "live_gateway"
+      ? "live_gateway"
+      : adminDirectImgenMode === "antigravity_direct"
+        ? "antigravity_direct"
+        : liveGatewayReady
+          ? "live_gateway"
+          : "antigravity_direct";
+  const canDirectRender =
+    config.features.liveLookbookGeneration || (isAdmin && antigravityBridge.connected);
 
   const activeWearableGarments = garments.filter(
     (g) =>
@@ -595,7 +685,8 @@ export default function HomePage() {
         archivedCombinations: (prev.archivedCombinations || []).filter(
           (a) => a.signatureHash !== signatureHash
         ),
-      })
+      }),
+      { category: "ARCHIVE" }
     );
   };
 
@@ -606,7 +697,8 @@ export default function HomePage() {
       (prev) => ({
         ...prev,
         archivedCombinations: [],
-      })
+      }),
+      { category: "ARCHIVE" }
     );
   };
 
@@ -615,7 +707,9 @@ export default function HomePage() {
       { action: "reset_taste_calibration", lane },
       lane
         ? `Reset ${CALIBRATION_LANE_META[lane].label} lane (weights, swipes & tracked pairs)`
-        : "Complete reset finished — cleared all calibration weights, swipes & pairwise affinities"
+        : "Complete reset finished — cleared all calibration weights, swipes & pairwise affinities",
+      undefined,
+      { category: "TASTE" }
     );
     if (res?.tasteProfile) {
       setState((prev) =>
@@ -693,6 +787,8 @@ export default function HomePage() {
     );
 
     notify("Archived — never shown again", {
+      tone: "done",
+      category: "ARCHIVE",
       actionLabel: "Undo",
       onAction: () => handleRestoreArchived(o.signatureHash),
       secondaryLabel: "View Queue",
@@ -736,6 +832,8 @@ export default function HomePage() {
       })
     );
     notify("Moved to Archived Queue", {
+      tone: "done",
+      category: "ARCHIVE",
       actionLabel: "Undo",
       onAction: () => handleRestoreArchived(item.signatureHash),
     });
@@ -767,29 +865,50 @@ export default function HomePage() {
     const isOnePiece = baseTop?.category === "dress_jumpsuit";
 
     if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
-      notify("Missing required garment slots for live render.");
+      notify("Missing required garment slots for live render.", {
+        tone: "fault",
+        category: "LOOKBOOK",
+      });
       return;
     }
 
-    const res = await postAction({
-      action: "direct_render_outfit",
-      dayMode: item.dayMode,
-      slotIds: {
-        baseTop: baseTop.id,
-        midLayer: midLayer?.id,
-        blazer: blazer?.id,
-        outerwear: outerwear?.id,
-        trousers: trousers?.id,
-        footwear: footwear.id,
+    const renderStarted = Date.now();
+    const res = await postAction(
+      {
+        action: "direct_render_outfit",
+        dayMode: item.dayMode,
+        slotIds: {
+          baseTop: baseTop.id,
+          midLayer: midLayer?.id,
+          blazer: blazer?.id,
+          outerwear: outerwear?.id,
+          trousers: trousers?.id,
+          footwear: footwear.id,
+        },
       },
-    });
+      undefined,
+      undefined,
+      { category: "LOOKBOOK", handleErrorLocally: true }
+    );
+    const renderElapsed = Date.now() - renderStarted;
     if (res.ok && res.engine === "antigravity_direct") {
-      notify("Dispatched directly to Antigravity Nano Banana ($0)!");
+      notify("Dispatched directly to Antigravity Nano Banana ($0)!", {
+        tone: "queued",
+        category: "BAKE",
+        durationMs: renderElapsed,
+      });
     } else if (res.ok) {
-      notify("New full-body lookbook cached!");
+      notify("New full-body lookbook cached!", {
+        tone: "done",
+        category: "LOOKBOOK",
+        durationMs: renderElapsed,
+      });
     } else {
       const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
       notify(res.reason || res.error || "Render failed", {
+        tone: "fault",
+        category: "LOOKBOOK",
+        durationMs: renderElapsed,
         actionLabel: canInspect ? "Inspect Trace" : undefined,
         onAction: canInspect
           ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
@@ -799,28 +918,45 @@ export default function HomePage() {
   };
 
   const handleGenerateLiveLookbook = async (o: ScoredOutfit) => {
-    const res = await postAction({
-      action: "direct_render_outfit",
-      dayMode: o.dayMode,
-      slotIds: {
-        baseTop: o.slots.baseTop.id,
-        midLayer: o.slots.midLayer?.id,
-        blazer: o.slots.blazer?.id,
-        outerwear: o.slots.outerwear?.id,
-        trousers: o.slots.trousers?.id,
-        footwear: o.slots.footwear.id,
+    const renderStarted = Date.now();
+    const res = await postAction(
+      {
+        action: "direct_render_outfit",
+        dayMode: o.dayMode,
+        slotIds: {
+          baseTop: o.slots.baseTop.id,
+          midLayer: o.slots.midLayer?.id,
+          blazer: o.slots.blazer?.id,
+          outerwear: o.slots.outerwear?.id,
+          trousers: o.slots.trousers?.id,
+          footwear: o.slots.footwear.id,
+        },
       },
-    });
+      undefined,
+      undefined,
+      { category: "LOOKBOOK", handleErrorLocally: true }
+    );
+    const renderElapsed = Date.now() - renderStarted;
     if (res.ok && res.engine === "antigravity_direct") {
       notify("Sent directly to Antigravity Nano Banana — polling for result...", {
+        tone: "queued",
+        category: "BAKE",
+        durationMs: renderElapsed,
         actionLabel: "View Queues",
         onAction: () => navigate({ tab: "queues", queueView: "bake" }, { scrollTop: true }),
       });
     } else if (res.ok) {
-      notify("New 1:1 full-body lookbook cached!");
+      notify("New 1:1 full-body lookbook cached!", {
+        tone: "done",
+        category: "LOOKBOOK",
+        durationMs: renderElapsed,
+      });
     } else {
       const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
       notify(res.reason || res.error || "Render failed", {
+        tone: "fault",
+        category: "LOOKBOOK",
+        durationMs: renderElapsed,
         actionLabel: canInspect ? "Inspect Trace" : undefined,
         onAction: canInspect
           ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
@@ -829,17 +965,146 @@ export default function HomePage() {
     }
   };
 
-  const handleFlushBakeQueueToAntigravity = async () => {
-    const res = await postAction({ action: "flush_bake_queue_to_antigravity" });
-    if (res.ok && res.job) {
-      const count = Array.isArray(res.job.signatureHashes) ? res.job.signatureHashes.length : 1;
-      notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`);
+  const handleFlushBakeQueue = async (hashes?: string[]) => {
+    const flushStarted = Date.now();
+    if (resolvedImgenEngine === "antigravity_direct") {
+      const res = await postAction(
+        {
+          action: "flush_bake_queue",
+          ...(hashes && hashes.length > 0 ? { signatureHashes: hashes } : {}),
+        },
+        undefined,
+        undefined,
+        { category: "BAKE", handleErrorLocally: true }
+      );
+      const flushElapsed = Date.now() - flushStarted;
+      if (res.ok && res.job) {
+        const count = Array.isArray(res.job.signatureHashes) ? res.job.signatureHashes.length : 1;
+        notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`, {
+          tone: "queued",
+          category: "BAKE",
+          durationMs: flushElapsed,
+        });
+      } else {
+        const canInspect = isAdmin && Boolean(res.traceId);
+        notify(res.reason || res.error || "Could not flush bake queue to Antigravity.", {
+          tone: "fault",
+          category: "BAKE",
+          durationMs: flushElapsed,
+          actionLabel: canInspect ? "Inspect Trace" : undefined,
+          onAction: canInspect
+            ? () =>
+                window.location.assign(
+                  `/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`
+                )
+            : undefined,
+        });
+      }
+      return;
+    }
+
+    const targets =
+      hashes && hashes.length > 0
+        ? (state.bakeQueue || []).filter((q) => hashes.includes(q.signatureHash))
+        : state.bakeQueue || [];
+    if (targets.length === 0) return;
+
+    let renderedCount = 0;
+    let failedCount = 0;
+    let lastError = "";
+    let lastTraceId = "";
+    let redirecting = false;
+
+    try {
+      for (let idx = 0; idx < targets.length; idx += 1) {
+        const item = targets[idx];
+        setFlushingProgress({
+          done: idx,
+          total: targets.length,
+          activeHash: item.signatureHash,
+        });
+        const clientTraceId = `tr_${Date.now().toString(36)}_${Math.random()
+          .toString(16)
+          .slice(2, 6)
+          .padEnd(4, "0")}`;
+        lastTraceId = clientTraceId;
+        const res = await fetch("/api/actions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Heimdall-Trace-Id": clientTraceId,
+          },
+          body: JSON.stringify({
+            action: "flush_bake_queue",
+            signatureHashes: [item.signatureHash],
+          }),
+        });
+        if (res.status === 401) {
+          redirecting = true;
+          if (typeof window !== "undefined") window.location.assign("/login");
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        lastTraceId = String(data?.traceId || clientTraceId);
+        if (Array.isArray(data?.bakeQueue)) {
+          setState((prev) => (prev ? { ...prev, bakeQueue: data.bakeQueue } : prev));
+        }
+        if (data?.ok && data?.engine === "antigravity_direct") {
+          const count = Array.isArray(data?.job?.signatureHashes)
+            ? data.job.signatureHashes.length
+            : 1;
+          notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`, {
+            tone: "queued",
+            category: "BAKE",
+            durationMs: Date.now() - flushStarted,
+          });
+          return;
+        }
+        if (data?.ok) {
+          renderedCount += Number(data.renderedCount || 1);
+        } else {
+          failedCount += Number(data.failedCount || 1);
+          lastError = String(data?.reason || data?.error || `HTTP ${res.status}`);
+          if (data?.fatal) break;
+        }
+      }
+    } finally {
+      setFlushingProgress(null);
+      if (!redirecting) {
+        mutationEpochRef.current += 1;
+        clientCacheRef.current.clear();
+        await fetchFullState();
+      }
+    }
+
+    const flushElapsed = Date.now() - flushStarted;
+    if (renderedCount > 0 && failedCount === 0) {
+      notify(`Rendered ${renderedCount}/${targets.length} queued looks via Gateway!`, {
+        tone: "done",
+        category: "BAKE",
+        durationMs: flushElapsed,
+      });
+    } else if (renderedCount > 0) {
+      notify(
+        `Rendered ${renderedCount}/${targets.length} looks (${lastError || "remaining stayed queued"})`,
+        {
+          tone: "queued",
+          category: "BAKE",
+          durationMs: flushElapsed,
+        }
+      );
     } else {
-      const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
-      notify(res.reason || res.error || "Could not flush bake queue to Antigravity.", {
+      const canInspect = isAdmin && Boolean(lastTraceId);
+      notify(lastError || "Could not flush bake queue via Gateway.", {
+        tone: "fault",
+        category: "BAKE",
+        durationMs: flushElapsed,
         actionLabel: canInspect ? "Inspect Trace" : undefined,
         onAction: canInspect
-          ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
+          ? () =>
+              window.location.assign(
+                `/admin?tab=observability&trace=${encodeURIComponent(lastTraceId)}`
+              )
           : undefined,
       });
     }
@@ -875,15 +1140,21 @@ export default function HomePage() {
         bakeQueue: prev.bakeQueue.some((q) => q.signatureHash === o.signatureHash)
           ? prev.bakeQueue
           : [placeholder, ...prev.bakeQueue],
-      })
+      }),
+      { category: "BAKE" }
     );
-    notify("Added to Antigravity Bake Queue!", {
+    notify("Added to Bake Queue!", {
+      tone: "queued",
+      category: "BAKE",
       actionLabel: "View Queue",
       onAction: () => navigate({ tab: "queues", queueView: "bake" }, { scrollTop: true }),
     });
   };
 
   const cityShort = (config.location.city || "Local").split(",")[0].trim() || "Local";
+  const weatherSpineLabel = `${Math.round(todayWeather.effectiveTempC)}°C // ${
+    todayWeather.commuteRainRisk ? "RAIN" : "DRY"
+  } · INDOOR ${config.location.officeTempC}°C`;
   const navTabs: { id: ActiveTab; code: string; label: string; badge: number }[] = [
     { id: "today", code: "01", label: "TODAY", badge: 0 },
     { id: "week", code: "02", label: "5-DAY", badge: 0 },
@@ -893,44 +1164,13 @@ export default function HomePage() {
   ];
 
   return (
-    <div className="h-[100dvh] flex flex-col overflow-hidden md:h-auto md:min-h-screen md:block md:overflow-visible md:pb-12 bg-[var(--bg-void)] text-[var(--ink-primary)]">
-      {/* Opaque Inverted Toast Readout */}
-      {toast && (
-        <div className="fixed bottom-[64px] md:bottom-5 right-2 sm:right-5 z-50 border border-[var(--signal-primary)] bg-[var(--bg-void)] text-[var(--ink-primary)] px-3 py-2 text-[11px] font-semibold max-w-[94vw] flex flex-wrap items-center gap-2">
-          <span className="w-2 h-2 bg-[var(--signal-primary)] shrink-0" />
-          <span className="truncate uppercase tracking-[0.04em]">{toast.message}</span>
-          {toast.actionLabel && toast.onAction && (
-            <button
-              type="button"
-              onClick={() => {
-                const fn = toast.onAction;
-                setToast(null);
-                fn?.();
-              }}
-              className="px-2 py-0.5 bg-[var(--signal-primary)] text-[var(--ink-on-accent)] text-[10px] font-bold uppercase shrink-0"
-            >
-              {toast.actionLabel}
-            </button>
-          )}
-          {toast.secondaryLabel && toast.onSecondary && (
-            <button
-              type="button"
-              onClick={() => {
-                const fn = toast.onSecondary;
-                setToast(null);
-                fn?.();
-              }}
-              className="px-2 py-0.5 border border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] text-[10px] uppercase shrink-0"
-            >
-              {toast.secondaryLabel}
-            </button>
-          )}
-        </div>
-      )}
+    <div className="h-[100dvh] flex flex-col overflow-hidden md:h-auto md:min-h-screen md:block md:overflow-visible md:pb-12 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      {/* Bottom-Right Thermal Dispatch Completion Dock */}
+      <HeimdallCompletionDock tickets={tickets} onDismiss={dismissTicket} />
 
       {/* Full-Bleed Orthogonal 1px Structural Command Header */}
-      <header className="shrink-0 md:sticky md:top-0 z-30 border-b border-[var(--border-grid)] bg-[var(--bg-void)]">
-        <div className="max-w-7xl mx-auto px-1.5 sm:px-5 h-12 sm:h-14 flex items-stretch justify-between gap-1 sm:gap-2 min-w-0">
+      <header className="relative shrink-0 md:sticky md:top-0 z-30 border-b border-[var(--border-grid)] bg-[var(--bg-canvas)]">
+        <div className="max-w-6xl mx-auto px-2.5 sm:px-5 h-12 flex items-stretch gap-0 min-w-0">
           {/* Brand Serial Cell */}
           <button
             type="button"
@@ -949,19 +1189,19 @@ export default function HomePage() {
                 { scrollTop: true }
               )
             }
-            className="flex items-center gap-1.5 sm:gap-2 pr-1.5 sm:pr-4 border-r border-[var(--border-grid)] shrink-0 text-left hover:bg-[var(--bg-panel)]"
+            className="flex items-center gap-1.5 sm:gap-2 pr-2.5 sm:pr-3 border-r border-[var(--border-grid)] shrink-0 text-left hover:bg-[var(--bg-panel)]"
           >
-            <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 bg-[var(--signal-primary)] border border-[#090A0D] shrink-0" />
-            <span className="font-display text-base sm:text-2xl font-bold tracking-[0.05em] sm:tracking-[0.06em] text-[var(--ink-primary)] leading-none">
+            <span className="w-2 h-2 sm:w-2.5 sm:h-2.5 bg-[var(--signal-volt)] border border-[#090A0D] shrink-0" />
+            <span className="font-display text-base sm:text-xl font-bold tracking-[0.05em] text-[var(--ink-primary)] leading-none">
               HEIMDALL
             </span>
-            <span className="hidden lg:inline text-[10px] text-[var(--ink-muted)] tracking-[0.08em]">
+            <span className="hidden 2xl:inline text-[0.625rem] text-[var(--ink-muted)] tracking-[0.08em]">
               // OS
             </span>
           </button>
 
           {/* Desktop 5-Cell Spec Navigation */}
-          <nav className="hidden md:flex items-stretch gap-[1px] bg-[var(--border-grid)] border-x border-[var(--border-grid)] shrink-0 my-1.5">
+          <nav className="hidden md:flex items-stretch gap-[1px] bg-[var(--border-grid)] border-r border-[var(--border-grid)] min-w-0 overflow-x-auto no-scrollbar">
             {navTabs.map((item) => {
               const active = tab === item.id;
               return (
@@ -970,20 +1210,20 @@ export default function HomePage() {
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => navigate({ tab: item.id }, { scrollTop: true })}
-                  className={`px-3 lg:px-4 text-[11px] font-semibold uppercase tracking-[0.08em] flex items-center gap-1.5 whitespace-nowrap focus:outline-none ${
+                  className={`px-2 lg:px-2.5 xl:px-3 text-[0.6875rem] uppercase tracking-[0.04em] flex items-center gap-1 whitespace-nowrap focus:outline-none ${
                     active
-                      ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                      : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
+                      ? "bg-[var(--signal-volt)] text-[#090A0D] border border-[#090A0D] font-bold"
+                      : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] font-semibold hover:bg-[var(--bg-recessed)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  <span className="opacity-65">[{item.code}]</span>
+                  <span className="hidden xl:inline opacity-65">[{item.code}]</span>
                   <span>{item.label}</span>
                   {item.badge > 0 && (
                     <span
-                      className={`px-1 text-[10px] font-bold ${
+                      className={`px-1 text-[0.625rem] font-bold tabular-nums ${
                         active
                           ? "bg-[#090A0D] text-[#C8FF00]"
-                          : "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border border-[#090A0D]"
+                          : "bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)]"
                       }`}
                     >
                       {item.badge}
@@ -994,24 +1234,24 @@ export default function HomePage() {
             })}
           </nav>
 
-          {/* Right Utility Cells: Weather · Scope · Theme · Config */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Right Utility Cells: Weather · Scope · Theme · Admin · Config · Sign Out */}
+          <div className="ml-auto pl-2 flex items-center gap-1 sm:gap-1.5 shrink-0">
             {tab === "today" && (
               <button
                 type="button"
                 onClick={() => setWeatherOpen((v) => !v)}
                 aria-expanded={weatherOpen}
                 title={`Toggle ${cityShort} 3-slice commute weather & calibration`}
-                className={`min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] flex items-center gap-0.5 sm:gap-1 whitespace-nowrap ${
+                className={`h-8 px-1.5 sm:px-2 border text-[0.625rem] sm:text-[0.6875rem] font-semibold uppercase tracking-[0.04em] flex items-center gap-0.5 sm:gap-1 whitespace-nowrap ${
                   weatherOpen
-                    ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[#090A0D]"
+                    ? "tab-secondary is-active"
                     : todayWeather.commuteRainRisk
                       ? "bg-[var(--signal-cyan-tint)] border-[var(--signal-cyan)] text-[var(--signal-cyan)]"
-                      : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[#090A0D]"
+                      : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--signal-volt)] hover:text-[#090A0D] hover:border-[#090A0D]"
                 }`}
               >
                 <span>{Math.round(todayWeather.effectiveTempC)}°</span>
-                <span className="hidden sm:inline">
+                <span className="hidden lg:inline">
                   // {todayWeather.commuteRainRisk ? "RAIN" : "DRY"}
                 </span>
                 <span>{weatherOpen ? "▲" : "▼"}</span>
@@ -1026,10 +1266,10 @@ export default function HomePage() {
                 aria-expanded={filtersOpen}
                 aria-label="Wardrobe scope filters"
                 title="Incoming Orders & Wishlist filters"
-                className={`min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] flex items-center gap-1 ${
+                className={`h-8 px-1.5 sm:px-2 border text-[0.625rem] sm:text-[0.6875rem] font-semibold uppercase tracking-[0.04em] flex items-center gap-1 whitespace-nowrap ${
                   filtersOpen
-                    ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[#090A0D]"
-                    : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[#090A0D]"
+                    ? "tab-secondary is-active"
+                    : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--signal-volt)] hover:text-[#090A0D] hover:border-[#090A0D]"
                 }`}
               >
                 <span>SCOPE</span>
@@ -1039,10 +1279,10 @@ export default function HomePage() {
               </button>
 
               {filtersOpen && (
-                <div className="fixed inset-x-2 top-[52px] w-auto sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-80 border border-[var(--border-strong)] bg-[var(--bg-panel)] z-50">
-                  <div className="cap-strip">
-                    <span>SYS.SCOPE // INVENTORY</span>
-                    <span>
+                <div className="fixed inset-x-2 top-12 w-auto sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-80 border border-[var(--border-strong)] bg-[var(--bg-panel)] z-50">
+                  <div className="chrome-cap-strip">
+                    <span className="dymo-punch">SYS.SCOPE // INVENTORY</span>
+                    <span className="dymo-punch tabular-nums">
                       {garments.length} PCS · {state.lookbooksCount} LB
                     </span>
                   </div>
@@ -1068,21 +1308,21 @@ export default function HomePage() {
                           })
                         );
                       }}
-                      className="swiss-cell swiss-cell--panel p-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-elevated)]"
+                      className="swiss-cell swiss-cell--panel p-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-recessed)]"
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-semibold uppercase text-[var(--ink-primary)]">
+                        <div className="text-[0.6875rem] font-semibold uppercase text-[var(--ink-primary)]">
                           [01] INCOMING ORDERS
                         </div>
-                        <div className="text-[10px] text-[var(--ink-secondary)]">
+                        <div className="text-[0.625rem] text-[var(--ink-secondary)]">
                           Include incoming wardrobe orders in recommendations
                         </div>
                       </div>
                       <span
-                        className={`px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                        className={`px-2 py-0.5 text-[0.625rem] font-bold shrink-0 border ${
                           config.features.includeIncomingOrders
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                            : "bg-[var(--bg-void)] text-[var(--ink-muted)] border border-[var(--border-grid)]"
+                            ? "bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)] border-[var(--tab-active-bg)]"
+                            : "bg-[var(--bg-recessed)] text-[var(--ink-muted)] border-[var(--border-grid)]"
                         }`}
                       >
                         {config.features.includeIncomingOrders ? "ON" : "OFF"}
@@ -1110,21 +1350,21 @@ export default function HomePage() {
                           })
                         );
                       }}
-                      className="swiss-cell swiss-cell--panel p-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-elevated)]"
+                      className="swiss-cell swiss-cell--panel p-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-recessed)]"
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-semibold uppercase text-[var(--ink-primary)]">
+                        <div className="text-[0.6875rem] font-semibold uppercase text-[var(--ink-primary)]">
                           [02] WISHLIST TROUSERS
                         </div>
-                        <div className="text-[10px] text-[var(--ink-secondary)]">
+                        <div className="text-[0.625rem] text-[var(--ink-secondary)]">
                           Preview straight mid-grey flannels &amp; stone chinos
                         </div>
                       </div>
                       <span
-                        className={`px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                        className={`px-2 py-0.5 text-[0.625rem] font-bold shrink-0 border ${
                           config.features.wishlistPreview
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                            : "bg-[var(--bg-void)] text-[var(--ink-muted)] border border-[var(--border-grid)]"
+                            ? "bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)] border-[var(--tab-active-bg)]"
+                            : "bg-[var(--bg-recessed)] text-[var(--ink-muted)] border-[var(--border-grid)]"
                         }`}
                       >
                         {config.features.wishlistPreview ? "ON" : "OFF"}
@@ -1137,17 +1377,17 @@ export default function HomePage() {
                         setFiltersOpen(false);
                         setCalibratorState({ open: true, initialLane: resolveStyleLane(mode) });
                       }}
-                      className="swiss-cell swiss-cell--light p-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--signal-primary)]"
+                      className="swiss-cell stock-tyvek p-3 flex items-center justify-between gap-2 text-left hover:bg-[var(--signal-volt)]"
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold uppercase text-[var(--ink-on-light)]">
+                        <div className="text-[0.6875rem] font-bold uppercase text-[#090A0D]">
                           [03] 30S TASTE CALIBRATOR ({CALIBRATION_LANE_META[resolveStyleLane(mode)].shortLabel})
                         </div>
-                        <div className="text-[10px] text-[var(--ink-muted-light)]">
+                        <div className="text-[0.625rem] text-[#4A505C]">
                           Swipe {CALIBRATION_LANE_META[resolveStyleLane(mode)].label} looks
                         </div>
                       </div>
-                      <span className="px-2 py-0.5 bg-[#090A0D] text-[#C8FF00] text-[10px] font-bold shrink-0">
+                      <span className="px-2 py-0.5 bg-[#090A0D] text-[#C8FF00] border border-[#090A0D] text-[0.625rem] font-bold shrink-0">
                         RUN -&gt;
                       </span>
                     </button>
@@ -1156,103 +1396,102 @@ export default function HomePage() {
               )}
             </div>
 
-            {/* Theme Surface Switch (Obsidian Dark <-> Clinical Polymer Light) */}
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Toggle dark and light theme"
-              title={
-                theme === "light"
-                  ? "Switch to Obsidian Dark Mode"
-                  : "Switch to Clinical Polymer Light Mode"
-              }
-              className="min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[#090A0D] text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap"
-            >
-              <span className="sm:hidden">{theme === "light" ? "[DRK]" : "[LGT]"}</span>
-              <span className="hidden sm:inline">{theme === "light" ? "[DARK]" : "[LIGHT]"}</span>
-            </button>
-
-            {/* Tenant Badge & Admin Governance Link */}
-            {state?.currentUser && (
-              <span
-                title={`Signed in as ${state.currentUser.displayName} (@${state.currentUser.slug})`}
-                className="hidden lg:inline-flex items-center min-h-[30px] sm:min-h-[32px] px-2 py-1 border border-[var(--border-grid)] bg-[var(--bg-void)] text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--ink-secondary)] whitespace-nowrap"
-              >
-                {state.currentUser.displayName}
-              </span>
-            )}
-            {state?.currentUser?.role === "admin" && (
-              <Link
-                href="/admin"
-                aria-label="Admin Console"
-                title="Admin Governance, Users & Invites"
-                className="min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--signal-primary-ink)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[#090A0D] text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap inline-flex items-center"
-              >
-                [ADM]
-              </Link>
-            )}
-
-            {/* Settings Trigger Cell */}
-            <button
-              type="button"
-              onClick={() => navigate({ tab: "config" }, { scrollTop: true })}
-              aria-label="Settings & config.json"
-              title="Settings, Image Gateway & config.json"
-              className={`min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap ${
-                tab === "config"
-                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[#090A0D]"
-                  : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[#090A0D]"
-              }`}
-            >
-              [CFG]
-            </button>
-
-            {state?.currentUser && (
+            {/* Shared-Border System Controls */}
+            <div className="inline-flex items-stretch h-8 border border-[var(--border-strong)] divide-x divide-[var(--border-grid)] bg-[var(--bg-panel)]">
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    await fetch("/api/auth/logout", { method: "POST" });
-                  } finally {
-                    window.location.assign("/login");
-                  }
-                }}
-                aria-label="Sign out"
-                title={`Sign out (${state.currentUser.displayName})`}
-                className="min-h-[30px] sm:min-h-[32px] px-1.5 sm:px-2.5 py-1 border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:bg-[var(--signal-crimson)] hover:text-white hover:border-[#090A0D] text-[10px] sm:text-[11px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.06em] whitespace-nowrap"
+                onClick={toggleTheme}
+                aria-label="Toggle dark and light theme"
+                title={
+                  theme === "light"
+                    ? "Switch to Anodized Obsidian Dark Mode"
+                    : "Switch to Archival Xerox Light Mode"
+                }
+                className="h-full px-1.5 sm:px-2 bg-[var(--bg-panel)] text-[var(--ink-primary)] hover:bg-[var(--signal-volt)] hover:text-[#090A0D] text-[0.625rem] sm:text-[0.6875rem] font-semibold uppercase tracking-[0.04em] whitespace-nowrap inline-flex items-center"
               >
-                [OUT]
+                <span className="lg:hidden">{theme === "light" ? "[DRK]" : "[LGT]"}</span>
+                <span className="hidden lg:inline">{theme === "light" ? "[DARK]" : "[LIGHT]"}</span>
               </button>
-            )}
+
+              {state?.currentUser?.role === "admin" && (
+                <Link
+                  href="/admin"
+                  aria-label="Admin Console"
+                  title="Admin Governance, Users & Invites"
+                  className="h-full px-1.5 sm:px-2 bg-[var(--bg-panel)] text-[var(--ink-primary)] hover:bg-[var(--signal-volt)] hover:text-[#090A0D] text-[0.625rem] sm:text-[0.6875rem] font-semibold uppercase tracking-[0.04em] whitespace-nowrap inline-flex items-center"
+                >
+                  [ADM]
+                </Link>
+              )}
+
+              <button
+                type="button"
+                onClick={() => navigate({ tab: "config" }, { scrollTop: true })}
+                aria-label="Settings & config.json"
+                title="Settings, Image Gateway & config.json"
+                className={`h-full px-1.5 sm:px-2 text-[0.625rem] sm:text-[0.6875rem] font-semibold uppercase tracking-[0.04em] whitespace-nowrap inline-flex items-center ${
+                  tab === "config"
+                    ? "bg-[var(--signal-volt)] text-[#090A0D] font-bold"
+                    : "bg-[var(--bg-panel)] text-[var(--ink-primary)] hover:bg-[var(--signal-volt)] hover:text-[#090A0D]"
+                }`}
+              >
+                [CFG]
+              </button>
+
+              {state?.currentUser && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await fetch("/api/auth/logout", { method: "POST" });
+                    } finally {
+                      window.location.assign("/login");
+                    }
+                  }}
+                  aria-label="Sign out"
+                  title={`Sign out (${state.currentUser.displayName})`}
+                  className="h-full px-1.5 sm:px-2 bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:bg-[var(--signal-crimson)] hover:text-[#F2F4F0] text-[0.625rem] sm:text-[0.6875rem] font-semibold uppercase tracking-[0.04em] whitespace-nowrap inline-flex items-center"
+                >
+                  [OUT]
+                </button>
+              )}
+            </div>
           </div>
         </div>
+        <HeimdallSyncRail
+          active={revalidating || flushingProgress !== null}
+          tone={flushingProgress !== null ? "volt" : "cyan"}
+          className="absolute bottom-0 inset-x-0"
+        />
       </header>
 
       {/* Main Telemetry Workspace */}
       <main
         ref={mainRef}
-        className="flex-1 overflow-y-auto overscroll-y-contain md:flex-none md:overflow-visible w-full min-w-0 max-w-7xl mx-auto px-2 sm:px-5 pt-3 sm:pt-5 pb-6 space-y-3 sm:space-y-4"
+        className="flex-1 overflow-y-auto overscroll-y-contain md:flex-none md:overflow-visible w-full min-w-0 max-w-6xl mx-auto px-2.5 sm:px-5 pt-3 sm:pt-5 pb-6 space-y-3 sm:space-y-4"
       >
         {tab === "today" && (
           <>
             {/* Today Occasion & View Control Matrix */}
             <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)] min-w-0 max-w-full">
               <div className="flex flex-col xl:flex-row xl:items-stretch justify-between divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-grid)] min-w-0">
-                {/* 5-Mode Selector Strip */}
-                <section className="min-w-0 flex-1 flex items-stretch overflow-x-auto no-scrollbar divide-x divide-[var(--border-grid)]">
+                {/* 5-Mode Selector Strip (Layer 3 High-Contrast Ink Inversion) */}
+                <section
+                  role="tablist"
+                  aria-label="Day occasion modes"
+                  className="min-w-0 flex-1 flex items-stretch overflow-x-auto no-scrollbar divide-x divide-[var(--border-grid)]"
+                >
                   {DAY_MODES.map((m) => {
                     const active = mode === m.id;
                     return (
                       <button
                         key={m.id}
                         type="button"
+                        role="tab"
+                        aria-selected={active}
                         onClick={() => navigate({ mode: m.id, vibe: "all", look: 1 })}
                         title={m.sub}
-                        className={`px-2.5 xl:px-2.5 py-2 text-[11px] font-semibold uppercase tracking-[0.04em] shrink-0 whitespace-nowrap ${
-                          active
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                            : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-                        }`}
+                        className="tab-secondary px-2.5 xl:px-3 py-2 text-[0.6875rem] font-semibold uppercase tracking-[0.04em] shrink-0 whitespace-nowrap"
                       >
                         <span className="lg:hidden">[{m.code}] {m.shortLabel}</span>
                         <span className="hidden lg:inline">[{m.code}] {m.label}</span>
@@ -1262,34 +1501,26 @@ export default function HomePage() {
                 </section>
 
                 {/* View Mode + Archive Trigger */}
-                <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 p-1.5 bg-[var(--bg-void)] min-w-0 shrink-0">
+                <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 p-1.5 bg-[var(--bg-recessed)] min-w-0 shrink-0">
                   <div className="flex items-center gap-1.5">
-                    {revalidating && (
-                      <span className="px-2 py-1 text-[10px] font-bold uppercase bg-[var(--signal-cyan)] text-[var(--ink-on-cyan)]">
-                        [SCORING...]
-                      </span>
-                    )}
+                    <HeimdallSyncBadge active={revalidating} label="SCORING" tone="cyan" />
 
-                    <div className="inline-flex border border-[var(--border-strong)] bg-[var(--bg-panel)]">
+                    <div className="inline-flex border border-[var(--border-strong)] bg-[var(--bg-panel)]" role="tablist" aria-label="Today layout view">
                       <button
                         type="button"
+                        role="tab"
+                        aria-selected={todayView === "top5"}
                         onClick={() => navigate({ view: "top5" })}
-                        className={`px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
-                          todayView === "top5"
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                            : "text-[var(--ink-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="tab-secondary px-2.5 py-1 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] whitespace-nowrap"
                       >
                         TOP 5
                       </button>
                       <button
                         type="button"
+                        role="tab"
+                        aria-selected={todayView === "deck"}
                         onClick={() => navigate({ view: "deck", look: 1 }, { scrollTop: true })}
-                        className={`px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] border-l border-[var(--border-strong)] whitespace-nowrap ${
-                          todayView === "deck"
-                            ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                            : "text-[var(--ink-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--ink-primary)]"
-                        }`}
+                        className="tab-secondary px-2.5 py-1 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] border-l border-[var(--border-strong)] whitespace-nowrap"
                       >
                         CYCLE [{todayOutfits.length}]
                       </button>
@@ -1300,12 +1531,12 @@ export default function HomePage() {
                     type="button"
                     onClick={() => navigate({ archivedOpen: !route.archivedOpen })}
                     title="Track and restore archived combinations"
-                    className={`px-2.5 py-1 border text-[11px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
+                    className={`px-2.5 py-1 border text-[0.6875rem] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
                       route.archivedOpen
-                        ? "bg-[var(--signal-crimson)] text-[var(--ink-on-crimson)] border-[var(--signal-crimson)]"
+                        ? "bg-[var(--signal-crimson)] text-[#F2F4F0] border-[#090A0D]"
                         : archivedCombinations.length > 0
-                          ? "bg-[var(--bg-panel)] border-[var(--signal-crimson)] text-[var(--signal-crimson)] hover:bg-[var(--signal-crimson)] hover:text-[var(--ink-on-crimson)]"
-                          : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-secondary)] hover:border-[var(--signal-primary-ink)]"
+                          ? "bg-[var(--bg-panel)] border-[var(--signal-crimson)] text-[var(--signal-crimson)] hover:bg-[var(--signal-crimson)] hover:text-[#F2F4F0] hover:border-[#090A0D]"
+                          : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-secondary)] hover:border-[var(--ink-primary)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
                     <span className="sm:hidden">ARCH [{archivedCombinations.length}]</span>
@@ -1319,12 +1550,12 @@ export default function HomePage() {
             {!isAnyTasteCalibrated(config.tasteProfile) && !config.tasteProfile.dismissedPrompt && (
               <div className="border border-[var(--border-strong)] bg-[var(--bg-panel)] flex items-stretch justify-between gap-2 min-w-0">
                 <div className="flex items-stretch gap-2.5 min-w-0">
-                  <div className="w-2 pattern-hazard shrink-0" />
+                  <div className="w-2 pattern-hazard shrink-0 border-r border-[#090A0D]" />
                   <div className="py-2 pr-2 min-w-0">
-                    <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[var(--signal-primary-ink)] truncate">
+                    <div className="text-[0.6875rem] font-bold uppercase tracking-[0.06em] text-[var(--ink-primary)] truncate">
                       CAL.INIT // 30S TASTE CALIBRATOR · {CALIBRATION_LANE_META[resolveStyleLane(mode)].label}
                     </div>
-                    <div className="text-[10px] text-[var(--ink-secondary)] truncate">
+                    <div className="text-[0.625rem] text-[var(--ink-secondary)] truncate">
                       Swipe apples-to-apples looks in this lane · {archivedCombinations.length} archives factored
                     </div>
                   </div>
@@ -1335,7 +1566,7 @@ export default function HomePage() {
                     onClick={() =>
                       setCalibratorState({ open: true, initialLane: resolveStyleLane(mode) })
                     }
-                    className="action-cell action-cell--volt whitespace-nowrap"
+                    className="action-cell action-cell--volt chrome-frame whitespace-nowrap"
                   >
                     START -&gt;
                   </button>
@@ -1355,7 +1586,7 @@ export default function HomePage() {
                         })
                       );
                     }}
-                    className="px-2 py-1.5 border border-[var(--border-strong)] text-[10px] text-[var(--ink-secondary)] hover:bg-[var(--signal-crimson)] hover:text-[var(--ink-on-crimson)]"
+                    className="action-cell px-2 py-1.5 text-[0.625rem] hover:bg-[var(--signal-crimson)] hover:text-[#F2F4F0]"
                   >
                     [X]
                   </button>
@@ -1365,135 +1596,137 @@ export default function HomePage() {
 
             {/* Collapsible 3-Slice Commute Weather & Thermal Telemetry Matrix */}
             {weatherOpen && (
-              <section className="border border-[var(--border-grid)] bg-[var(--bg-panel)] overflow-hidden">
-                <div className="cap-strip cap-strip--cyan">
-                  <span>
-                    WX.TELEMETRY // {config.location.city} · 3-SLICE COMMUTE
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setWeatherOpen(false)}
-                    className="font-bold hover:underline"
-                  >
-                    HIDE [X]
-                  </button>
-                </div>
-
-                <div className="swiss-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-0">
-                  {[
-                    todayWeather.morningCommute,
-                    todayWeather.officeIndoor,
-                    todayWeather.eveningReturn,
-                  ].map((sl, sIdx) => (
-                    <div
-                      key={sl.label}
-                      className="swiss-cell swiss-cell--panel p-3 flex items-center justify-between gap-2 reg-mark"
+              <section className="swiss-grid">
+                <div className="swiss-cell swiss-cell--panel p-0 overflow-hidden">
+                  <div className="chrome-cap-strip">
+                    <span className="dymo-punch">
+                      WX.TELEMETRY // {config.location.city} · 3-SLICE COMMUTE
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setWeatherOpen(false)}
+                      className="dymo-punch hover:bg-[var(--signal-volt)] hover:text-[#090A0D]"
                     >
-                      <div className="min-w-0">
-                        <div className="text-[10px] text-[var(--ink-muted)] uppercase">
-                          [0{sIdx + 1}] {sl.label}
-                        </div>
-                        <div className="text-xs font-semibold text-[var(--ink-primary)] mt-1 truncate">
-                          {sl.summary}
-                        </div>
-                      </div>
-                      <div className="text-right font-display text-lg font-bold text-[var(--signal-primary-ink)] whitespace-nowrap shrink-0">
-                        {sl.feelsLikeC}°C
-                      </div>
-                    </div>
-                  ))}
+                      HIDE [X]
+                    </button>
+                  </div>
 
-                  <div className="swiss-cell swiss-cell--panel p-3 flex flex-col justify-between gap-2 min-w-0 overflow-hidden">
-                    <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--ink-secondary)] uppercase">
-                      <span className="truncate">
-                        [04] SIM ({config.location.thermalOffsetC >= 0 ? "+" : ""}
-                        {config.location.thermalOffsetC}°C)
-                      </span>
-                      {(tempOverride !== "" || rainOverride !== "") && (
+                  <div className="swiss-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-0">
+                    {[
+                      todayWeather.morningCommute,
+                      todayWeather.officeIndoor,
+                      todayWeather.eveningReturn,
+                    ].map((sl, sIdx) => (
+                      <div
+                        key={sl.label}
+                        className="swiss-cell swiss-cell--panel p-3 flex items-center justify-between gap-2 reg-mark"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[0.625rem] text-[var(--ink-muted)] uppercase">
+                            [0{sIdx + 1}] {sl.label}
+                          </div>
+                          <div className="text-xs font-semibold text-[var(--ink-primary)] mt-1 truncate">
+                            {sl.summary}
+                          </div>
+                        </div>
+                        <div className="text-right font-display text-lg font-bold text-[var(--ink-primary)] whitespace-nowrap shrink-0">
+                          {sl.feelsLikeC}°C
+                        </div>
+                      </div>
+                    ))}
+
+                    <div className="swiss-cell swiss-cell--panel p-3 flex flex-col justify-between gap-2 min-w-0 overflow-hidden">
+                      <div className="flex items-center justify-between gap-1 text-[0.625rem] text-[var(--ink-secondary)] uppercase">
+                        <span className="truncate">
+                          [04] SIM ({config.location.thermalOffsetC >= 0 ? "+" : ""}
+                          {config.location.thermalOffsetC}°C)
+                        </span>
+                        {(tempOverride !== "" || rainOverride !== "") && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTempOverride("");
+                              setRainOverride("");
+                            }}
+                            className="text-[var(--ink-primary)] hover:underline whitespace-nowrap font-bold"
+                          >
+                            [RESET]
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="range"
+                          min={-1}
+                          max={25}
+                          value={
+                            tempOverride !== ""
+                              ? Number(tempOverride)
+                              : Math.round(todayWeather.effectiveTempC)
+                          }
+                          onChange={(e) => setTempOverride(e.target.value)}
+                          className="flex-1 min-w-0 w-full"
+                        />
                         <button
                           type="button"
-                          onClick={() => {
-                            setTempOverride("");
-                            setRainOverride("");
-                          }}
-                          className="text-[var(--signal-primary-ink)] hover:underline whitespace-nowrap font-bold"
+                          onClick={() =>
+                            setRainOverride(
+                              rainOverride === "true"
+                                ? "false"
+                                : rainOverride === "false"
+                                  ? ""
+                                  : "true"
+                            )
+                          }
+                          className={`shrink-0 px-2 py-1 text-[0.625rem] font-bold uppercase border whitespace-nowrap ${
+                            todayWeather.commuteRainRisk
+                              ? "bg-[var(--signal-cyan)] text-[var(--ink-on-cyan)] border-[#090A0D]"
+                              : "bg-[var(--bg-recessed)] border-[var(--border-strong)] text-[var(--ink-secondary)] hover:border-[var(--ink-primary)]"
+                          }`}
                         >
-                          [RESET]
+                          {todayWeather.commuteRainRisk ? "RAIN" : "DRY"}
                         </button>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <input
-                        type="range"
-                        min={-1}
-                        max={25}
-                        value={
-                          tempOverride !== ""
-                            ? Number(tempOverride)
-                            : Math.round(todayWeather.effectiveTempC)
-                        }
-                        onChange={(e) => setTempOverride(e.target.value)}
-                        className="flex-1 min-w-0 w-full"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setRainOverride(
-                            rainOverride === "true"
-                              ? "false"
-                              : rainOverride === "false"
-                                ? ""
-                                : "true"
-                          )
-                        }
-                        className={`shrink-0 px-2 py-1 text-[10px] font-bold uppercase border whitespace-nowrap ${
-                          todayWeather.commuteRainRisk
-                            ? "bg-[var(--signal-cyan)] text-[var(--ink-on-cyan)] border-[var(--signal-cyan)]"
-                            : "bg-[var(--bg-void)] border-[var(--border-strong)] text-[var(--ink-secondary)] hover:border-[var(--signal-primary-ink)]"
-                        }`}
-                      >
-                        {todayWeather.commuteRainRisk ? "RAIN" : "DRY"}
-                      </button>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="p-3 border-t border-[var(--border-grid)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] bg-[var(--bg-void)]">
-                  {todayWeather.commuteRainRisk ? (
-                    <div className="text-[var(--signal-cyan)]">
-                      <strong>[!] SUEDE SHIELD ACTIVE:</strong> Brown suede Chelsea boots automatically protected today.
-                    </div>
-                  ) : (
-                    <div className="text-[var(--ink-secondary)]">
-                      // DRY COMMUTE WINDOWS — Suede Chelsea boots and tailored wool/linen unlocked.
-                    </div>
-                  )}
+                  <div className="p-3 border-t border-[var(--border-grid)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[0.6875rem] bg-[var(--bg-recessed)]">
+                    {todayWeather.commuteRainRisk ? (
+                      <div className="text-[var(--signal-cyan)]">
+                        <strong>[!] SUEDE SHIELD ACTIVE:</strong> Brown suede Chelsea boots automatically protected today.
+                      </div>
+                    ) : (
+                      <div className="text-[var(--ink-secondary)]">
+                        // DRY COMMUTE WINDOWS — Suede Chelsea boots and tailored wool/linen unlocked.
+                      </div>
+                    )}
 
-                  <div className="flex flex-wrap items-center gap-1">
-                    <span className="text-[10px] text-[var(--ink-muted)] uppercase mr-1">
-                      YESTERDAY FELT:
-                    </span>
-                    {(
-                      [
-                        ["too_cold", "CHILLY"],
-                        ["just_right", "SPOT ON"],
-                        ["too_warm", "TOO WARM"],
-                      ] as const
-                    ).map(([val, lbl]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() =>
-                          postAction(
-                            { action: "thermal_feedback", feedback: val },
-                            `Thermal calibration updated (${lbl})`
-                          )
-                        }
-                        className="action-cell px-2 py-1 text-[10px]"
-                      >
-                        {lbl}
-                      </button>
-                    ))}
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[0.625rem] text-[var(--ink-muted)] uppercase mr-1">
+                        YESTERDAY FELT:
+                      </span>
+                      {(
+                        [
+                          ["too_cold", "CHILLY"],
+                          ["just_right", "SPOT ON"],
+                          ["too_warm", "TOO WARM"],
+                        ] as const
+                      ).map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() =>
+                            postAction(
+                              { action: "thermal_feedback", feedback: val },
+                              `Thermal calibration updated (${lbl})`
+                            )
+                          }
+                          className="action-cell px-2 py-1 text-[0.625rem]"
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </section>
@@ -1516,21 +1749,21 @@ export default function HomePage() {
 
             {/* Active Locked Pieces Strip */}
             {lockedIds.length > 0 && (
-              <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] p-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-primary)]">
-                  <span className="font-bold uppercase text-[var(--signal-primary-ink)]">PINNED:</span>
+              <div className="stock-tyvek border border-[#090A0D] p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-[#090A0D]">
+                  <span className="vinyl-sticker text-[0.625rem]">PINNED</span>
                   {lockedIds.map((id) => (
                     <span
                       key={id}
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-[var(--bg-void)] border border-[var(--signal-primary-ink)] text-[var(--ink-primary)]"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-[#F3F4F0] border border-[#090A0D] text-[#090A0D]"
                     >
-                      <span className="truncate max-w-[200px] sm:max-w-none">
+                      <span className="truncate max-w-[200px] sm:max-w-none font-medium">
                         {byId.get(id)?.name || id}
                       </span>
                       <button
                         type="button"
                         onClick={() => toggleLock(id)}
-                        className="text-[var(--signal-primary-ink)] hover:text-[var(--signal-crimson)] font-bold"
+                        className="text-[#090A0D] hover:text-[var(--signal-crimson)] font-bold"
                       >
                         [X]
                       </button>
@@ -1540,7 +1773,7 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => navigate({ locked: [], look: 1 })}
-                  className="text-[11px] text-[var(--signal-primary-ink)] hover:underline font-bold uppercase"
+                  className="action-cell text-[0.625rem] py-1 px-2"
                 >
                   CLEAR PIN
                 </button>
@@ -1548,10 +1781,11 @@ export default function HomePage() {
             )}
 
             {todayView === "deck" ? (
-              <section className={revalidating ? "opacity-80" : "opacity-100"}>
+              <section>
                 <LookDeckCycler
                   mode={mode}
                   modeLabel={activeModeMeta.label}
+                  weatherSpineLabel={weatherSpineLabel}
                   outfits={todayOutfits}
                   lockedIds={lockedIds}
                   studioCutoutDefault={config.features.studioCutoutView}
@@ -1575,9 +1809,9 @@ export default function HomePage() {
                 />
               </section>
             ) : (
-              <section className={`space-y-4 sm:space-y-5 ${revalidating ? "opacity-80" : "opacity-100"}`}>
+              <section className="space-y-4 sm:space-y-5">
                 {todayOutfits.length === 0 ? (
-                  <div className="swiss-cell reg-mark text-center space-y-3 border border-[var(--border-grid)]">
+                  <div className="swiss-cell chamber-halftone reg-mark text-center space-y-3 p-6">
                     <p className="text-xs text-[var(--ink-secondary)] uppercase tracking-[0.06em]">
                       {garments.length === 0
                         ? "YOUR CLOSET IS EMPTY — IMPORT A GARMENT ZIP OR PHOTOS TO GENERATE DAILY OUTFITS."
@@ -1588,7 +1822,7 @@ export default function HomePage() {
                             : "NO CLEAN OUTFITS MATCH YOUR ACTIVE CONSTRAINTS."}
                     </p>
                     {(hasFallbackTaggedInCloset || retagQueueCount > 0) && missingCoreSlots.length > 0 && (
-                      <p className="text-[11px] text-[var(--signal-orange)]">
+                      <p className="text-[0.6875rem] text-[var(--signal-orange)]">
                         Detected fallback-tagged garments in your closet — run Vision Re-Tag to restore Footwear &amp; Bottom categories automatically.
                       </p>
                     )}
@@ -1670,7 +1904,7 @@ export default function HomePage() {
                         setMobileSlideIdx(clamped);
                         const child = carouselRef.current?.children[clamped] as HTMLElement | undefined;
                         if (carouselRef.current && child) {
-                          carouselRef.current.scrollTo({ left: child.offsetLeft, behavior: "smooth" });
+                          carouselRef.current.scrollTo({ left: child.offsetLeft, behavior: "auto" });
                         }
                       };
                       return (
@@ -1691,8 +1925,8 @@ export default function HomePage() {
                                       onClick={() => scrollToSlide(i)}
                                       className={`h-2 ${
                                         i === activeSlide
-                                          ? "w-5 bg-[var(--signal-primary)]"
-                                          : "w-2 bg-[var(--border-strong)]"
+                                          ? "w-5 bg-[var(--ink-primary)]"
+                                          : "w-2 bg-[var(--border-grid)]"
                                       }`}
                                     />
                                   ))}
@@ -1703,7 +1937,7 @@ export default function HomePage() {
                                     aria-label="Previous look"
                                     disabled={activeSlide === 0}
                                     onClick={() => scrollToSlide(activeSlide - 1)}
-                                    className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-void)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
+                                    className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
                                   >
                                     &lt;
                                   </button>
@@ -1712,7 +1946,7 @@ export default function HomePage() {
                                     aria-label="Next look"
                                     disabled={activeSlide >= maxSlide}
                                     onClick={() => scrollToSlide(activeSlide + 1)}
-                                    className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-void)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
+                                    className="w-7 h-7 border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--ink-primary)] disabled:opacity-35 text-xs font-bold"
                                   >
                                     &gt;
                                   </button>
@@ -1737,10 +1971,11 @@ export default function HomePage() {
                             className="flex overflow-x-auto snap-x snap-mandatory gap-4 no-scrollbar"
                           >
                             {todayOutfits.slice(0, 5).map((outfit, idx) => (
-                              <div key={outfit.signatureHash} className="w-full shrink-0 snap-center">
+                              <div key={outfit.signatureHash} className="w-full shrink-0 snap-center pt-3.5">
                                 <OutfitCard
                                   rank={idx + 1}
                                   outfit={outfit}
+                                  weatherSpineLabel={weatherSpineLabel}
                                   lockedIds={lockedIds}
                                   studioCutoutDefault={config.features.studioCutoutView}
                                   liveGenEnabled={config.features.liveLookbookGeneration}
@@ -1770,6 +2005,7 @@ export default function HomePage() {
                           anchorId={`pick-${idx + 1}`}
                           rank={idx + 1}
                           outfit={outfit}
+                          weatherSpineLabel={weatherSpineLabel}
                           lockedIds={lockedIds}
                           studioCutoutDefault={config.features.studioCutoutView}
                           liveGenEnabled={config.features.liveLookbookGeneration}
@@ -1800,7 +2036,7 @@ export default function HomePage() {
                         <button
                           type="button"
                           onClick={() => navigate({ view: "deck", look: 1 }, { scrollTop: true })}
-                          className="swiss-cell action-cell action-cell--volt justify-center px-6 py-4 text-xs"
+                          className="swiss-cell action-cell action-cell--volt chrome-frame justify-center px-6 py-4 text-xs"
                         >
                           CYCLE ALL {todayOutfits.length} LOOKS -&gt;
                         </button>
@@ -1893,7 +2129,8 @@ export default function HomePage() {
                 { scrollTop: true }
               );
               notify(
-                `Pinned ${target?.name || "piece"} — showing best full-body lookbooks around it!`
+                `Pinned ${target?.name || "piece"} — showing best full-body lookbooks around it!`,
+                { tone: "done", category: "CLOSET" }
               );
             }}
             onQuickLaundry={async (id, nextState) => {
@@ -1935,7 +2172,7 @@ export default function HomePage() {
             onUploaded={async () => {
               mutationEpochRef.current += 1;
               clientCacheRef.current.clear();
-              notify("Wardrobe updated!");
+              notify("Wardrobe updated!", { tone: "done", category: "CLOSET" });
               await fetchFullState();
             }}
             onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
@@ -1954,6 +2191,10 @@ export default function HomePage() {
             calibrationOverview={state.calibrationOverview}
             studioCutoutDefault={config.features.studioCutoutView}
             liveGenEnabled={config.features.liveLookbookGeneration}
+            liveGatewayReady={liveGatewayReady}
+            isAdmin={isAdmin}
+            adminDirectImgenMode={adminDirectImgenMode}
+            flushingProgress={flushingProgress}
             canDirectRender={canDirectRender}
             laundryPendingCount={laundryPendingCount}
             antigravityBridge={antigravityBridge}
@@ -1963,7 +2204,10 @@ export default function HomePage() {
             onLookbooksGenerated={async () => {
               mutationEpochRef.current += 1;
               clientCacheRef.current.clear();
-              notify("New 9:16 triptych lookbooks saved to MediaStore!");
+              notify("New 9:16 triptych lookbooks saved to MediaStore!", {
+                tone: "done",
+                category: "LOOKBOOK",
+              });
               await fetchFullState();
             }}
             onRetagCompleted={async () => {
@@ -1978,7 +2222,7 @@ export default function HomePage() {
             onRemoveBakeQueueItem={async (signatureHash, clearAll) => {
               await postAction(
                 { action: "remove_bake_queue_item", signatureHash, clearAll },
-                clearAll ? "Cleared Antigravity Bake Queue" : "Removed item from Bake Queue",
+                clearAll ? "Cleared Bake Queue" : "Removed item from Bake Queue",
                 (prev) => ({
                   ...prev,
                   bakeQueue: clearAll
@@ -1989,7 +2233,7 @@ export default function HomePage() {
             }}
             onArchiveBakeQueueItem={handleArchiveBakeQueueItem}
             onRenderBakeQueueItemLive={handleRenderBakeQueueItemLive}
-            onFlushBakeQueueToAntigravity={handleFlushBakeQueueToAntigravity}
+            onFlushBakeQueue={handleFlushBakeQueue}
             onBrowseDeckCutouts={() =>
               navigate({ tab: "today", view: "deck", photosOnly: false, look: 1 }, { scrollTop: true })
             }
@@ -2009,20 +2253,16 @@ export default function HomePage() {
             onToggleTheme={toggleTheme}
             hasGeminiKey={state.hasGeminiKey}
             todayLiveRendersCount={state.todayLiveRendersCount || 0}
-            bakeQueue={state.bakeQueue || []}
             archivedCombinations={archivedCombinations}
             garmentsById={byId}
             studioCutoutDefault={config.features.studioCutoutView}
             lookbooksCount={state.lookbooksCount}
             garmentsCount={garments.length}
-            antigravityBridge={antigravityBridge}
-            activeBakingHashes={activeBakingHashes}
             formalityAudit={state.formalityAudit}
             calibrationOverview={state.calibrationOverview}
             onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
             onResetTasteCalibration={handleResetTasteCalibration}
             onOpenQueuesHub={(qv) => navigate({ tab: "queues", queueView: qv }, { scrollTop: true })}
-            onFlushBakeQueueToAntigravity={handleFlushBakeQueueToAntigravity}
             onUpdateConfig={async (configPatch) => {
               await postAction(
                 { action: "update_config", configPatch },
@@ -2066,35 +2306,21 @@ export default function HomePage() {
                 })
               );
             }}
-            onSaveApiKey={async (apiKey, keyType, scope) => {
-              const targetLabel =
-                scope === "system" ? "./data/system/secrets.local.json" : "personal BYOK secrets";
+            onSaveApiKey={async (apiKey) => {
               await postAction(
-                { action: "save_api_key", apiKey, keyType, scope },
-                keyType === "cli_proxy"
-                  ? `Saved CLIProxyAPI key to ${targetLabel}`
-                  : `Saved Gemini API key to ${targetLabel}`
+                { action: "save_api_key", apiKey, keyType: "gemini", scope: "user" },
+                apiKey.trim()
+                  ? "Saved personal Gemini API key (BYOK)"
+                  : "Cleared personal Gemini API key"
               );
             }}
-            onProbeGateway={async (override) => {
+            onProbeGateway={async () => {
               const res = await fetch("/api/actions", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "probe_image_gateway", override }),
+                body: JSON.stringify({ action: "probe_image_gateway", scope: "user" }),
               });
               return res.json();
-            }}
-            onRemoveBakeQueueItem={async (signatureHash, clearAll) => {
-              await postAction(
-                { action: "remove_bake_queue_item", signatureHash, clearAll },
-                clearAll ? "Cleared Antigravity Bake Queue" : "Removed item from Bake Queue",
-                (prev) => ({
-                  ...prev,
-                  bakeQueue: clearAll
-                    ? []
-                    : prev.bakeQueue.filter((q) => q.signatureHash !== signatureHash),
-                })
-              );
             }}
             onRestoreArchived={handleRestoreArchived}
             onRestoreAllArchived={handleRestoreAllArchived}
@@ -2112,20 +2338,20 @@ export default function HomePage() {
               key={item.id}
               type="button"
               onClick={() => navigate({ tab: item.id }, { scrollTop: true })}
-              className={`relative min-h-[44px] py-1 flex flex-col items-center justify-center gap-0.5 text-[9px] font-semibold uppercase tracking-[0.06em] ${
+              className={`relative min-h-[44px] py-1 flex flex-col items-center justify-center gap-0.5 text-[0.5625rem] uppercase tracking-[0.06em] ${
                 active
-                  ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] font-bold"
-                  : "bg-[var(--bg-void)] text-[var(--ink-secondary)]"
+                  ? "bg-[var(--signal-volt)] text-[#090A0D] border border-[#090A0D] font-bold"
+                  : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] font-semibold"
               }`}
             >
               <span className="opacity-70">[{item.code}]</span>
               <span className="whitespace-nowrap">{item.label}</span>
               {item.badge > 0 && (
                 <span
-                  className={`absolute top-0.5 right-0.5 px-1 text-[8px] font-bold leading-tight ${
+                  className={`absolute top-0.5 right-0.5 px-1 text-[0.5rem] font-bold leading-tight ${
                     active
                       ? "bg-[#090A0D] text-[#C8FF00]"
-                      : "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border border-[#090A0D]"
+                      : "bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)]"
                   }`}
                 >
                   {item.badge}
@@ -2157,7 +2383,7 @@ export default function HomePage() {
               : prev
           );
           await fetchFullState();
-          notify(`Taste calibrated: ${res.archetype}`);
+          notify(`Taste calibrated: ${res.archetype}`, { tone: "done", category: "TASTE" });
         }}
       />
     </div>

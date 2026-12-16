@@ -9,6 +9,7 @@ import type { DayMode, ScoredOutfit } from "@/lib/types";
 interface LookDeckCyclerProps {
   mode: DayMode;
   modeLabel: string;
+  weatherSpineLabel?: string;
   outfits: ScoredOutfit[];
   lockedIds: string[];
   studioCutoutDefault: boolean;
@@ -160,6 +161,7 @@ function getSlotId(o: ScoredOutfit, slotKey: SwappableSlotRole): string {
 export function LookDeckCycler({
   mode,
   modeLabel,
+  weatherSpineLabel,
   outfits,
   lockedIds,
   studioCutoutDefault,
@@ -355,7 +357,7 @@ export function LookDeckCycler({
   useEffect(() => {
     const btn = pillRefs.current.get(safeIndex);
     if (btn) {
-      btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+      btn.scrollIntoView({ behavior: "auto", block: "nearest", inline: "center" });
     }
   }, [safeIndex]);
 
@@ -394,366 +396,366 @@ export function LookDeckCycler({
   return (
     <div className="space-y-4">
       {/* 1. Spotlight Deck Telemetry Control Matrix */}
-      <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-        <div className="cap-strip cap-strip--panel">
-          <span>
-            SYS.DECK // {modeLabel} // [{activeDeck.length > 0 ? `${String(safeIndex + 1).padStart(2, "0")}/${activeDeck.length}` : "00/00"}]
-          </span>
-          <span className="hidden sm:inline text-[var(--signal-cyan)]">
-            {fullBodyCountInOccasion} 1:1 READY
-          </span>
-        </div>
+      <div className="swiss-grid">
+        <div className="swiss-cell swiss-cell--panel p-0">
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">
+              SYS.DECK // {modeLabel} // [{activeDeck.length > 0 ? `${String(safeIndex + 1).padStart(2, "0")}/${activeDeck.length}` : "00/00"}]
+            </span>
+            <span className="hidden sm:inline-flex dymo-punch">
+              {fullBodyCountInOccasion} 1:1 READY
+            </span>
+          </div>
 
-        <div className="p-3 sm:p-4 space-y-3 reg-mark">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="p-3 sm:p-4 space-y-3 reg-mark">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={onExitToTopFive}
+                  className="action-cell shrink-0"
+                >
+                  [&lt;-] TOP 5
+                </button>
+                <div className="min-w-0">
+                  <div className="font-display text-lg font-bold text-[var(--ink-primary)] leading-none truncate">
+                    {modeLabel} CYCLER
+                  </div>
+                  <p className="text-[0.625rem] text-[var(--ink-muted)] hidden sm:block mt-1">
+                    KEYS: [←/→] STEP · [S] SHUFFLE · [B] SHORTLIST · [F] 1:1 FILTER · TAP [SWAP] PER SLOT
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 w-full sm:w-auto justify-between sm:justify-end">
+                <div className="flex items-center gap-1 flex-1 sm:flex-initial">
+                  <button
+                    type="button"
+                    onClick={() => goPrev(false)}
+                    disabled={activeDeck.length <= 1}
+                    className="action-cell min-h-[2.375rem]"
+                  >
+                    &lt; PREV
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => goNext(false)}
+                    disabled={activeDeck.length <= 1}
+                    className="flex-1 sm:flex-initial action-cell action-cell--volt chrome-frame justify-center min-h-[2.375rem] whitespace-nowrap"
+                  >
+                    NEXT LOOK &gt;
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-selected={Boolean(shuffledOrder)}
+                    onClick={triggerShuffle}
+                    title={shuffledOrder ? "Restore ranked score order" : "Shuffle deck order (S)"}
+                    className="tab-secondary min-h-[2.375rem] px-2.5 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] font-semibold uppercase tracking-[0.06em]"
+                  >
+                    <span className="sm:hidden">{shuffledOrder ? "[SHUF*]" : "[SHUF]"}</span>
+                    <span className="hidden sm:inline">{shuffledOrder ? "[SHUFFLED]" : "[SHUFFLE]"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-selected={shortlistedOutfits.length > 0}
+                    onClick={() => {
+                      if (shortlistedOutfits.length > 0) {
+                        onDeckRouteChange({ compare: !showCompare });
+                      } else if (currentOutfit) {
+                        toggleShortlist(currentOutfit);
+                      }
+                    }}
+                    className="tab-secondary min-h-[2.375rem] px-2.5 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] font-semibold uppercase tracking-[0.06em] whitespace-nowrap"
+                  >
+                    {shortlistedOutfits.length > 0
+                      ? `COMPARE [${shortlistedOutfits.length}]`
+                      : "[SHORTLIST]"}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Sub-Vibe Filter Strip + 1:1 Source Toggle (Layer 3 Ink Inversion) */}
+            <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-grid)] overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1 shrink-0" role="tablist" aria-label="Sub-vibe filter">
+                {subVibes.map((sv) => {
+                  const count = subVibeCounts.get(sv.id) || 0;
+                  if (sv.id !== "all" && count === 0) return null;
+                  const active = subVibe === sv.id;
+                  return (
+                    <button
+                      key={sv.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => onDeckRouteChange({ vibe: sv.id, look: 1 })}
+                      className="tab-secondary px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.06em] border border-[var(--border-strong)] whitespace-nowrap"
+                    >
+                      {sv.label} [{count}]
+                    </button>
+                  );
+                })}
+              </div>
+
               <button
                 type="button"
-                onClick={onExitToTopFive}
-                className="action-cell shrink-0"
+                aria-selected={lookbookOnly}
+                onClick={() => onDeckRouteChange({ photosOnly: !lookbookOnly, look: 1 })}
+                className="tab-secondary px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.06em] border border-[var(--border-strong)] whitespace-nowrap shrink-0"
               >
-                [&lt;-] TOP 5
+                {lookbookOnly
+                  ? `[1:1 ONLY: ${fullBodyCountInOccasion}]`
+                  : `[ALL COMBOS: ${outfits.length}]`}
               </button>
-              <div className="min-w-0">
-                <div className="font-display text-lg font-bold text-[var(--ink-primary)] leading-none truncate">
-                  {modeLabel} CYCLER
-                </div>
-                <p className="text-[10px] text-[var(--ink-muted)] hidden sm:block mt-1">
-                  KEYS: [←/→] STEP · [S] SHUFFLE · [B] SHORTLIST · [F] 1:1 FILTER · TAP [SWAP] PER SLOT
-                </p>
-              </div>
             </div>
 
-            <div className="flex items-center gap-1.5 w-full sm:w-auto justify-between sm:justify-end">
-              <div className="flex items-center gap-1 flex-1 sm:flex-initial">
-                <button
-                  type="button"
-                  onClick={() => goPrev(false)}
-                  disabled={activeDeck.length <= 1}
-                  className="action-cell min-h-[38px]"
-                >
-                  &lt; PREV
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => goNext(false)}
-                  disabled={activeDeck.length <= 1}
-                  className="flex-1 sm:flex-initial action-cell action-cell--volt justify-center min-h-[38px] whitespace-nowrap"
-                >
-                  NEXT LOOK &gt;
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={triggerShuffle}
-                  title={shuffledOrder ? "Restore ranked score order" : "Shuffle deck order (S)"}
-                  className={`min-h-[38px] px-2.5 py-1.5 border text-[11px] font-semibold uppercase tracking-[0.06em] ${
-                    shuffledOrder
-                      ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                      : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[var(--signal-primary)]"
-                  }`}
-                >
-                  <span className="sm:hidden">{shuffledOrder ? "[SHUF*]" : "[SHUF]"}</span>
-                  <span className="hidden sm:inline">{shuffledOrder ? "[SHUFFLED]" : "[SHUFFLE]"}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (shortlistedOutfits.length > 0) {
-                      onDeckRouteChange({ compare: !showCompare });
-                    } else if (currentOutfit) {
-                      toggleShortlist(currentOutfit);
-                    }
-                  }}
-                  className={`min-h-[38px] px-2.5 py-1.5 border text-[11px] font-semibold uppercase tracking-[0.06em] whitespace-nowrap ${
-                    shortlistedOutfits.length > 0
-                      ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                      : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[var(--signal-primary)]"
-                  }`}
-                >
-                  {shortlistedOutfits.length > 0
-                    ? `COMPARE [${shortlistedOutfits.length}]`
-                    : "[SHORTLIST]"}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Sub-Vibe Filter Strip + 1:1 Source Toggle */}
-          <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-grid)] overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-1 shrink-0">
-              {subVibes.map((sv) => {
-                const count = subVibeCounts.get(sv.id) || 0;
-                if (sv.id !== "all" && count === 0) return null;
-                const active = subVibe === sv.id;
-                return (
-                  <button
-                    key={sv.id}
-                    type="button"
-                    onClick={() => onDeckRouteChange({ vibe: sv.id, look: 1 })}
-                    className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] border whitespace-nowrap ${
-                      active
-                        ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)]"
-                        : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:border-[var(--signal-primary)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    {sv.label} [{count}]
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onDeckRouteChange({ photosOnly: !lookbookOnly, look: 1 })}
-              className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em] border whitespace-nowrap shrink-0 ${
-                lookbookOnly
-                  ? "bg-[var(--signal-cyan)] text-[var(--ink-on-cyan)] border-[var(--signal-cyan)]"
-                  : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-strong)] hover:border-[var(--signal-primary-ink)]"
-              }`}
-            >
-              {lookbookOnly
-                ? `[1:1 ONLY: ${fullBodyCountInOccasion}]`
-                : `[ALL COMBOS: ${outfits.length}]`}
-            </button>
-          </div>
-
-          {/* Interactive Square Index Filmstrip */}
-          {activeDeck.length > 1 && (
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
-              {activeDeck.map((o, idx) => {
-                const isCurrent = idx === safeIndex;
-                const isStarred = shortlistHashes.includes(o.signatureHash);
-                const thumb =
-                  o.lookbookImage ||
-                  (studioCutoutDefault
-                    ? (o.slots.blazer || o.slots.outerwear || o.slots.midLayer || o.slots.baseTop)
-                        .cutoutImage
-                    : (o.slots.blazer || o.slots.outerwear || o.slots.midLayer || o.slots.baseTop)
-                        .cardImage);
-                return (
-                  <button
-                    key={o.signatureHash}
-                    ref={(el) => {
-                      if (el) pillRefs.current.set(idx, el);
-                      else pillRefs.current.delete(idx);
-                    }}
-                    type="button"
-                    onClick={() => onDeckRouteChange({ look: idx + 1 })}
-                    className={`p-1 border text-[10px] flex items-center gap-1.5 shrink-0 ${
-                      isCurrent
-                        ? "bg-[var(--signal-primary)] border-[var(--signal-primary)] text-[var(--ink-on-accent)] font-bold"
-                        : "bg-[var(--bg-void)] border-[var(--border-grid)] text-[var(--ink-secondary)] hover:border-[var(--signal-primary)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    <img
-                      src={thumb}
-                      alt={`Look ${idx + 1}`}
-                      loading="lazy"
-                      decoding="async"
-                      className="w-5 h-6 object-cover object-top bg-[var(--bg-elevated)] shrink-0"
-                    />
-                    <span>#{String(idx + 1).padStart(2, "0")}</span>
-                    <span className="opacity-80">{o.totalScore}</span>
-                    {o.lookbookImage && (
-                      <span
-                        className={`w-1.5 h-1.5 shrink-0 ${
-                          isCurrent ? "bg-[var(--ink-on-accent)]" : "bg-[var(--signal-cyan)]"
-                        }`}
-                        title="1:1 Full-Body Lookbook"
+            {/* Interactive Square Index Filmstrip */}
+            {activeDeck.length > 1 && (
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
+                {activeDeck.map((o, idx) => {
+                  const isCurrent = idx === safeIndex;
+                  const isStarred = shortlistHashes.includes(o.signatureHash);
+                  const thumb =
+                    o.lookbookImage ||
+                    (studioCutoutDefault
+                      ? (o.slots.blazer || o.slots.outerwear || o.slots.midLayer || o.slots.baseTop)
+                          .cutoutImage
+                      : (o.slots.blazer || o.slots.outerwear || o.slots.midLayer || o.slots.baseTop)
+                          .cardImage);
+                  return (
+                    <button
+                      key={o.signatureHash}
+                      ref={(el) => {
+                        if (el) pillRefs.current.set(idx, el);
+                        else pillRefs.current.delete(idx);
+                      }}
+                      type="button"
+                      aria-selected={isCurrent}
+                      onClick={() => onDeckRouteChange({ look: idx + 1 })}
+                      className={`tab-secondary p-1 border text-[0.625rem] flex items-center gap-1.5 shrink-0 tabular-nums ${
+                        isCurrent
+                          ? "is-active border-[var(--tab-active-bg)]"
+                          : "bg-[var(--bg-recessed)] border-[var(--border-grid)]"
+                      }`}
+                    >
+                      <img
+                        src={thumb}
+                        alt={`Look ${idx + 1}`}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-5 h-6 object-cover object-top bg-[var(--bg-tyvek)] shrink-0"
                       />
-                    )}
-                    {isStarred && <span title="Shortlisted">★</span>}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                      <span>#{String(idx + 1).padStart(2, "0")}</span>
+                      <span className="opacity-80">{o.totalScore}</span>
+                      {o.lookbookImage && (
+                        <span
+                          className={`w-1.5 h-1.5 shrink-0 ${
+                            isCurrent
+                              ? "bg-[var(--signal-volt)] border border-[#090A0D]"
+                              : "bg-[var(--signal-cyan)]"
+                          }`}
+                          title="1:1 Full-Body Lookbook"
+                        />
+                      )}
+                      {isStarred && <span title="Shortlisted">★</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Live Single-Slot Swap Telemetry Strip */}
       {swapNote && (
-        <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--signal-primary-ink)]">
+        <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] px-3 py-2 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-[var(--ink-primary)]">
           // {swapNote}
         </div>
       )}
 
       {/* 2. Optional Side-by-Side Shortlist Compare Matrix */}
       {showCompare && shortlistedOutfits.length > 0 && (
-        <div className="border border-[var(--border-strong)] bg-[var(--bg-panel)]">
-          <div className="cap-strip cap-strip--light">
-            <span>// SHORTLIST COMPARISON ({shortlistedOutfits.length})</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShortlistHashes([]);
-                  onDeckRouteChange({ compare: false });
-                }}
-                className="hover:underline uppercase"
-              >
-                [CLEAR ALL]
-              </button>
-              <button
-                type="button"
-                onClick={() => onDeckRouteChange({ compare: false })}
-                className="px-1.5 py-0.5 bg-[#090A0D] text-[#C8FF00]"
-              >
-                [X]
-              </button>
-            </div>
-          </div>
-
-          <div className="swiss-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-0">
-            {shortlistedOutfits.map((so) => {
-              const deckIdx = activeDeck.findIndex((d) => d.signatureHash === so.signatureHash);
-              return (
-                <div
-                  key={so.signatureHash}
-                  className="swiss-cell p-0 flex flex-col justify-between"
+        <div className="swiss-grid">
+          <div className="swiss-cell swiss-cell--panel p-0">
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">
+                // SHORTLIST COMPARISON ({shortlistedOutfits.length})
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShortlistHashes([]);
+                    onDeckRouteChange({ compare: false });
+                  }}
+                  className="dymo-punch hover:bg-[var(--signal-volt)] hover:text-[#090A0D]"
                 >
-                  <div>
-                    <div className="relative h-56 bg-[var(--bg-panel)] border-b border-[var(--border-grid)] flex items-center justify-center overflow-hidden">
-                      {so.lookbookImage ? (
-                        <img
-                          src={so.lookbookImage}
-                          alt="Shortlisted look"
-                          onClick={() =>
-                            openLightbox({
-                              src: so.lookbookImage!,
-                              alt: "Shortlisted look",
-                              title: `${(so.slots.outerwear || so.slots.blazer || so.slots.midLayer || so.slots.baseTop).name} & ${(so.slots.trousers || so.slots.footwear).name}`,
-                              subtitle: `SHORTLIST // SCORE ${so.totalScore}/99`,
-                              badge: "SYS.COMPARE // 1:1 LOOKBOOK",
-                              surface: "dark",
-                            })
-                          }
-                          className="w-full h-full object-cover object-top cursor-zoom-in"
-                        />
-                      ) : (
-                        <div className="grid grid-cols-2 gap-1.5 p-3 specimen-well w-full h-full items-center">
-                          {[
-                            so.slots.blazer || so.slots.outerwear || so.slots.midLayer,
-                            so.slots.baseTop,
-                            so.slots.trousers,
-                            so.slots.footwear,
-                          ]
-                            .filter(Boolean)
-                            .map((g) => {
-                              const pieceSrc = studioCutoutDefault
-                                ? g!.cutoutImage
-                                : g!.cardImage;
-                              return (
-                                <img
-                                  key={g!.id}
-                                  src={pieceSrc}
-                                  alt={g!.name}
-                                  onClick={() =>
-                                    openLightbox({
-                                      src: pieceSrc,
-                                      alt: g!.name,
-                                      title: g!.name,
-                                      subtitle: `SHORTLIST // ${g!.primaryColor}`,
-                                      badge: "SYS.COMPARE // SPECIMEN",
-                                      surface: studioCutoutDefault ? "light" : "dark",
-                                    })
-                                  }
-                                  className="h-20 w-auto mx-auto object-contain cursor-zoom-in"
-                                />
-                              );
-                            })}
-                        </div>
-                      )}
-                      <span className="absolute top-0 left-0 px-2 py-0.5 text-[10px] font-bold bg-[#090A0D] text-[#C8FF00] border-r border-b border-[var(--border-grid)]">
-                        {so.totalScore}/99
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => toggleShortlist(so)}
-                        className="absolute top-0 right-0 px-2 py-0.5 bg-[#090A0D] text-[#F2F4F0] hover:bg-[var(--signal-crimson)] hover:text-[#F2F4F0] border-l border-b border-[var(--border-grid)] text-[10px] font-bold"
-                      >
-                        [X]
-                      </button>
-                    </div>
+                  [CLEAR ALL]
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeckRouteChange({ compare: false })}
+                  className="dymo-punch hover:bg-[var(--signal-crimson)] hover:text-[#F2F4F0]"
+                >
+                  [X]
+                </button>
+              </div>
+            </div>
 
-                    <div className="p-3 space-y-1 text-[11px] text-[var(--ink-secondary)]">
-                      {[
-                        so.slots.outerwear,
-                        so.slots.blazer,
-                        so.slots.midLayer,
-                        so.slots.baseTop,
-                        so.slots.trousers,
-                      ]
-                        .filter(Boolean)
-                        .map((g) => (
-                          <div key={g!.id} className="truncate">
-                            // {g!.name}
+            <div className="swiss-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-0">
+              {shortlistedOutfits.map((so) => {
+                const deckIdx = activeDeck.findIndex((d) => d.signatureHash === so.signatureHash);
+                return (
+                  <div
+                    key={so.signatureHash}
+                    className="swiss-cell p-0 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="relative h-56 bg-[#090A0D] border-b border-[var(--border-grid)] flex items-center justify-center overflow-hidden">
+                        {so.lookbookImage ? (
+                          <img
+                            src={so.lookbookImage}
+                            alt="Shortlisted look"
+                            onClick={() =>
+                              openLightbox({
+                                src: so.lookbookImage!,
+                                alt: "Shortlisted look",
+                                title: `${(so.slots.outerwear || so.slots.blazer || so.slots.midLayer || so.slots.baseTop).name} & ${(so.slots.trousers || so.slots.footwear).name}`,
+                                subtitle: `SHORTLIST // SCORE ${so.totalScore}/99`,
+                                badge: "SYS.COMPARE // 1:1 LOOKBOOK",
+                                surface: "dark",
+                              })
+                            }
+                            className="w-full h-full object-cover object-top cursor-zoom-in"
+                          />
+                        ) : (
+                          <div className="stock-tyvek grid grid-cols-2 gap-1.5 p-3 specimen-well border-0 w-full h-full items-center">
+                            {[
+                              so.slots.blazer || so.slots.outerwear || so.slots.midLayer,
+                              so.slots.baseTop,
+                              so.slots.trousers,
+                              so.slots.footwear,
+                            ]
+                              .filter(Boolean)
+                              .map((g) => {
+                                const pieceSrc = studioCutoutDefault
+                                  ? g!.cutoutImage
+                                  : g!.cardImage;
+                                return (
+                                  <img
+                                    key={g!.id}
+                                    src={pieceSrc}
+                                    alt={g!.name}
+                                    onClick={() =>
+                                      openLightbox({
+                                        src: pieceSrc,
+                                        alt: g!.name,
+                                        title: g!.name,
+                                        subtitle: `SHORTLIST // ${g!.primaryColor}`,
+                                        badge: "SYS.COMPARE // SPECIMEN",
+                                        surface: studioCutoutDefault ? "light" : "dark",
+                                      })
+                                    }
+                                    className={`h-20 w-auto mx-auto object-contain cursor-zoom-in ${
+                                      studioCutoutDefault ? "cutout-multiply" : ""
+                                    }`}
+                                  />
+                                );
+                              })}
                           </div>
-                        ))}
-                    </div>
-                  </div>
-
-                  <div className="p-3 pt-0 space-y-1.5">
-                    <OutfitRenderActions
-                      outfit={so}
-                      liveGenEnabled={liveGenEnabled}
-                      canDirectRender={canDirectRender}
-                      isQueuedForBake={bakeQueueHashes.includes(so.signatureHash)}
-                      isBakingInAntigravity={activeBakingHashes.includes(so.signatureHash)}
-                      onGenerateLiveLookbook={onGenerateLiveLookbook}
-                      onDirectRender={onDirectRender}
-                      onQueueForBake={onQueueForBake}
-                      surface="dark"
-                      compact
-                    />
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={wearingHash !== null}
-                        onClick={async () => {
-                          setWearingHash(so.signatureHash);
-                          try {
-                            await onWearOutfit(so, mode === "evening_drinks");
-                          } finally {
-                            setWearingHash(null);
-                          }
-                        }}
-                        className="flex-1 action-cell action-cell--volt justify-center disabled:opacity-40"
-                      >
-                        {wearingHash === so.signatureHash
-                          ? "[LOGGING...]"
-                          : mode === "evening_drinks"
-                            ? "BRIEF WEAR"
-                            : "WEAR ->"}
-                      </button>
-                      {deckIdx >= 0 && (
+                        )}
+                        <span className="vinyl-sticker absolute top-1.5 left-1.5 text-[0.625rem]">
+                          {so.totalScore}/99
+                        </span>
                         <button
                           type="button"
-                          onClick={() => {
-                            onDeckRouteChange({ look: deckIdx + 1, compare: false });
-                          }}
-                          className="action-cell justify-center"
+                          onClick={() => toggleShortlist(so)}
+                          className="absolute top-0 right-0 px-2 py-0.5 bg-[#090A0D] text-[#F2F4F0] hover:bg-[var(--signal-crimson)] hover:text-[#F2F4F0] border-l border-b border-[var(--border-grid)] text-[0.625rem] font-bold"
                         >
-                          VIEW
+                          [X]
                         </button>
-                      )}
+                      </div>
+
+                      <div className="p-3 space-y-1 text-[0.6875rem] text-[var(--ink-secondary)]">
+                        {[
+                          so.slots.outerwear,
+                          so.slots.blazer,
+                          so.slots.midLayer,
+                          so.slots.baseTop,
+                          so.slots.trousers,
+                        ]
+                          .filter(Boolean)
+                          .map((g) => (
+                            <div key={g!.id} className="truncate">
+                              // {g!.name}
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+
+                    <div className="p-3 pt-0 space-y-1.5">
+                      <OutfitRenderActions
+                        outfit={so}
+                        liveGenEnabled={liveGenEnabled}
+                        canDirectRender={canDirectRender}
+                        isQueuedForBake={bakeQueueHashes.includes(so.signatureHash)}
+                        isBakingInAntigravity={activeBakingHashes.includes(so.signatureHash)}
+                        onGenerateLiveLookbook={onGenerateLiveLookbook}
+                        onDirectRender={onDirectRender}
+                        onQueueForBake={onQueueForBake}
+                        surface="dark"
+                        compact
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={wearingHash !== null}
+                          onClick={async () => {
+                            setWearingHash(so.signatureHash);
+                            try {
+                              await onWearOutfit(so, mode === "evening_drinks");
+                            } finally {
+                              setWearingHash(null);
+                            }
+                          }}
+                          className="flex-1 action-cell action-cell--volt justify-center disabled:opacity-40"
+                        >
+                          {wearingHash === so.signatureHash
+                            ? "[LOGGING...]"
+                            : mode === "evening_drinks"
+                              ? "BRIEF WEAR"
+                              : "WEAR ->"}
+                        </button>
+                        {deckIdx >= 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeckRouteChange({ look: deckIdx + 1, compare: false });
+                            }}
+                            className="action-cell justify-center"
+                          >
+                            VIEW
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
 
       {/* 3. Active Spotlight Card Stage (Touch-Swipe Enabled) */}
       {!currentOutfit ? (
-        <div className="swiss-cell reg-mark text-center space-y-3 border border-[var(--border-grid)]">
+        <div className="swiss-cell chamber-halftone reg-mark text-center space-y-3 p-6">
           <p className="text-xs text-[var(--ink-secondary)] uppercase tracking-[0.06em]">
             NO OUTFITS MATCH ACTIVE SUB-VIBE FILTER.
           </p>
@@ -801,6 +803,7 @@ export function LookDeckCycler({
             key={currentOutfit.signatureHash}
             rank={safeIndex + 1}
             totalInDeck={activeDeck.length}
+            weatherSpineLabel={weatherSpineLabel}
             outfit={currentOutfit}
             lockedIds={lockedIds}
             studioCutoutDefault={studioCutoutDefault}

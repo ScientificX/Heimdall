@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import {
   bucketToCalibrationLane,
@@ -318,27 +319,27 @@ export function TasteCalibratorModal({
     >
       {/* Top Opaque Telemetry Header */}
       <header className="shrink-0 border-b border-[var(--border-grid)] bg-[var(--bg-panel)]">
-        <div className="cap-strip">
-          <span>
+        <div className="chrome-cap-strip">
+          <span className="dymo-punch">
             SYS.CALIBRATE // {activeLaneMeta.label.toUpperCase()} · 30S TASTE MATRIX
           </span>
-          <span className="tabular-nums">
+          <span className="dymo-punch tabular-nums">
             {!result && duels.length > 0 ? `${elapsedSec}S ELAPSED` : "[READY]"}
           </span>
         </div>
 
         <div className="max-w-4xl mx-auto px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="font-editorial text-lg sm:text-xl text-[var(--ink-primary)] truncate">
+            <h2 className="font-editorial font-normal text-lg sm:text-xl text-[var(--ink-primary)] truncate">
               {activeLaneMeta.label} Calibrator
             </h2>
             {duels.length > 0 && !result && (
-              <div className="text-[11px] uppercase tracking-[0.06em] text-[var(--ink-secondary)] flex items-center gap-2 tabular-nums">
+              <div className="text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)] flex items-center gap-2 tabular-nums">
                 <span>
                   ROUND <strong className="text-[var(--ink-primary)]">{cursor + 1}</strong>/{duels.length}
                 </span>
                 <span>//</span>
-                <span className="text-[var(--signal-primary-ink)] truncate">
+                <span className="text-[var(--ink-primary)] font-semibold truncate">
                   {currentDuel?.axisLabel}
                 </span>
               </div>
@@ -355,7 +356,7 @@ export function TasteCalibratorModal({
           </button>
         </div>
 
-        {/* Scrollable 5-Lane Selector Matrix */}
+        {/* Scrollable 5-Lane Selector Matrix (Layer 3 Ink Inversion) */}
         <div className="max-w-4xl mx-auto px-3 sm:px-5 pb-2.5 flex items-center gap-[1px] overflow-x-auto no-scrollbar">
           {CALIBRATION_LANE_ORDER.map((laneId) => {
             const meta = CALIBRATION_LANE_META[laneId];
@@ -366,13 +367,10 @@ export function TasteCalibratorModal({
               <button
                 key={laneId}
                 type="button"
+                aria-selected={active}
                 disabled={submitting}
                 onClick={() => handleSelectLane(laneId)}
-                className={`px-2.5 py-1.5 border text-[11px] uppercase tracking-[0.06em] whitespace-nowrap flex items-center gap-1.5 shrink-0 ${
-                  active
-                    ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)] border-[var(--signal-primary)] font-semibold"
-                    : "bg-[var(--bg-void)] text-[var(--ink-secondary)] border-[var(--border-grid)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] hover:border-[var(--signal-primary)]"
-                }`}
+                className="tab-secondary px-2.5 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] uppercase tracking-[0.06em] whitespace-nowrap flex items-center gap-1.5 shrink-0"
               >
                 {calibrated && <span>[✓]</span>}
                 <span>{meta.shortLabel}</span>
@@ -385,9 +383,9 @@ export function TasteCalibratorModal({
         </div>
 
         {/* Sharp Square Progress Bar */}
-        <div className="w-full h-1.5 bg-[var(--bg-void)] border-t border-[var(--border-grid)]">
+        <div className="w-full h-1.5 bg-[var(--bg-recessed)] border-t border-[var(--border-grid)]">
           <div
-            className="h-full bg-[var(--signal-primary)]"
+            className="h-full bg-[var(--ink-primary)]"
             style={{ width: `${progressPct}%` }}
           />
         </div>
@@ -398,28 +396,32 @@ export function TasteCalibratorModal({
         <div className="max-w-4xl w-full mx-auto">
           {loading ? (
             <div className="swiss-grid">
-              <div className="swiss-cell swiss-cell--panel p-8 text-center space-y-2">
-                <div className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--signal-primary-ink)]">
-                  [LOADING DUEL MATRIX...]
+              <div className="swiss-cell swiss-cell--panel p-0">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">TASTE.CALIBRATOR // SYNC</span>
+                  <span className="dymo-punch">[MATRIX]</span>
                 </div>
-                <p className="text-xs text-[var(--ink-secondary)] uppercase">
-                  PAIRING APPLES-TO-APPLES {activeLaneMeta.label} LOOKBOOKS
-                </p>
+                <div className="p-4 sm:p-5">
+                  <HeimdallModuleLoader
+                    label="COMPILING DUEL MATRIX"
+                    detail={`PAIRING APPLES-TO-APPLES ${activeLaneMeta.label.toUpperCase()} LOOKBOOKS`}
+                  />
+                </div>
               </div>
             </div>
           ) : errorMsg ? (
             <div className="swiss-grid">
               <div className="swiss-cell p-0 border border-[var(--signal-crimson)]">
-                <div className="cap-strip cap-strip--crimson">
-                  <span>CALIBRATION UNAVAILABLE</span>
-                  <span>[ERR]</span>
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">CALIBRATION UNAVAILABLE</span>
+                  <span className="vinyl-sticker vinyl-sticker--crimson">[ERR]</span>
                 </div>
                 <div className="p-6 text-center space-y-3">
                   <p className="text-xs uppercase text-[var(--signal-crimson)]">{errorMsg}</p>
                   <button
                     type="button"
                     onClick={onClose}
-                    className="action-cell action-cell--volt py-2 px-4 text-xs"
+                    className="action-cell action-cell--volt chrome-frame py-2 px-4 text-xs"
                   >
                     CLOSE [X]
                   </button>
@@ -427,24 +429,26 @@ export function TasteCalibratorModal({
               </div>
             </div>
           ) : result ? (
-            /* High-Contrast Stark Clinical Polymer Verdict Panel */
+            /* High-Contrast Tyvek Calibration Verdict Sheet */
             <div className="swiss-grid">
-              <div className="swiss-cell swiss-cell--light p-0">
-                <div className="cap-strip cap-strip--light">
-                  <span>{activeLaneMeta.label.toUpperCase()} // WEIGHTS SOLVED</span>
-                  <span className="tabular-nums">[{elapsedSec}S]</span>
+              <div className="swiss-cell stock-tyvek p-0">
+                <div className="chrome-cap-strip">
+                  <span className="dymo-punch">
+                    {activeLaneMeta.label.toUpperCase()} // WEIGHTS SOLVED
+                  </span>
+                  <span className="dymo-punch tabular-nums">[{elapsedSec}S]</span>
                 </div>
 
                 <div className="p-4 sm:p-6 space-y-5">
-                  <div className="space-y-1 border-b border-[var(--border-light)] pb-4">
-                    <div className="text-[10px] uppercase tracking-[0.14em] text-[#4E5564]">
+                  <div className="space-y-1 border-b border-dashed border-[#B5B8B0] pb-4">
+                    <div className="text-[0.625rem] uppercase tracking-[0.14em] text-[#4A505C]">
                       CALIBRATION ARCHETYPE VERDICT
                     </div>
-                    <h3 className="font-editorial text-3xl sm:text-4xl text-[var(--ink-on-light)] leading-none">
+                    <h3 className="font-editorial font-normal text-3xl sm:text-4xl text-[#090A0D] leading-none">
                       {result.archetype}
                     </h3>
                     <p className="text-xs text-[#232730] pt-1">{result.summary}</p>
-                    <div className="text-[11px] uppercase tracking-[0.06em] text-[#4E5564] pt-1 tabular-nums">
+                    <div className="text-[0.6875rem] uppercase tracking-[0.06em] text-[#4A505C] pt-1 tabular-nums">
                       FACTORED {decisions.filter((d) => d.choice !== "skip").length} SWIPES +{" "}
                       {archivedCount + result.newlyArchivedCount} ARCHIVED SIGNATURES
                       {result.newlyArchivedCount > 0 && (
@@ -463,17 +467,17 @@ export function TasteCalibratorModal({
                         const val = result.tasteProfile.formalityCohesion || 0;
                         const pct = Math.round(((val + 1) / 2) * 100);
                         return (
-                          <div className="space-y-1 text-[11px] tabular-nums">
+                          <div className="space-y-1 text-[0.6875rem] tabular-nums">
                             <div className="flex items-center justify-between gap-2 font-semibold text-[#232730]">
                               <span>HIGH-LOW MIX</span>
-                              <span className="bg-[#090A0D] text-[#C8FF00] px-1.5 py-0.5">
+                              <span className="vinyl-sticker text-[0.625rem]">
                                 {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
                               </span>
                               <span>STRICT COHESION</span>
                             </div>
                             <div className="relative h-2 bg-[#D0D4CC] border border-[#090A0D]">
                               <div
-                                className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-[var(--signal-primary)] border border-[#090A0D]"
+                                className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-[var(--signal-volt)] border border-[#090A0D]"
                                 style={{ left: `calc(${pct}% - 6px)` }}
                               />
                             </div>
@@ -485,17 +489,17 @@ export function TasteCalibratorModal({
                         const val = solvedLaneWeights[g.key] || 0;
                         const pct = Math.round(((val + 1) / 2) * 100);
                         return (
-                          <div key={g.key} className="space-y-1 text-[11px] tabular-nums">
+                          <div key={g.key} className="space-y-1 text-[0.6875rem] tabular-nums">
                             <div className="flex items-center justify-between gap-2 font-semibold text-[#232730]">
                               <span>{g.leftLabel}</span>
-                              <span className="bg-[#090A0D] text-[#C8FF00] px-1.5 py-0.5">
+                              <span className="vinyl-sticker text-[0.625rem]">
                                 {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
                               </span>
                               <span>{g.rightLabel}</span>
                             </div>
                             <div className="relative h-2 bg-[#D0D4CC] border border-[#090A0D]">
                               <div
-                                className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-[var(--signal-primary)] border border-[#090A0D]"
+                                className="absolute top-1/2 -translate-y-1/2 w-3 h-3 bg-[var(--signal-volt)] border border-[#090A0D]"
                                 style={{ left: `calc(${pct}% - 6px)` }}
                               />
                             </div>
@@ -517,7 +521,7 @@ export function TasteCalibratorModal({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="action-cell action-cell--volt justify-between py-2.5 px-3 text-xs font-semibold"
+                      className="action-cell action-cell--volt chrome-frame justify-between py-2.5 px-3 text-xs font-semibold"
                     >
                       <span>[✓] APPLY &amp; RE-RANK TODAY</span>
                       <span>-&gt;</span>
@@ -528,7 +532,7 @@ export function TasteCalibratorModal({
             </div>
           ) : currentDuel ? (
             <div className="space-y-2.5">
-              <div className="text-center text-[11px] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+              <div className="text-center text-[0.6875rem] uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
                 {activeLaneMeta.prompt}
               </div>
 
@@ -563,49 +567,52 @@ export function TasteCalibratorModal({
                         handleChoice(choice);
                       }
                     }}
-                    className="group bg-[var(--bg-panel)] flex flex-col cursor-pointer hover:border-[var(--signal-primary)] select-none min-w-0"
+                    className="group bg-[var(--bg-panel)] flex flex-col cursor-pointer select-none min-w-0"
                   >
-                    <div className="cap-strip cap-strip--panel group-hover:bg-[var(--signal-primary)] group-hover:text-[var(--ink-on-accent)]">
+                    <div className="px-2.5 py-1.5 bg-[var(--bg-recessed)] border-b border-[var(--border-grid)] flex items-center justify-between gap-2 text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-primary)] group-hover:bg-[var(--tab-active-bg)] group-hover:text-[var(--tab-active-ink)]">
                       <span>OPTION [{tag}]</span>
                       <span className="tabular-nums">F{item.features.avgFormality.toFixed(1)}</span>
                     </div>
 
-                    <div className="relative aspect-[3/4] max-h-[43dvh] sm:max-h-[47dvh] w-full bg-[var(--bg-void)] overflow-hidden border-b border-[var(--border-grid)]">
-                      <img
-                        src={item.filePath}
-                        alt={item.title}
-                        className="w-full h-full object-cover object-top"
-                      />
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openLightbox({
-                            src: item.filePath,
-                            alt: item.title,
-                            title: item.title,
-                            subtitle: `OPTION [${tag}] · ${item.bucketLabel} · F${item.features.avgFormality.toFixed(1)}`,
-                            badge: `SYS.CALIBRATE // OPTION [${tag}] INSPECT`,
-                            surface: "dark",
-                          });
-                        }}
-                        title={`Zoom Option ${tag}`}
-                        className="absolute top-1.5 right-1.5 px-1.5 py-0.5 bg-[#090A0D]/90 border border-[var(--border-strong)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)] text-[10px] font-bold uppercase text-[#F2F4F0]"
-                      >
-                        [+]
-                      </button>
-                      <span className="hidden sm:block absolute bottom-1.5 inset-x-1.5 px-2 py-0.5 bg-[#090A0D]/90 border border-[var(--border-strong)] text-[9px] uppercase tracking-[0.06em] text-[#F2F4F0] truncate text-center">
-                        {item.bucketLabel}
-                      </span>
+                    <div className="contact-frame border-0 border-b border-[var(--border-grid)]">
+                      <div className="contact-frame__rebate">
+                        <span className="truncate">FRM {tag} // {item.bucketLabel}</span>
+                        <span className="shrink-0">ISO 400</span>
+                      </div>
+                      <div className="relative aspect-[3/4] max-h-[40dvh] sm:max-h-[44dvh] w-full bg-[#090A0D] overflow-hidden reg-mark">
+                        <img
+                          src={item.filePath}
+                          alt={item.title}
+                          className="w-full h-full object-cover object-top"
+                        />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openLightbox({
+                              src: item.filePath,
+                              alt: item.title,
+                              title: item.title,
+                              subtitle: `OPTION [${tag}] · ${item.bucketLabel} · F${item.features.avgFormality.toFixed(1)}`,
+                              badge: `SYS.CALIBRATE // OPTION [${tag}] INSPECT`,
+                              surface: "dark",
+                            });
+                          }}
+                          title={`Zoom Option ${tag}`}
+                          className="absolute top-1.5 right-1.5 px-1.5 py-0.5 bg-[#090A0D]/90 border border-[#3B414F] hover:bg-[var(--signal-volt)] hover:text-[#090A0D] hover:border-[#090A0D] text-[0.625rem] font-bold uppercase text-[#F2F4F0]"
+                        >
+                          [+]
+                        </button>
+                      </div>
                     </div>
 
                     <div className="p-2 sm:p-2.5 flex-1 flex flex-col justify-between gap-1.5 min-w-0">
-                      <div className="text-[11px] sm:text-xs font-medium text-[var(--ink-primary)] line-clamp-2 leading-snug">
+                      <div className="text-[0.6875rem] sm:text-xs font-medium text-[var(--ink-primary)] line-clamp-2 leading-snug">
                         {item.title}
                       </div>
 
                       <div className="grid grid-cols-1 gap-1.5">
-                        <div className="border border-[var(--border-strong)] bg-[var(--bg-void)] group-hover:bg-[var(--signal-primary)] group-hover:text-[var(--ink-on-accent)] group-hover:border-[var(--signal-primary)] py-1 px-2 text-center text-[10px] font-semibold uppercase tracking-[0.08em]">
+                        <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] py-1 px-2 text-center text-[0.625rem] font-semibold uppercase tracking-[0.08em]">
                           PICK [{tag}] -&gt;
                         </div>
                         <button
@@ -614,7 +621,7 @@ export function TasteCalibratorModal({
                             e.stopPropagation();
                             handleChoice(archChoice);
                           }}
-                          className="action-cell action-cell--crimson w-full justify-center py-1 px-2 text-[10px]"
+                          className="action-cell action-cell--crimson w-full justify-center py-1 px-2 text-[0.625rem]"
                         >
                           ARCHIVE [X]
                         </button>
@@ -637,7 +644,7 @@ export function TasteCalibratorModal({
                 type="button"
                 disabled={submitting}
                 onClick={() => handleChoice("both")}
-                className="action-cell flex-1 min-h-[38px] py-1.5 px-2.5 text-xs justify-center"
+                className="action-cell flex-1 min-h-[2.375rem] py-1.5 px-2.5 text-xs justify-center"
               >
                 LOVE BOTH [+]
               </button>
@@ -646,7 +653,7 @@ export function TasteCalibratorModal({
                 type="button"
                 disabled={submitting}
                 onClick={() => handleChoice("skip")}
-                className="action-cell min-h-[38px] py-1.5 px-2.5 text-xs justify-center"
+                className="action-cell min-h-[2.375rem] py-1.5 px-2.5 text-xs justify-center"
               >
                 SKIP [&gt;&gt;]
               </button>
@@ -656,7 +663,7 @@ export function TasteCalibratorModal({
                 disabled={submitting || cursor === 0}
                 onClick={handleUndo}
                 title="Undo previous round (Z)"
-                className="action-cell min-h-[38px] py-1.5 px-2.5 text-xs justify-center disabled:opacity-40"
+                className="action-cell min-h-[2.375rem] py-1.5 px-2.5 text-xs justify-center disabled:opacity-40"
               >
                 UNDO
               </button>
@@ -667,9 +674,9 @@ export function TasteCalibratorModal({
                 type="button"
                 disabled={submitting}
                 onClick={() => void submitSession(decisions)}
-                className="action-cell action-cell--volt min-h-[38px] px-3.5 py-1.5 text-xs font-semibold shrink-0"
+                className="action-cell action-cell--volt min-h-[2.375rem] px-3.5 py-1.5 text-xs font-semibold shrink-0"
               >
-                {submitting ? "[SAVING...]" : "APPLY NOW ->"}
+                {submitting ? <HeimdallActionBusy label="SAVING" tone="volt" /> : "APPLY NOW ->"}
               </button>
             )}
           </div>

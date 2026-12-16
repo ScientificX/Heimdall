@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { OutfitRenderActions } from "@/components/OutfitRenderActions";
 import type {
@@ -133,43 +134,54 @@ export function WeekAndTripView({
   return (
     <div className="space-y-4">
       {/* Section Header + Sub-Tab Matrix */}
-      <section className="swiss-grid">
-        <div className="swiss-cell swiss-cell--panel p-0">
-          <div className="cap-strip">
-            <span>SYS.PLAN // 5-DAY ANTI-REPEAT &amp; TRIP CAPSULE SOLVER</span>
-            <span>[{subTab === "week" ? "5-DAY HORIZON" : `${tripDays.length}-DAY CAPSULE`}]</span>
+      <section className="swiss-grid md:grid-cols-[1.875rem_minmax(0,1fr)]">
+        <aside className="ticket-spine hidden md:flex">
+          <span>HEIMDALL // 02</span>
+          <span>5-DAY</span>
+        </aside>
+
+        <div className="bg-[var(--bg-panel)] min-w-0">
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">
+              SYS.PLAN // 5-DAY ANTI-REPEAT &amp; TRIP CAPSULE SOLVER
+            </span>
+            <span className="dymo-punch">
+              [{subTab === "week" ? "5-DAY HORIZON" : `${tripDays.length}-DAY CAPSULE`}]
+            </span>
           </div>
 
-          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className="text-[11px] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
+          <div className="swiss-cell reg-mark overflow-hidden p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <span className="poster-numeral" aria-hidden="true">02</span>
+
+            <div className="relative z-[1] min-w-0">
+              <div className="text-[0.6875rem] uppercase tracking-[0.12em] text-[var(--ink-secondary)] mb-1">
                 MULTI-DAY ROTATION &amp; MINIMAL PACKING OPTIMIZER
               </div>
-              <h2 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-primary)] leading-none">
+              <h2 className="font-editorial font-normal text-[clamp(1.75rem,3vw,2.5rem)] text-[var(--ink-primary)] leading-[1.02]">
                 {subTab === "week" ? "5-Day Weather Matrix" : "Minimal Trip Capsule"}
               </h2>
             </div>
 
-            <div className="grid grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] shrink-0">
+            <div
+              role="tablist"
+              aria-label="Planner mode"
+              className="relative z-[1] grid grid-cols-2 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-strong)] shrink-0"
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={subTab === "week"}
                 onClick={() => setSubTab("week")}
-                className={`px-3.5 py-2 text-xs font-semibold uppercase tracking-[0.08em] ${
-                  subTab === "week"
-                    ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                    : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-                }`}
+                className="tab-secondary px-3.5 py-2 text-xs font-semibold uppercase tracking-[0.08em]"
               >
                 [01] 5-DAY PLAN
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={subTab === "trip"}
                 onClick={() => setSubTab("trip")}
-                className={`px-3.5 py-2 text-xs font-semibold uppercase tracking-[0.08em] ${
-                  subTab === "trip"
-                    ? "bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                    : "bg-[var(--bg-void)] text-[var(--ink-primary)] hover:bg-[var(--signal-primary)] hover:text-[var(--ink-on-accent)]"
-                }`}
+                className="tab-secondary px-3.5 py-2 text-xs font-semibold uppercase tracking-[0.08em]"
               >
                 [02] TRIP CAPSULE
               </button>
@@ -181,12 +193,12 @@ export function WeekAndTripView({
       {/* 5-DAY WEATHER PLAN */}
       {subTab === "week" && (
         <section className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] uppercase tracking-[0.08em] text-[var(--ink-muted)] px-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-muted)] px-0.5">
             <span>NO BACK-TO-BACK SUITS/BLAZERS OR KNITS · TAP ANY PHOTO TO INSPECT</span>
             <span className="md:hidden">SWIPE HORIZONTALLY -&gt;</span>
           </div>
 
-          <div className="flex overflow-x-auto snap-x snap-mandatory gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] no-scrollbar md:grid md:grid-cols-3 xl:grid-cols-5">
+          <div className="flex overflow-x-auto snap-x snap-mandatory gap-[1px] bg-[var(--border-grid)] border border-[var(--border-grid)] no-scrollbar md:grid md:grid-cols-2 lg:grid-cols-5">
             {weekPlan.map(({ day, mode, outfit }, idx) => {
               const slots = outfit
                 ? ([
@@ -213,23 +225,34 @@ export function WeekAndTripView({
                   className="snap-start shrink-0 w-[82vw] max-w-[310px] md:w-auto md:max-w-none bg-[var(--bg-panel)] flex flex-col justify-between min-w-0"
                 >
                   <div>
-                    <div className={`cap-strip ${idx === 0 ? "" : "cap-strip--panel"}`}>
-                      <span>
-                        D{String(idx + 1).padStart(2, "0")} // {day.dayName.slice(0, 3).toUpperCase()}
-                      </span>
-                      <span className="tabular-nums">
-                        {outfit ? `PTS ${outfit.totalScore}` : "NO FIT"}
-                      </span>
-                    </div>
+                    {idx === 0 ? (
+                      <div className="chrome-cap-strip">
+                        <span className="dymo-punch">
+                          D01 // {day.dayName.slice(0, 3).toUpperCase()}
+                        </span>
+                        <span className="vinyl-sticker text-[0.625rem] tabular-nums">
+                          {outfit ? `PTS ${outfit.totalScore}` : "NO FIT"}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="bg-[var(--bg-recessed)] border-b border-[var(--border-grid)] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[0.6875rem] font-semibold uppercase tracking-[0.08em]">
+                        <span className="text-[var(--ink-primary)]">
+                          D{String(idx + 1).padStart(2, "0")} // {day.dayName.slice(0, 3).toUpperCase()}
+                        </span>
+                        <span className="text-[var(--ink-secondary)] tabular-nums">
+                          {outfit ? `PTS ${outfit.totalScore}` : "NO FIT"}
+                        </span>
+                      </div>
+                    )}
 
                     {/* Weather & Mode Metadata */}
-                    <div className="p-3 border-b border-[var(--border-grid)] bg-[var(--bg-void)] space-y-1">
+                    <div className="p-3 border-b border-[var(--border-grid)] bg-[var(--bg-recessed)] space-y-1">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
                           {day.date}
                         </span>
                         <span
-                          className={`text-[11px] font-semibold tabular-nums ${
+                          className={`text-[0.6875rem] font-semibold tabular-nums ${
                             day.commuteRainRisk
                               ? "text-[var(--signal-cyan)]"
                               : "text-[var(--ink-secondary)]"
@@ -239,7 +262,7 @@ export function WeekAndTripView({
                           {day.commuteRainRisk ? "RAIN" : "DRY"}
                         </span>
                       </div>
-                      <div className="text-[10px] uppercase tracking-[0.08em] text-[var(--signal-primary-ink)]">
+                      <div className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-primary)] font-semibold">
                         {MODE_LABELS[mode] ?? mode}
                       </div>
                     </div>
@@ -248,22 +271,15 @@ export function WeekAndTripView({
                     {outfit ? (
                       <>
                         {outfit.lookbookImage ? (
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            onClick={() =>
-                              openLightbox({
-                                src: outfit.lookbookImage!,
-                                alt: `${day.dayName} outfit`,
-                                title: getOutfitHeadline(outfit),
-                                subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
-                                badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
-                                surface: "dark",
-                              })
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
+                          <div className="contact-frame border-0 border-b border-[var(--border-grid)]">
+                            <div className="contact-frame__rebate">
+                              <span>FRM 0{idx + 1}A // {outfit.lookbookMatchType === "semantic_twin" ? "TWIN FIT" : "1:1 FIT"}</span>
+                              <span>ISO 400</span>
+                            </div>
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() =>
                                 openLightbox({
                                   src: outfit.lookbookImage!,
                                   alt: `${day.dayName} outfit`,
@@ -271,25 +287,35 @@ export function WeekAndTripView({
                                   subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
                                   badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
                                   surface: "dark",
-                                });
+                                })
                               }
-                            }}
-                            className="aspect-[3/4] bg-[var(--bg-void)] border-b border-[var(--border-grid)] overflow-hidden relative cursor-zoom-in group"
-                          >
-                            <img
-                              src={outfit.lookbookImage}
-                              alt={`${day.dayName} outfit`}
-                              className="w-full h-full object-cover object-top"
-                            />
-                            <span className="absolute top-1.5 left-1.5 bg-[#090A0D]/90 border border-[var(--border-strong)] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.08em] text-[#F2F4F0]">
-                              {outfit.lookbookMatchType === "semantic_twin" ? "TWIN FIT" : "1:1 FIT"}
-                            </span>
-                            <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[var(--border-strong)] text-[#F2F4F0] group-hover:bg-[var(--signal-primary)] group-hover:text-[var(--ink-on-accent)] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.06em]">
-                              [+] ZOOM
-                            </span>
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  openLightbox({
+                                    src: outfit.lookbookImage!,
+                                    alt: `${day.dayName} outfit`,
+                                    title: getOutfitHeadline(outfit),
+                                    subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
+                                    badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
+                                    surface: "dark",
+                                  });
+                                }
+                              }}
+                              className="aspect-[3/4] bg-[#090A0D] overflow-hidden relative cursor-zoom-in group reg-mark"
+                            >
+                              <img
+                                src={outfit.lookbookImage}
+                                alt={`${day.dayName} outfit`}
+                                className="w-full h-full object-cover object-top"
+                              />
+                              <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[#3B414F] text-[#F2F4F0] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase tracking-[0.06em]">
+                                [+] ZOOM
+                              </span>
+                            </div>
                           </div>
                         ) : (
-                          <div className="aspect-[3/4] specimen-well border-b border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
+                          <div className="aspect-[3/4] stock-tyvek specimen-well border-0 border-b border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
                             {slots.slice(0, 4).map(({ k, g }) => {
                               const pieceSrc = studioCutoutDefault
                                 ? g.cutoutImage || g.cardImage
@@ -308,12 +334,14 @@ export function WeekAndTripView({
                                       surface: studioCutoutDefault ? "light" : "dark",
                                     })
                                   }
-                                  className="border border-[var(--border-light)] bg-[#ECEEE9] flex items-center justify-center overflow-hidden p-1 cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                                  className="border border-[#B5B8B0] bg-[var(--bg-tyvek)] flex items-center justify-center overflow-hidden p-1 cursor-zoom-in hover:border-[#090A0D]"
                                 >
                                   <img
                                     src={pieceSrc}
                                     alt={g.name}
-                                    className="w-full h-full object-contain"
+                                    className={`w-full h-full object-contain ${
+                                      studioCutoutDefault ? "cutout-multiply" : ""
+                                    }`}
                                   />
                                 </button>
                               );
@@ -326,9 +354,9 @@ export function WeekAndTripView({
                           {slots.map(({ k, g }) => (
                             <div
                               key={`${k}-${g.id}`}
-                              className="px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] min-w-0"
+                              className="px-3 py-1.5 flex items-center justify-between gap-2 text-[0.6875rem] min-w-0"
                             >
-                              <span className="text-[10px] uppercase tracking-[0.08em] text-[var(--ink-muted)] shrink-0 w-9">
+                              <span className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--ink-muted)] shrink-0 w-9">
                                 [{k}]
                               </span>
                               <span className="text-[var(--ink-primary)] truncate flex-1">
@@ -339,14 +367,14 @@ export function WeekAndTripView({
                         </div>
                       </>
                     ) : (
-                      <div className="p-5 text-xs uppercase tracking-[0.08em] text-[var(--signal-orange)]">
+                      <div className="chamber-halftone m-3 p-4 text-xs uppercase tracking-[0.08em] text-[var(--signal-orange)]">
                         NO CLEAN COMBINATION SATISFIES CONSTRAINTS FOR {day.dayName.toUpperCase()}.
                       </div>
                     )}
                   </div>
 
                   {outfit && (!outfit.lookbookImage || onArchiveOutfit) && (
-                    <div className="p-2.5 border-t border-[var(--border-grid)] bg-[var(--bg-void)] space-y-1.5">
+                    <div className="p-2.5 border-t border-[var(--border-grid)] bg-[var(--bg-recessed)] space-y-1.5">
                       <OutfitRenderActions
                         outfit={outfit}
                         liveGenEnabled={liveGenEnabled}
@@ -364,7 +392,7 @@ export function WeekAndTripView({
                           type="button"
                           disabled={archivingHash === outfit.signatureHash}
                           onClick={() => handleArchive(outfit)}
-                          className="action-cell action-cell--crimson w-full justify-between py-1.5 px-2.5 text-[10px]"
+                          className="action-cell action-cell--crimson w-full justify-between py-1.5 px-2.5 text-[0.625rem]"
                         >
                           <span>
                             {archivingHash === outfit.signatureHash
@@ -388,19 +416,19 @@ export function WeekAndTripView({
         <div className="space-y-4">
           <section className="swiss-grid">
             <div className="swiss-cell swiss-cell--panel p-0">
-              <div className="cap-strip cap-strip--panel">
-                <span>TRIP ITINERARY INPUTS</span>
-                <span>[{tripDays.length} DAYS CONFIGURED]</span>
+              <div className="chrome-cap-strip">
+                <span className="dymo-punch">TRIP ITINERARY INPUTS</span>
+                <span className="dymo-punch tabular-nums">[{tripDays.length} DAYS CONFIGURED]</span>
               </div>
 
               <div className="divide-y divide-[var(--border-grid)]">
                 {tripDays.map((td, idx) => (
                   <div
                     key={idx}
-                    className="p-3 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center bg-[var(--bg-void)]"
+                    className="p-3 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center bg-[var(--bg-recessed)]"
                   >
                     <div className="sm:col-span-4">
-                      <label className="block text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
+                      <label className="block text-[0.5625rem] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
                         DAY LABEL
                       </label>
                       <input
@@ -412,7 +440,7 @@ export function WeekAndTripView({
                     </div>
 
                     <div className="sm:col-span-3">
-                      <label className="block text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
+                      <label className="block text-[0.5625rem] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
                         DRESS MODE
                       </label>
                       <select
@@ -431,7 +459,7 @@ export function WeekAndTripView({
                     </div>
 
                     <div className="sm:col-span-2">
-                      <label className="block text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
+                      <label className="block text-[0.5625rem] uppercase tracking-[0.08em] text-[var(--ink-muted)] mb-1">
                         TEMP (°C)
                       </label>
                       <input
@@ -448,7 +476,7 @@ export function WeekAndTripView({
                       <button
                         type="button"
                         onClick={() => updateTripDay(idx, { rainRisk: !td.rainRisk })}
-                        className={`flex-1 border px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] ${
+                        className={`flex-1 border px-2.5 py-1.5 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] ${
                           td.rainRisk
                             ? "border-[var(--signal-cyan)] bg-[var(--signal-cyan-tint)] text-[var(--signal-cyan)]"
                             : "border-[var(--border-grid)] bg-[var(--bg-panel)] text-[var(--ink-secondary)]"
@@ -461,7 +489,7 @@ export function WeekAndTripView({
                         <button
                           type="button"
                           onClick={() => removeTripDay(idx)}
-                          className="action-cell action-cell--crimson py-1.5 px-2.5 text-[11px]"
+                          className="action-cell action-cell--crimson py-1.5 px-2.5 text-[0.6875rem]"
                         >
                           [-]
                         </button>
@@ -485,7 +513,11 @@ export function WeekAndTripView({
                   onClick={solveTrip}
                   className="action-cell action-cell--volt py-2 px-4 text-xs"
                 >
-                  {loadingTrip ? "[SOLVING CAPSULE...]" : "SOLVE MINIMAL CAPSULE ->"}
+                  {loadingTrip ? (
+                    <HeimdallActionBusy label="SOLVING CAPSULE" tone="volt" />
+                  ) : (
+                    "SOLVE MINIMAL CAPSULE ->"
+                  )}
                 </button>
               </div>
             </div>
@@ -499,27 +531,27 @@ export function WeekAndTripView({
 
           {tripPlan && (
             <div className="space-y-4">
-              {/* High-Contrast Light Polymer Capsule Manifest */}
+              {/* High-Contrast Tyvek Capsule Manifest */}
               <section className="swiss-grid">
-                <div className="swiss-cell swiss-cell--light p-0">
-                  <div className="cap-strip cap-strip--light">
-                    <span>MINIMAL PACKING MANIFEST // CAPSULE OUTPUT</span>
-                    <span className="tabular-nums">
+                <div className="swiss-cell stock-tyvek p-0">
+                  <div className="chrome-cap-strip">
+                    <span className="dymo-punch">MINIMAL PACKING MANIFEST // CAPSULE OUTPUT</span>
+                    <span className="dymo-punch tabular-nums">
                       [{tripPlan.totalItemsCount} PCS · {tripPlan.reuseEfficiency.toFixed(2)}X REUSE]
                     </span>
                   </div>
 
                   <div className="p-4 sm:p-5 space-y-4">
-                    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-light)] pb-3">
+                    <div className="flex flex-wrap items-end justify-between gap-3 border-b border-dashed border-[#B5B8B0] pb-3">
                       <div>
-                        <div className="text-[10px] uppercase tracking-[0.12em] text-[#4E5564]">
+                        <div className="text-[0.625rem] uppercase tracking-[0.12em] text-[#4A505C]">
                           CARRY-ON TELEMETRY SUMMARY
                         </div>
-                        <h3 className="font-editorial text-2xl sm:text-3xl text-[var(--ink-on-light)] leading-none mt-1">
+                        <h3 className="font-editorial font-normal text-2xl sm:text-3xl text-[#090A0D] leading-none mt-1">
                           Pack {tripPlan.totalItemsCount} Pieces for {tripPlan.dailyOutfits.length} Days
                         </h3>
                       </div>
-                      <div className="font-display text-3xl font-bold text-[var(--ink-on-light)] tabular-nums">
+                      <div className="font-display text-3xl font-bold text-[#090A0D] tabular-nums">
                         {tripPlan.reuseEfficiency.toFixed(1)}X REUSE RATIO
                       </div>
                     </div>
@@ -543,20 +575,22 @@ export function WeekAndTripView({
                                 surface: studioCutoutDefault ? "light" : "dark",
                               })
                             }
-                            className="border border-[var(--border-light)] bg-[#ECEEE9] p-2 flex flex-col justify-between text-left cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                            className="border border-[#B5B8B0] bg-[#EAE8E1] p-2 flex flex-col justify-between text-left cursor-zoom-in hover:border-[#090A0D]"
                           >
-                            <div className="aspect-square w-full specimen-well border border-[var(--border-light)] overflow-hidden flex items-center justify-center p-1 mb-1.5">
+                            <div className="aspect-square w-full specimen-well border border-[#C8CBC2] overflow-hidden flex items-center justify-center p-1 mb-1.5">
                               <img
                                 src={pieceSrc}
                                 alt={g.name}
-                                className="w-full h-full object-contain"
+                                className={`w-full h-full object-contain ${
+                                  studioCutoutDefault ? "cutout-multiply" : ""
+                                }`}
                               />
                             </div>
                             <div className="w-full">
-                              <div className="text-[9px] uppercase tracking-[0.08em] text-[#4E5564]">
+                              <div className="text-[0.5625rem] uppercase tracking-[0.08em] text-[#4A505C]">
                                 {g.category.replace("_", " ")} [+]
                               </div>
-                              <div className="text-[11px] font-semibold text-[var(--ink-on-light)] leading-tight truncate">
+                              <div className="text-[0.6875rem] font-semibold text-[#090A0D] leading-tight truncate">
                                 {g.name}
                               </div>
                             </div>
@@ -571,9 +605,11 @@ export function WeekAndTripView({
               {/* Daily Outfit Breakdown */}
               <section className="swiss-grid">
                 <div className="swiss-cell swiss-cell--panel p-0">
-                  <div className="cap-strip cap-strip--panel">
-                    <span>DAY-BY-DAY CAPSULE SCHEDULE</span>
-                    <span>[{tripPlan.dailyOutfits.length} LOOKS]</span>
+                  <div className="chrome-cap-strip">
+                    <span className="dymo-punch">DAY-BY-DAY CAPSULE SCHEDULE</span>
+                    <span className="dymo-punch tabular-nums">
+                      [{tripPlan.dailyOutfits.length} LOOKS]
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-[1px] bg-[var(--border-grid)]">
@@ -591,7 +627,7 @@ export function WeekAndTripView({
                       return (
                         <div
                           key={idx}
-                          className="bg-[var(--bg-void)] p-3 flex flex-col justify-between gap-2.5"
+                          className="bg-[var(--bg-panel)] p-3 flex flex-col justify-between gap-2.5"
                         >
                           <div className="space-y-2.5">
                             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-grid)] pb-2">
@@ -599,7 +635,7 @@ export function WeekAndTripView({
                                 <div className="text-xs font-semibold text-[var(--ink-primary)] uppercase">
                                   {day.dayLabel}
                                 </div>
-                                <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--signal-primary-ink)]">
+                                <div className="text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
                                   {MODE_LABELS[day.mode]} · {day.tempC}°C{" "}
                                   {day.rainRisk ? "· RAIN" : ""}
                                 </div>
@@ -610,22 +646,15 @@ export function WeekAndTripView({
                             </div>
 
                             {outfit.lookbookImage ? (
-                              <div
-                                role="button"
-                                tabIndex={0}
-                                onClick={() =>
-                                  openLightbox({
-                                    src: outfit.lookbookImage!,
-                                    alt: day.dayLabel,
-                                    title: getOutfitHeadline(outfit),
-                                    subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
-                                    badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
-                                    surface: "dark",
-                                  })
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
+                              <div className="contact-frame">
+                                <div className="contact-frame__rebate">
+                                  <span>FRM 0{idx + 1}T // CAPSULE</span>
+                                  <span>ISO 400</span>
+                                </div>
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() =>
                                     openLightbox({
                                       src: outfit.lookbookImage!,
                                       alt: day.dayLabel,
@@ -633,22 +662,35 @@ export function WeekAndTripView({
                                       subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
                                       badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
                                       surface: "dark",
-                                    });
+                                    })
                                   }
-                                }}
-                                className="aspect-[3/4] border border-[var(--border-grid)] overflow-hidden relative cursor-zoom-in group"
-                              >
-                                <img
-                                  src={outfit.lookbookImage}
-                                  alt={day.dayLabel}
-                                  className="w-full h-full object-cover object-top"
-                                />
-                                <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[var(--border-strong)] text-[#F2F4F0] group-hover:bg-[var(--signal-primary)] group-hover:text-[var(--ink-on-accent)] px-1.5 py-0.5 text-[9px] font-bold uppercase">
-                                  [+] ZOOM
-                                </span>
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      openLightbox({
+                                        src: outfit.lookbookImage!,
+                                        alt: day.dayLabel,
+                                        title: getOutfitHeadline(outfit),
+                                        subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
+                                        badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
+                                        surface: "dark",
+                                      });
+                                    }
+                                  }}
+                                  className="aspect-[3/4] overflow-hidden relative cursor-zoom-in group reg-mark"
+                                >
+                                  <img
+                                    src={outfit.lookbookImage}
+                                    alt={day.dayLabel}
+                                    className="w-full h-full object-cover object-top"
+                                  />
+                                  <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[#3B414F] text-[#F2F4F0] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase">
+                                    [+] ZOOM
+                                  </span>
+                                </div>
                               </div>
                             ) : (
-                              <div className="aspect-[3/4] specimen-well border border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
+                              <div className="aspect-[3/4] stock-tyvek specimen-well border border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
                                 {stack.slice(0, 4).map((g) => {
                                   const pieceSrc = studioCutoutDefault
                                     ? g.cutoutImage || g.cardImage
@@ -667,12 +709,14 @@ export function WeekAndTripView({
                                           surface: studioCutoutDefault ? "light" : "dark",
                                         })
                                       }
-                                      className="border border-[var(--border-light)] bg-[#ECEEE9] flex items-center justify-center overflow-hidden p-1 cursor-zoom-in hover:border-[var(--ink-on-light)]"
+                                      className="border border-[#B5B8B0] bg-[var(--bg-tyvek)] flex items-center justify-center overflow-hidden p-1 cursor-zoom-in hover:border-[#090A0D]"
                                     >
                                       <img
                                         src={pieceSrc}
                                         alt={g.name}
-                                        className="w-full h-full object-contain"
+                                        className={`w-full h-full object-contain ${
+                                          studioCutoutDefault ? "cutout-multiply" : ""
+                                        }`}
                                       />
                                     </button>
                                   );
@@ -680,7 +724,7 @@ export function WeekAndTripView({
                               </div>
                             )}
 
-                            <div className="space-y-1 text-[11px] text-[var(--ink-secondary)]">
+                            <div className="space-y-1 text-[0.6875rem] text-[var(--ink-secondary)]">
                               {outfit.slots.outerwear && <div>[OUT] {outfit.slots.outerwear.name}</div>}
                               {outfit.slots.blazer && <div>[BLZ] {outfit.slots.blazer.name}</div>}
                               {outfit.slots.midLayer && <div>[MID] {outfit.slots.midLayer.name}</div>}

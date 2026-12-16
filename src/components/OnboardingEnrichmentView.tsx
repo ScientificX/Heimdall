@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { StarterTriptychPanel } from "@/components/StarterTriptychPanel";
 import type {
@@ -354,9 +355,11 @@ export function OnboardingEnrichmentView({
       {/* 1. Uploader & Pipeline Controls */}
       <section className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-          <div className="cap-strip cap-strip--cyan">
-            <span>BULK CLOSET ENRICHMENT // ZIP + CONTACT SHEETS + STUDIO CUTOUTS</span>
-            <span>
+          <div className="chrome-cap-strip">
+            <span className="dymo-punch">
+              BULK CLOSET ENRICHMENT // ZIP + CONTACT SHEETS + STUDIO CUTOUTS
+            </span>
+            <span className="dymo-punch">
               [PACK: {stylePack.toUpperCase()} · WORKER:{" "}
               {workerHealth?.ok
                 ? workerHealth.onnxEnabled
@@ -381,7 +384,7 @@ export function OnboardingEnrichmentView({
               </div>
             )}
             {notice && (
-              <div className="border border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] px-3 py-2 text-xs text-[var(--signal-primary-ink)]">
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] px-3 py-2 text-xs text-[var(--ink-primary)]">
                 OK // {notice}
               </div>
             )}
@@ -397,16 +400,16 @@ export function OnboardingEnrichmentView({
                 setDragOver(false);
                 handlePickedFiles(e.dataTransfer.files);
               }}
-              className={`border border-dashed p-5 text-center space-y-2 transition-colors ${
+              className={`chamber-halftone p-5 text-center space-y-2 ${
                 dragOver
-                  ? "border-[var(--signal-primary)] bg-[var(--signal-primary-tint)]"
-                  : "border-[var(--border-strong)] bg-[var(--bg-void)]"
+                  ? "border-2 border-[var(--ink-primary)] bg-[var(--signal-primary-tint)]"
+                  : ""
               }`}
             >
               <div className="text-xs font-bold uppercase tracking-[0.06em]">
                 DROP GARMENT ZIP ARCHIVE OR MULTIPLE PHOTOS HERE
               </div>
-              <p className="text-[11px] text-[var(--ink-secondary)]">
+              <p className="text-[0.6875rem] text-[var(--ink-secondary)]">
                 EXIF ORIENTATION + 3×3 CONTACT SHEETS + AI VISION TAGGING + 800×960 TRANSPARENT
                 CUTOUTS + 3-CLUSTER OKLCH SWATCHES (MAX 60 ITEMS)
               </p>
@@ -446,17 +449,17 @@ export function OnboardingEnrichmentView({
                     onChange={(e) => setEnableVlm(e.target.checked)}
                     className="accent-[var(--signal-primary)]"
                   />
-                  <span className="text-[11px] uppercase font-semibold">
+                  <span className="text-[0.6875rem] uppercase font-semibold">
                     AI VISION AUTO-TAG (3×3 SHEETS · ROTATE &amp; DEDUP)
                   </span>
                 </label>
 
                 <div className="inline-flex items-center gap-1.5">
-                  <span className="text-[10px] uppercase text-[var(--ink-secondary)]">CUTOUT:</span>
+                  <span className="text-[0.625rem] uppercase text-[var(--ink-secondary)]">CUTOUT:</span>
                   <select
                     value={segMethod}
                     onChange={(e) => setSegMethod(e.target.value as EnrichmentSegmentationMethod)}
-                    className="telemetry-input px-2 py-1 text-[11px] uppercase"
+                    className="telemetry-input px-2 py-1 text-[0.6875rem] uppercase"
                   >
                     <option value="auto">AUTO (ONNX -&gt; OKLAB)</option>
                     <option value="oklab">FAST OKLAB MATTE</option>
@@ -469,12 +472,28 @@ export function OnboardingEnrichmentView({
                 disabled={submitting || (!selectedZip && selectedFiles.length === 0)}
                 className="action-cell action-cell--volt px-5 py-2 text-xs font-bold disabled:opacity-40"
               >
-                {submitting ? "[STARTING PIPELINE...]" : "START ENRICHMENT PIPELINE ->"}
+                {submitting ? (
+                  <HeimdallActionBusy label="STARTING PIPELINE" tone="volt" />
+                ) : (
+                  "START ENRICHMENT PIPELINE ->"
+                )}
               </button>
             </div>
           </form>
         </div>
       </section>
+
+      {loading && (
+        <section className="swiss-grid">
+          <div className="swiss-cell swiss-cell--panel p-3 sm:p-4">
+            <HeimdallModuleLoader
+              compact
+              label="LOADING ENRICHMENT QUEUE"
+              detail="READING CV SIDECAR JOBS"
+            />
+          </div>
+        </section>
+      )}
 
       {/* 2. Job Selector & Progress Bar */}
       {!loading && jobs.length > 0 && (
@@ -486,12 +505,9 @@ export function OnboardingEnrichmentView({
                   <button
                     key={j.jobId}
                     type="button"
+                    aria-selected={activeJob?.jobId === j.jobId}
                     onClick={() => setSelectedJobId(j.jobId)}
-                    className={`px-2.5 py-1 border text-[10px] font-semibold uppercase ${
-                      activeJob?.jobId === j.jobId
-                        ? "border-[var(--signal-primary)] bg-[var(--signal-primary)] text-[var(--ink-on-accent)]"
-                        : "border-[var(--border-grid)] bg-[var(--bg-void)] text-[var(--ink-secondary)]"
-                    }`}
+                    className="tab-secondary px-2.5 py-1 border border-[var(--border-strong)] text-[0.625rem] font-semibold uppercase"
                   >
                     {j.jobId.slice(-6).toUpperCase()} · {j.status.toUpperCase()} ({j.totalItems})
                   </button>
@@ -510,9 +526,13 @@ export function OnboardingEnrichmentView({
                           `resume:${activeJob.jobId}`
                         )
                       }
-                      className="action-cell action-cell--volt px-2.5 py-1 text-[10px] disabled:opacity-40"
+                      className="action-cell action-cell--volt px-2.5 py-1 text-[0.625rem] disabled:opacity-40"
                     >
-                      {busyItemKey === `resume:${activeJob.jobId}` ? "[RESUMING...]" : "RESUME JOB"}
+                      {busyItemKey === `resume:${activeJob.jobId}` ? (
+                        <HeimdallActionBusy label="RESUMING" tone="volt" />
+                      ) : (
+                        "RESUME JOB"
+                      )}
                     </button>
                   )}
                   <button
@@ -524,9 +544,13 @@ export function OnboardingEnrichmentView({
                         `del:${activeJob.jobId}`
                       )
                     }
-                    className="action-cell action-cell--crimson px-2.5 py-1 text-[10px] disabled:opacity-40"
+                    className="action-cell action-cell--crimson px-2.5 py-1 text-[0.625rem] disabled:opacity-40"
                   >
-                    {busyItemKey === `del:${activeJob.jobId}` ? "[DELETING...]" : "DELETE JOB"}
+                    {busyItemKey === `del:${activeJob.jobId}` ? (
+                      <HeimdallActionBusy label="DELETING" tone="volt" />
+                    ) : (
+                      "DELETE JOB"
+                    )}
                   </button>
                 </div>
               )}
@@ -538,14 +562,14 @@ export function OnboardingEnrichmentView({
                   <span className="font-semibold uppercase text-[var(--signal-primary-ink)]">
                     [{activeJob.status.toUpperCase()}] {activeJob.stageLabel}
                   </span>
-                  <span className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                  <span className="text-[0.6875rem] text-[var(--ink-secondary)] tabular-nums">
                     {activeJob.processedItems}/{activeJob.totalItems} PROCESSED
                   </span>
                 </div>
                 {isJobActive(activeJob) && (
                   <div className="w-full h-1.5 bg-[var(--border-grid)] overflow-hidden">
                     <div
-                      className="h-full bg-[var(--signal-primary)] transition-all duration-300"
+                      className="h-full bg-[var(--ink-primary)]"
                       style={{
                         width: `${Math.max(
                           8,
@@ -558,7 +582,7 @@ export function OnboardingEnrichmentView({
                   </div>
                 )}
                 {activeJob.error && (
-                  <div className="text-[11px] text-[var(--signal-crimson)]">{activeJob.error}</div>
+                  <div className="text-[0.6875rem] text-[var(--signal-crimson)]">{activeJob.error}</div>
                 )}
               </div>
             )}
@@ -570,11 +594,11 @@ export function OnboardingEnrichmentView({
       {activeJob && activeJob.status === "awaiting_review" && (
         <section className="swiss-grid">
           <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-            <div className="cap-strip">
-              <span>
+            <div className="chrome-cap-strip">
+              <span className="dymo-punch">
                 REVIEW &amp; CONFIRM GRID ({includedCount}/{activeJob.items.length} INCLUDED)
               </span>
-              <span>[ROTATE · DEDUP · EDIT BEFORE COMMIT]</span>
+              <span className="dymo-punch">[ROTATE · DEDUP · EDIT BEFORE COMMIT]</span>
             </div>
 
             {(activeJob.vlmWarning || fallbackDraftCount > 0) && (
@@ -590,11 +614,13 @@ export function OnboardingEnrichmentView({
                   type="button"
                   disabled={busyItemKey === `retag:${activeJob.jobId}`}
                   onClick={() => void handleBatchRetagDrafts()}
-                  className="action-cell action-cell--volt px-3 py-1.5 text-[11px] font-bold"
+                  className="action-cell action-cell--volt px-3 py-1.5 text-[0.6875rem] font-bold"
                 >
-                  {busyItemKey === `retag:${activeJob.jobId}`
-                    ? "[RE-TAGGING SHEETS...]"
-                    : `BATCH RE-RUN VISION AI (${fallbackDraftCount}) ->`}
+                  {busyItemKey === `retag:${activeJob.jobId}` ? (
+                    <HeimdallActionBusy label="RE-TAGGING SHEETS" tone="volt" />
+                  ) : (
+                    `BATCH RE-RUN VISION AI (${fallbackDraftCount}) ->`
+                  )}
                 </button>
               </div>
             )}
@@ -610,11 +636,11 @@ export function OnboardingEnrichmentView({
                       }
                     }
                   }}
-                  className="action-cell px-2.5 py-1 text-[10px]"
+                  className="action-cell px-2.5 py-1 text-[0.625rem]"
                 >
                   SELECT NON-DUPES
                 </button>
-                <span className="text-[11px] text-[var(--ink-secondary)]">
+                <span className="text-[0.6875rem] text-[var(--ink-secondary)]">
                   ALL CUTOUTS SAVED AS 800×960 TRANSPARENT WEBP ON COMMIT.
                 </span>
               </div>
@@ -625,9 +651,11 @@ export function OnboardingEnrichmentView({
                 onClick={handleCommitJob}
                 className="action-cell action-cell--volt px-4 py-2 text-xs font-bold disabled:opacity-40"
               >
-                {committing
-                  ? "[COMMITTING...]"
-                  : `COMMIT ${includedCount} ITEM${includedCount === 1 ? "" : "S"} TO CLOSET ->`}
+                {committing ? (
+                  <HeimdallActionBusy label="COMMITTING" tone="volt" />
+                ) : (
+                  `COMMIT ${includedCount} ITEM${includedCount === 1 ? "" : "S"} TO CLOSET ->`
+                )}
               </button>
             </div>
 
@@ -647,7 +675,7 @@ export function OnboardingEnrichmentView({
                   >
                     {/* Header strip */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold uppercase">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[0.625rem] font-semibold uppercase">
                         <span className="border border-[var(--border-strong)] px-1.5 py-0.5 text-[var(--signal-primary-ink)]">
                           {item.cellLabel}
                         </span>
@@ -690,7 +718,7 @@ export function OnboardingEnrichmentView({
                               `rot:${item.itemId}`
                             )
                           }
-                          className="action-cell px-2 py-1 text-[10px]"
+                          className="action-cell px-2 py-1 text-[0.625rem]"
                         >
                           {rotating ? "[...]" : "↻ 90°"}
                         </button>
@@ -709,7 +737,7 @@ export function OnboardingEnrichmentView({
                             )
                           }
                           title="Re-run studio cutout segmentation"
-                          className="action-cell px-2 py-1 text-[10px]"
+                          className="action-cell px-2 py-1 text-[0.625rem]"
                         >
                           {resegmenting ? "[...]" : "RE-SEG"}
                         </button>
@@ -720,7 +748,7 @@ export function OnboardingEnrichmentView({
                               included: !item.included,
                             })
                           }
-                          className={`action-cell px-2 py-1 text-[10px] ${
+                          className={`action-cell px-2 py-1 text-[0.625rem] ${
                             item.included ? "action-cell--volt" : "action-cell--crimson"
                           }`}
                         >
@@ -771,9 +799,9 @@ export function OnboardingEnrichmentView({
                         <img
                           src={cutoutUrl}
                           alt={`${item.name} cutout`}
-                          className="max-h-full max-w-full object-contain"
+                          className="max-h-full max-w-full object-contain cutout-multiply"
                         />
-                        <div className="absolute bottom-1 right-1 flex items-center gap-1 bg-[#090A0D]/90 border border-[var(--border-strong)] px-1.5 py-0.5 text-[9px] text-[#ECEEE9]">
+                        <div className="absolute bottom-1 right-1 flex items-center gap-1 bg-[#090A0D]/90 border border-[var(--border-strong)] px-1.5 py-0.5 text-[0.5625rem] text-[#ECEEE9]">
                           <span>{item.segmentationMethod.toUpperCase()}</span>
                           {(item.swatches.length ? item.swatches.slice(0, 3) : [{ hex: item.dominantHex }]).map(
                             (sw, i) => (
@@ -789,9 +817,9 @@ export function OnboardingEnrichmentView({
                     </div>
 
                     {/* Editable Garment Metadata */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[0.6875rem]">
                       <div className="col-span-2">
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">NAME</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">NAME</label>
                         <input
                           key={`${item.itemId}:name:${item.name}`}
                           defaultValue={item.name}
@@ -806,7 +834,7 @@ export function OnboardingEnrichmentView({
                         />
                       </div>
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">PRICE (€)</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">PRICE (€)</label>
                         <input
                           key={`${activeJob.jobId}:${item.itemId}:price:${item.costEur ?? ""}`}
                           type="number"
@@ -828,7 +856,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">CATEGORY</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">CATEGORY</label>
                         <select
                           value={item.category}
                           onChange={(e) =>
@@ -847,7 +875,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">SUBCATEGORY</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">SUBCATEGORY</label>
                         <input
                           key={`${item.itemId}:sub:${item.category}:${item.subcategory}`}
                           defaultValue={item.subcategory}
@@ -863,7 +891,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">COLOR FAMILY</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">COLOR FAMILY</label>
                         <select
                           value={item.colorFamily}
                           onChange={(e) =>
@@ -882,7 +910,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">PATTERN</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">PATTERN</label>
                         <select
                           value={item.pattern}
                           onChange={(e) =>
@@ -901,7 +929,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">SILHOUETTE</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">SILHOUETTE</label>
                         <select
                           value={item.fitSilhouette}
                           onChange={(e) =>
@@ -920,7 +948,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">CARE LEVEL</label>
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">CARE LEVEL</label>
                         <select
                           value={item.careLevel}
                           onChange={(e) =>
@@ -939,7 +967,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">
                           FORMALITY (1–5)
                         </label>
                         <input
@@ -957,7 +985,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div>
-                        <label className="text-[9px] uppercase text-[var(--ink-muted)]">
+                        <label className="text-[0.5625rem] uppercase text-[var(--ink-muted)]">
                           WARMTH (1–5)
                         </label>
                         <input
@@ -975,7 +1003,7 @@ export function OnboardingEnrichmentView({
                       </div>
 
                       <div className="flex items-end gap-3 pb-1">
-                        <label className="inline-flex items-center gap-1 cursor-pointer text-[10px]">
+                        <label className="inline-flex items-center gap-1 cursor-pointer text-[0.625rem]">
                           <input
                             type="checkbox"
                             checked={item.officeFriendly}
@@ -988,7 +1016,7 @@ export function OnboardingEnrichmentView({
                           />
                           OFFICE
                         </label>
-                        <label className="inline-flex items-center gap-1 cursor-pointer text-[10px]">
+                        <label className="inline-flex items-center gap-1 cursor-pointer text-[0.625rem]">
                           <input
                             type="checkbox"
                             checked={item.suede}

@@ -66,15 +66,15 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
           className="fixed inset-0 z-[100] bg-[#090A0D]/95 flex flex-col text-[#F2F4F0]"
         >
           {/* Top Opaque Telemetry Header */}
-          <div className="cap-strip shrink-0">
-            <span className="truncate">
+          <div className="chrome-cap-strip shrink-0">
+            <span className="dymo-punch truncate">
               {active.badge || "SYS.INSPECT // HIGH-RES VIEWPORT"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setZoomed((v) => !v)}
-                className="px-2 py-0.5 border border-[#090A0D] bg-[#090A0D] text-[#C8FF00] hover:bg-[#ECEEE9] hover:text-[#090A0D] text-[10px] font-bold uppercase tracking-[0.08em]"
+                className="dymo-punch hover:bg-[var(--signal-volt)] hover:text-[#090A0D] text-[0.625rem] font-bold uppercase tracking-[0.08em]"
               >
                 {zoomed ? "[FIT]" : "[ZOOM 2X]"}
               </button>
@@ -82,7 +82,7 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
                 type="button"
                 onClick={closeLightbox}
                 aria-label="Close image inspector"
-                className="px-2 py-0.5 border border-[#090A0D] bg-[#FF1F4B] text-[#F2F4F0] hover:bg-[#090A0D] hover:text-[#FF1F4B] text-[10px] font-bold uppercase tracking-[0.08em]"
+                className="px-2 py-0.5 border border-[#090A0D] bg-[var(--signal-crimson)] text-[#F2F4F0] hover:bg-[#090A0D] hover:text-[var(--signal-crimson)] text-[0.625rem] font-bold uppercase tracking-[0.08em]"
               >
                 CLOSE [X]
               </button>
@@ -101,17 +101,27 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
               }}
               className={`max-w-full ${
                 active.surface === "light"
-                  ? "specimen-well p-4 border border-[var(--border-light)]"
-                  : "bg-[#090A0D] p-1 border border-[#3B414F]"
+                  ? "stock-tyvek specimen-well p-4 border border-[#C8CBC2]"
+                  : "contact-frame p-1"
               } ${zoomed ? "cursor-zoom-out" : "cursor-zoom-in"}`}
             >
+              {active.surface !== "light" && (
+                <div className="contact-frame__rebate mb-1">
+                  <span>{active.badge || "1:1 LOOKBOOK"}</span>
+                  <span>{zoomed ? "200% MAG" : "FIT VIEWPORT"}</span>
+                </div>
+              )}
               <img
                 src={active.src}
                 alt={active.alt}
                 className={
                   zoomed
-                    ? "min-w-[160%] sm:min-w-[125%] max-w-none h-auto block mx-auto"
-                    : "max-h-[78dvh] max-w-full w-auto h-auto object-contain block mx-auto"
+                    ? `min-w-[160%] sm:min-w-[125%] max-w-none h-auto block mx-auto ${
+                        active.surface === "light" ? "cutout-multiply" : ""
+                      }`
+                    : `max-h-[78dvh] max-w-full w-auto h-auto object-contain block mx-auto ${
+                        active.surface === "light" ? "cutout-multiply" : ""
+                      }`
                 }
               />
             </div>
@@ -121,18 +131,18 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
           <div className="shrink-0 border-t border-[#232730] bg-[#101217] px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               {active.title && (
-                <div className="font-editorial text-lg sm:text-xl text-[#F2F4F0] leading-tight truncate">
+                <div className="font-editorial font-normal text-lg sm:text-xl text-[#F2F4F0] leading-tight truncate">
                   {active.title}
                 </div>
               )}
               {active.subtitle && (
-                <div className="text-[11px] uppercase tracking-[0.06em] text-[#8A919E] truncate mt-0.5">
+                <div className="text-[0.6875rem] uppercase tracking-[0.06em] text-[#8E96A4] truncate mt-0.5">
                   {active.subtitle}
                 </div>
               )}
             </div>
 
-            <div className="text-[10px] uppercase tracking-[0.08em] text-[#8A919E] shrink-0">
+            <div className="text-[0.625rem] uppercase tracking-[0.08em] text-[#8E96A4] shrink-0">
               [ESC] CLOSE · TAP IMAGE TO {zoomed ? "FIT" : "ZOOM"}
             </div>
           </div>

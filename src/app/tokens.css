@@ -1,409 +1,893 @@
-:root {
-  /* ==========================================================================
-     1. SURFACES (85% Matte Obsidian Base + 10% Clinical Polymer Contrast)
-     ========================================================================== */
-  --bg-void:          #090A0D; /* Primary viewport canvas */
-  --bg-panel:         #101217; /* Standard structural module cell */
-  --bg-elevated:      #161920; /* Secondary / nested telemetry cell */
-  --bg-polymer-light: #ECEEE9; /* High-contrast inverted Swiss datasheet block */
+/* ==========================================================================
+   1. THEME TOKENS — LIGHT MODE DEFAULT ("ARCHIVAL XEROX & SILVER MYLAR")
+   ========================================================================== */
+:root,
+[data-theme="light"] {
+  --bg-canvas:        #EAEBE6; /* Uncoated archival putty paper */
+  --bg-panel:         #F3F4F0; /* Elevated paper module */
+  --bg-recessed:      #E0E2DC; /* Recessed chamber / input well */
+  --bg-tyvek:         #EAE8E1; /* Warm garment-tag stock for multiply cutouts */
 
-  /* ==========================================================================
-     2. STRUCTURAL RULES & BORDERS (Exposed 1px Skeleton)
-     ========================================================================== */
-  --border-grid:      #232730; /* Primary 1px shared cell divider */
-  --border-strong:    #3B414F; /* Emphasized module perimeter */
-  --border-light:     #D0D4CC; /* Internal dividers inside --bg-polymer-light */
+  /* Backward-compatible surface aliases */
+  --bg-void:          var(--bg-canvas);
+  --bg-elevated:      var(--bg-recessed);
+  --bg-polymer-light: var(--bg-tyvek);
+
+  --ink-primary:      #090A0D; /* Dense toner black */
+  --ink-secondary:    #4A505C; /* Spec metadata */
+  --ink-muted:        #7B8290; /* Watermarks, crop ticks, inactive indices */
+  --ink-inverse:      #F2F4F0; /* Ink on obsidian inversions */
+
+  --ink-on-accent:    #090A0D;
+  --ink-on-light:     #090A0D;
+  --ink-muted-light:  #4A505C;
+  --ink-on-dark:      #F2F4F0;
+  --ink-on-crimson:   #F2F4F0;
+  --ink-on-cyan:      #F2F4F0;
+  --ink-on-orange:    #090A0D;
+
+  --border-grid:      #C6C9C2; /* Primary 1px shared grid line */
+  --border-strong:    #090A0D; /* Hardware perimeter / active control border */
+  --border-perf:      #AFB4AC; /* Dashed tear-off garment tag perforation */
+  --border-light:     var(--border-perf);
+
+  /* Signals (3% Focal Budget) */
+  --signal-volt:      #C8FF00;
+  --signal-crimson:   #D91636;
+  --signal-orange:    #FF4D00;
+  --signal-cyan:      #0088A3;
+
+  --signal-primary:      var(--signal-volt);
+  --signal-primary-ink:  #354700;
+  --signal-primary-tint: rgba(200, 255, 0, 0.22);
+  --signal-orange-tint:  rgba(255, 77, 0, 0.12);
+  --signal-cyan-tint:    rgba(0, 136, 163, 0.11);
+  --signal-crimson-tint: rgba(217, 22, 54, 0.10);
+
+  /* Layer 3 Secondary Tab High-Contrast Ink Inversion */
+  --tab-active-bg:    #090A0D;
+  --tab-active-ink:   #F2F4F0;
+
+  /* Stamped Silver Mylar Horizon Rail */
+  --chrome-rail: linear-gradient(
+    180deg,
+    #FFFFFF 0%,
+    #D6DDE6 24%,
+    #F8FAFC 47%,
+    #687282 50%,   /* Hard specular horizon jump */
+    #A3ACB9 70%,
+    #EDF1F7 90%,
+    #8993A2 100%
+  );
+
+  /* Angled 1px Machined Chrome Bezel */
+  --chrome-bezel: linear-gradient(
+    135deg,
+    #FFFFFF 0%,
+    #4E5664 32%,
+    #F1F5F9 50%,
+    #1E222A 72%,
+    #CBD5E1 100%
+  );
+
+  --chrome-edge-top:    #FFFFFF;
+  --chrome-edge-bottom: #1E222A;
+
+  --halftone-dot:     #B6BBC4;
+  --poster-watermark: rgba(9, 10, 13, 0.06);
+  --grit-blend:       multiply;
+  --grit-opacity:     0.055;
+
+  /* Typography & Geometry Invariants */
+  --font-editorial:   'Instrument Serif', Georgia, serif;
+  --font-display:     'Barlow Condensed', 'Space Grotesk', sans-serif;
+  --font-mono:        'IBM Plex Mono', 'JetBrains Mono', monospace;
   --border-width:     1px;
-  --radius-none:      0px;     /* Hard invariant: zero rounding anywhere */
+  --radius-none:      0px;
 
-  /* ==========================================================================
-     3. INK & TYPOGRAPHY COLORS
-     ========================================================================== */
-  --ink-primary:      #F2F4F0; /* Crisp bone white */
-  --ink-secondary:    #8A919E; /* Telemetry labels & secondary body specs */
-  --ink-muted:        #656D7E; /* Readable dark-ground indices, serials & captions */
-  --ink-on-accent:    #090A0D; /* High-contrast black ink over acid signal fills */
-  --ink-on-light:     #090A0D; /* Ink inside --bg-polymer-light blocks */
-  --ink-muted-light:  #4E5564; /* Muted label ink on light polymer backgrounds */
-  --ink-on-dark:      #F2F4F0; /* Always bone white on studio obsidian overlays */
+  --tracking-display:   -0.02em;
+  --tracking-editorial: -0.02em;
+  --tracking-micro:      0.08em;
+
+  --cell-pad-xs:      0.5rem;
+  --cell-pad-sm:      0.75rem;
+  --cell-pad-md:      1.125rem;
+  --cell-pad-lg:      2rem;
+  --transition-snap:  0ms;
+}
+
+/* ==========================================================================
+   2. DARK MODE OVERRIDES ("ANODIZED CHASSIS & LIQUID GUNMETAL")
+   ========================================================================== */
+.dark,
+[data-theme="dark"] {
+  --bg-canvas:        #090A0D;
+  --bg-panel:         #101217;
+  --bg-recessed:      #151821;
+  --bg-tyvek:         #EAE8E1; /* Stays warm bone when explicitly invoking .stock-tyvek */
+
+  --bg-void:          var(--bg-canvas);
+  --bg-elevated:      var(--bg-recessed);
+  --bg-polymer-light: var(--bg-tyvek);
+
+  --ink-primary:      #F2F4F0;
+  --ink-secondary:    #8E96A4;
+  --ink-muted:        #4E5564;
+  --ink-inverse:      #090A0D;
+
+  --ink-on-accent:    #090A0D;
+  --ink-on-light:     #090A0D;
+  --ink-muted-light:  #4A505C;
+  --ink-on-dark:      #F2F4F0;
   --ink-on-crimson:   #F2F4F0;
   --ink-on-cyan:      #090A0D;
   --ink-on-orange:    #090A0D;
 
-  /* ==========================================================================
-     4. FACTION / TELEMETRY SIGNALS (5% Budget — Flat Silk-Screened Vector Ink)
-     ========================================================================== */
-  --signal-primary:     #C8FF00; /* Acid Volt — primary active, focus & hover fill */
-  --signal-primary-ink: #C8FF00; /* Contrast-safe Acid Volt ink for text roles */
-  --signal-orange:      #FF4D00; /* Safety Orange — warnings, cautions, secondary cap */
-  --signal-cyan:        #00E5FF; /* Live telemetry / weather / active bridge stream */
-  --signal-cobalt:      #1A3CFF; /* Deep corporate industrial accent */
-  --signal-crimson:     #FF1F4B; /* Critical fault / destructive / archive action */
+  --border-grid:      #232730;
+  --border-strong:    #4A5262;
+  --border-perf:      #343A46;
+  --border-light:     #C8CBC2;
 
+  --signal-volt:      #C8FF00;
+  --signal-crimson:   #FF1F4B;
+  --signal-orange:    #FF4D00;
+  --signal-cyan:      #00E5FF;
+
+  --signal-primary:      var(--signal-volt);
+  --signal-primary-ink:  #C8FF00;
   --signal-primary-tint: rgba(200, 255, 0, 0.10);
   --signal-orange-tint:  rgba(255, 77, 0, 0.12);
   --signal-cyan-tint:    rgba(0, 229, 255, 0.10);
-  --signal-cobalt-tint:  rgba(26, 60, 255, 0.16);
   --signal-crimson-tint: rgba(255, 31, 75, 0.12);
 
-  /* ==========================================================================
-     5. TRI-LAYER TYPOGRAPHY
-     ========================================================================== */
-  --font-editorial:   'Instrument Serif', Georgia, serif;
-  --font-display:     'Barlow Condensed', 'Space Grotesk', sans-serif;
-  --font-mono:        'IBM Plex Mono', 'JetBrains Mono', monospace;
+  /* Layer 3 Secondary Tab High-Contrast Ink Inversion */
+  --tab-active-bg:    #ECEEE9;
+  --tab-active-ink:   #090A0D;
 
-  --tracking-display:   -0.02em;
-  --tracking-editorial: -0.03em;
-  --tracking-micro:      0.08em;
-
-  /* ==========================================================================
-     6. SPACING & MOTION (Instant Hardware State Snaps)
-     ========================================================================== */
-  --cell-pad-xs:      0.5rem;   /* 8px  — micro-bars & badges */
-  --cell-pad-sm:      0.75rem;  /* 12px — dense table/telemetry rows */
-  --cell-pad-md:      1.25rem;  /* 20px — standard content cell */
-  --cell-pad-lg:      2.25rem;  /* 36px — primary hero cell */
-
-  --transition-snap:  0ms;      /* Zero easing, zero fade */
-}
-
-/* ==========================================================================
-   CLINICAL POLYMER LIGHT MODE (:root[data-theme="light"])
-   ========================================================================== */
-:root[data-theme="light"] {
-  --bg-void:             #ECEEE9;
-  --bg-panel:            #E2E5DE;
-  --bg-elevated:         #D5D9D0;
-  --bg-polymer-light:    #F7F8F5;
-
-  --border-grid:         #BCC2B8;
-  --border-strong:       #5E6573;
-  --border-light:        #C6CCC2;
-
-  --ink-primary:         #090A0D;
-  --ink-secondary:       #3C424E;
-  --ink-muted:           #5A6270;
-  --ink-on-accent:       #090A0D;
-  --ink-on-light:        #090A0D;
-  --ink-muted-light:     #4E5564;
-  --ink-on-dark:         #F2F4F0;
-  --ink-on-crimson:      #F2F4F0;
-  --ink-on-cyan:         #F2F4F0;
-  --ink-on-orange:       #F2F4F0;
-
-  --signal-primary:      #C8FF00;
-  --signal-primary-ink:  #334700;
-  --signal-primary-tint: rgba(200, 255, 0, 0.30);
-
-  --signal-orange:       #C43800;
-  --signal-orange-tint:  rgba(196, 56, 0, 0.12);
-  --signal-cyan:         #006B7A;
-  --signal-cyan-tint:    rgba(0, 107, 122, 0.11);
-  --signal-crimson:      #C80E34;
-  --signal-crimson-tint: rgba(200, 14, 52, 0.10);
-}
-
-/* ==========================================================================
-   BASE RESET & HARDWARE DEFAULTS
-   ========================================================================== */
-*, *::before, *::after {
-  box-sizing: border-box;
-  border-radius: var(--radius-none) !important;
-}
-
-html, body {
-  margin: 0;
-  background-color: var(--bg-void);
-  color: var(--ink-primary);
-  font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.5;
-  font-variant-numeric: tabular-nums;
-  -webkit-font-smoothing: antialiased;
-}
-
-::selection {
-  background-color: var(--signal-primary);
-  color: var(--ink-on-accent);
-}
-
-/* ==========================================================================
-   ARCHITECTURAL PRIMITIVES
-   ========================================================================== */
-
-/* 1. Shared 1px Border Grid (prevents 2px doubled adjacent cell borders) */
-.swiss-grid {
-  display: grid;
-  min-width: 0;
-  max-width: 100%;
-  gap: var(--border-width);
-  background-color: var(--border-grid);
-  border: var(--border-width) solid var(--border-grid);
-}
-
-.swiss-cell {
-  background-color: var(--bg-void);
-  padding: var(--cell-pad-md);
-  position: relative;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.swiss-cell--panel {
-  background-color: var(--bg-panel);
-}
-
-.swiss-cell--elevated {
-  background-color: var(--bg-elevated);
-}
-
-.swiss-cell--light {
-  background-color: var(--bg-polymer-light);
-  color: var(--ink-on-light);
-}
-
-/* 2. Top Category / Telemetry Cap Strip */
-.cap-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.25rem 0.5rem;
-  min-width: 0;
-  max-width: 100%;
-  background-color: var(--signal-primary);
-  color: var(--ink-on-accent);
-  padding: 3px var(--cell-pad-xs);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: var(--tracking-micro);
-  text-transform: uppercase;
-  border-bottom: var(--border-width) solid var(--border-grid);
-}
-
-.cap-strip--panel {
-  background-color: var(--bg-elevated);
-  color: var(--ink-primary);
-}
-
-.cap-strip--orange {
-  background-color: var(--signal-orange);
-  color: var(--ink-on-orange);
-}
-
-.cap-strip--cyan {
-  background-color: var(--signal-cyan);
-  color: var(--ink-on-cyan);
-}
-
-.cap-strip--crimson {
-  background-color: var(--signal-crimson);
-  color: var(--ink-on-crimson);
-}
-
-.cap-strip--light {
-  background-color: var(--bg-polymer-light);
-  color: var(--ink-on-light);
-  border-bottom: var(--border-width) solid var(--border-light);
-}
-
-/* 3. Optical Corner Registration Crosshair (+) */
-.reg-mark::after {
-  content: "+";
-  position: absolute;
-  top: 4px;
-  right: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1;
-  color: var(--ink-muted);
-  pointer-events: none;
-}
-
-/* 4. Silk-Screened 1-Bit Surface Patterns */
-.pattern-hazard {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    var(--signal-primary),
-    var(--signal-primary) 6px,
-    #090A0D 6px,
-    #090A0D 12px
+  /* Liquid Gunmetal / Titanium Horizon Rail */
+  --chrome-rail: linear-gradient(
+    180deg,
+    #8E98A8 0%,
+    #3B424F 24%,
+    #D0D7E2 48%,
+    #11141A 51%,   /* Deep obsidian horizon reflection */
+    #2D3440 74%,
+    #7D8797 92%,
+    #1B2028 100%
   );
+
+  --chrome-edge-top:    #9AA4B4;
+  --chrome-edge-bottom: #050608;
+
+  --halftone-dot:     #2A303C;
+  --poster-watermark: rgba(242, 244, 240, 0.05);
+  --grit-blend:       screen;
+  --grit-opacity:     0.042;
 }
 
-.pattern-halftone {
-  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
-  background-size: 6px 6px;
+/* ==========================================================================
+   3. GLOBAL RESET & XEROX TONER GRAIN OVERLAY (Layered under Tailwind v4)
+   ========================================================================== */
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+    border-radius: var(--radius-none) !important;
+  }
+
+  html {
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 16px;
+  }
+
+  @media (min-width: 1024px) {
+    html {
+      font-size: 17px;
+    }
+  }
+
+  @media (min-width: 1280px) {
+    html {
+      font-size: 18px;
+    }
+  }
+
+  @media (min-width: 1400px) {
+    html {
+      font-size: 19.2px;
+    }
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: var(--signal-volt);
+    color: #090A0D;
+  }
+
+  /* Full-Viewport Crushed Xerox Toner Grit (Zero external assets) */
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9999;
+    opacity: var(--grit-opacity);
+    mix-blend-mode: var(--grit-blend);
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='x'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR type='linear' slope='2.8' intercept='-0.85'/%3E%3CfeFuncG type='linear' slope='2.8' intercept='-0.85'/%3E%3CfeFuncB type='linear' slope='2.8' intercept='-0.85'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23x)'/%3E%3C/svg%3E");
+    background-size: 180px 180px;
+  }
 }
 
-/* 5. Hard 0ms Block-Inversion Interactive Controls */
-.action-cell {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  background-color: var(--bg-panel);
-  color: var(--ink-primary);
-  border: var(--border-width) solid var(--border-strong);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: var(--tracking-micro);
-  text-transform: uppercase;
-  text-decoration: none;
-  cursor: pointer;
+/* ==========================================================================
+   4. GRID, MATERIAL & POSTER PRIMITIVES (Layered so Tailwind utilities win)
+   ========================================================================== */
+@layer components {
+  /* Shared 1px Structural Matrix */
+  .swiss-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    max-width: 100%;
+    gap: var(--border-width);
+    background-color: var(--border-grid);
+    border: var(--border-width) solid var(--border-grid);
+  }
+
+  .swiss-cell {
+    background-color: var(--bg-panel);
+    padding: 1.125rem;
+    position: relative;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .swiss-cell--panel {
+    background-color: var(--bg-panel);
+  }
+
+  .swiss-cell--recessed,
+  .swiss-cell--elevated {
+    background-color: var(--bg-recessed);
+  }
+
+  .swiss-cell--canvas {
+    background-color: var(--bg-canvas);
+  }
+
+  .swiss-cell--light {
+    background-color: var(--bg-tyvek);
+    color: #090A0D;
+  }
+
+  /* Stamped Specular Chrome Module Rail */
+  .chrome-cap-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.375rem 0.75rem;
+    min-width: 0;
+    max-width: 100%;
+    background-image: var(--chrome-rail);
+    border-top: 1px solid var(--chrome-edge-top);
+    border-bottom: 1px solid var(--chrome-edge-bottom);
+    padding: 0.25rem 0.625rem;
+    position: relative;
+  }
+
+  /* Matte-Black Dymo Label Knockout inside Chrome Rails */
+  .dymo-punch {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    background-color: #090A0D;
+    color: #F2F4F0;
+    padding: 0.125rem 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    line-height: 1.2;
+    max-width: 100%;
+  }
+
+  /* 1px Angled Specular Chrome Bezel */
+  .chrome-frame {
+    border: 1px solid transparent;
+    border-image: var(--chrome-bezel) 1;
+  }
+
+  /* Seam-Breaking Die-Cut Fluorescent Vinyl Sticker (ONLY element permitted box-shadow) */
+  .vinyl-sticker {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    background-color: var(--signal-volt);
+    color: #090A0D;
+    border: 1px solid #090A0D;
+    box-shadow: 2px 2px 0px 0px #090A0D;
+    padding: 0.125rem 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    line-height: 1.2;
+    z-index: 10;
+    white-space: nowrap;
+  }
+
+  .vinyl-sticker--crimson {
+    background-color: var(--signal-crimson);
+    color: #F2F4F0;
+  }
+
+  .vinyl-sticker--orange {
+    background-color: var(--signal-orange);
+    color: #090A0D;
+  }
+
+  .vinyl-sticker--cyan {
+    background-color: var(--signal-cyan);
+    color: var(--ink-on-cyan);
+  }
+
+  .vinyl-sticker--seam {
+    position: absolute;
+    top: 0;
+    right: 0.75rem;
+    transform: translateY(-50%);
+  }
+
+  /* Unbleached Tyvek Garment-Tag Dossier (Dissolves white cutout backgrounds) */
+  .stock-tyvek {
+    background-color: var(--bg-tyvek);
+    color: #090A0D;
+  }
+
+  .stock-tyvek .garment-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 0;
+    border-bottom: 1px dashed #B5B8B0;
+  }
+
+  .stock-tyvek .garment-row:last-child {
+    border-bottom: 0;
+  }
+
+  .stock-tyvek .cutout-thumb {
+    width: 2.75rem;
+    height: 3rem;
+    border: 1px solid #C8CBC2;
+    background-color: var(--bg-tyvek);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    padding: 2px;
+  }
+
+  .stock-tyvek .cutout-thumb img,
+  .cutout-multiply {
+    mix-blend-mode: multiply;
+  }
+
+  .stock-tyvek .cutout-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  /* Coarse 1-Bit Flyer Halftone Chamber */
+  .chamber-halftone {
+    background-color: var(--bg-recessed);
+    background-image: radial-gradient(var(--halftone-dot) 1.15px, transparent 1.15px);
+    background-size: 5px 5px;
+    border: 1px dashed var(--border-perf);
+  }
+
+  .chamber-halftone--dark {
+    background-color: #101217;
+    background-image: radial-gradient(#2A303C 1.15px, transparent 1.15px);
+    background-size: 5px 5px;
+    border: 1px dashed #2A303C;
+  }
+
+  /* Silk-Screened Diagonal Hazard Bar */
+  .pattern-hazard {
+    background-image: repeating-linear-gradient(
+      -45deg,
+      var(--signal-volt),
+      var(--signal-volt) 5px,
+      #090A0D 5px,
+      #090A0D 10px
+    );
+  }
+
+  /* Rotated Vertical Ticket-Stub Spine */
+  .ticket-spine {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    contain: size;
+    overflow: hidden;
+    padding: 0.75rem 0.375rem;
+    background-color: var(--bg-recessed);
+    color: var(--ink-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    font-weight: 500;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  /* Oversized Cropped Poster Watermark Numeral */
+  .poster-numeral {
+    position: absolute;
+    right: -0.04em;
+    bottom: -0.14em;
+    font-family: var(--font-display);
+    font-size: clamp(4.5rem, 8vw, 7.5rem);
+    font-weight: 700;
+    line-height: 0.8;
+    letter-spacing: -0.04em;
+    color: var(--poster-watermark);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  /* Contact-Sheet Image Well with Film Rebate Strip */
+  .contact-frame {
+    position: relative;
+    background-color: #090A0D;
+    border: 1px solid var(--border-grid);
+    overflow: hidden;
+  }
+
+  .contact-frame__rebate {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.25rem 0.5rem;
+    background-color: #090A0D;
+    color: #8E96A4;
+    border-bottom: 1px solid #232730;
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  /* Optical Corner Registration Crosshair (+) */
+  .reg-mark::after {
+    content: "+";
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1;
+    color: var(--ink-muted);
+    pointer-events: none;
+  }
+
+  /* 0ms Block-Inversion Hardware Trigger */
+  .action-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    background-color: var(--bg-panel);
+    color: var(--ink-primary);
+    border: 1px solid var(--border-strong);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-decoration: none;
+    cursor: pointer;
+    transition: none;
+  }
+
+  .action-cell:hover:not(:disabled),
+  .action-cell:focus-visible,
+  .action-cell:active:not(:disabled),
+  .action-cell[aria-current="page"] {
+    background-color: var(--signal-volt);
+    color: #090A0D;
+    border-color: #090A0D;
+    outline: none;
+  }
+
+  .action-cell:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Primary CTA: rests high-contrast inverted, snaps to Acid Volt in 0ms on interaction */
+  .action-cell--primary,
+  .action-cell--volt {
+    background-color: var(--tab-active-bg);
+    color: var(--tab-active-ink);
+    border-color: var(--border-strong);
+  }
+
+  .action-cell--primary:hover:not(:disabled),
+  .action-cell--primary:focus-visible,
+  .action-cell--primary:active:not(:disabled),
+  .action-cell--volt:hover:not(:disabled),
+  .action-cell--volt:focus-visible,
+  .action-cell--volt:active:not(:disabled) {
+    background-color: var(--signal-volt);
+    color: #090A0D;
+    border-color: #090A0D;
+    outline: none;
+  }
+
+  .action-cell--crimson {
+    background-color: var(--bg-panel);
+    color: var(--signal-crimson);
+    border-color: var(--signal-crimson);
+  }
+
+  .action-cell--crimson:hover:not(:disabled),
+  .action-cell--crimson:focus-visible,
+  .action-cell--crimson:active:not(:disabled) {
+    background-color: var(--signal-crimson);
+    color: #F2F4F0;
+    border-color: #090A0D;
+    outline: none;
+  }
+
+  .action-cell--cyan {
+    background-color: var(--bg-panel);
+    color: var(--signal-cyan);
+    border-color: var(--signal-cyan);
+  }
+
+  .action-cell--cyan:hover:not(:disabled),
+  .action-cell--cyan:focus-visible,
+  .action-cell--cyan:active:not(:disabled) {
+    background-color: var(--signal-cyan);
+    color: var(--ink-on-cyan);
+    border-color: #090A0D;
+    outline: none;
+  }
+
+  .action-cell--orange {
+    background-color: var(--bg-panel);
+    color: var(--signal-orange);
+    border-color: var(--signal-orange);
+  }
+
+  .action-cell--orange:hover:not(:disabled),
+  .action-cell--orange:focus-visible,
+  .action-cell--orange:active:not(:disabled) {
+    background-color: var(--signal-orange);
+    color: #090A0D;
+    border-color: #090A0D;
+    outline: none;
+  }
+
+  .action-cell--tyvek,
+  .action-cell--light {
+    background-color: #EAE8E1;
+    color: #090A0D;
+    border-color: #090A0D;
+  }
+
+  .action-cell--tyvek:hover:not(:disabled),
+  .action-cell--tyvek:focus-visible,
+  .action-cell--light:hover:not(:disabled),
+  .action-cell--light:focus-visible {
+    background-color: var(--signal-volt);
+    color: #090A0D;
+    border-color: #090A0D;
+    outline: none;
+  }
+
+  .stock-tyvek .action-cell {
+    background-color: #F3F4F0;
+    color: #090A0D;
+    border-color: #090A0D;
+  }
+
+  .stock-tyvek .action-cell--volt,
+  .stock-tyvek .action-cell--primary {
+    background-color: #090A0D;
+    color: #F2F4F0;
+    border-color: #090A0D;
+  }
+
+  .stock-tyvek .action-cell:hover:not(:disabled),
+  .stock-tyvek .action-cell:focus-visible,
+  .stock-tyvek .action-cell--volt:hover:not(:disabled),
+  .stock-tyvek .action-cell--volt:focus-visible,
+  .stock-tyvek .action-cell--primary:hover:not(:disabled),
+  .stock-tyvek .action-cell--primary:focus-visible {
+    background-color: var(--signal-volt);
+    color: #090A0D;
+    border-color: #090A0D;
+  }
+
+  /* Layer 3 Secondary Tab Active State (High-Contrast Ink Inversion instead of Volt Spam) */
+  .tab-secondary {
+    background-color: var(--bg-panel);
+    color: var(--ink-secondary);
+    transition: none;
+  }
+
+  .tab-secondary:hover:not(:disabled) {
+    background-color: var(--bg-recessed);
+    color: var(--ink-primary);
+  }
+
+  .tab-secondary[aria-selected="true"],
+  .tab-secondary.is-active {
+    background-color: var(--tab-active-bg);
+    color: var(--tab-active-ink);
+    border-color: var(--tab-active-bg);
+    font-weight: 700;
+  }
+
+  .tab-secondary[aria-selected="true"]:hover:not(:disabled),
+  .tab-secondary.is-active:hover:not(:disabled) {
+    background-color: var(--tab-active-bg);
+    color: var(--tab-active-ink);
+  }
+
+  /* Garment Specimen Well (Tyvek Stock Field with Fine Halftone Grid) */
+  .specimen-well {
+    background-color: var(--bg-tyvek);
+    color: #090A0D;
+    border: 1px solid #C8CBC2;
+    background-image: radial-gradient(#C8CBC2 1px, transparent 1px);
+    background-size: 6px 6px;
+  }
+
+  /* Telemetry Input & Select */
+  .telemetry-input {
+    background-color: var(--bg-recessed);
+    border: 1px solid var(--border-strong);
+    color: var(--ink-primary);
+    font-family: var(--font-mono);
+  }
+
+  .telemetry-input:focus {
+    outline: none;
+    border-color: var(--ink-primary);
+  }
+
+  /* Tri-Layer Typography Helpers */
+  .font-editorial {
+    font-family: var(--font-editorial);
+    letter-spacing: var(--tracking-editorial);
+    font-weight: 400;
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: var(--tracking-display);
+    text-transform: uppercase;
+    line-height: 0.9;
+  }
+
+  .font-mono-tech {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ========================================================================
+     TACTILE MECHANICAL MOTION PRIMITIVES (STRICT steps() — 0ms SNAPS)
+     ======================================================================== */
+
+  /* Tier 2 Header Sprocket Rail & Tier 4 Button Track */
+  .sync-rail {
+    height: 3px;
+    width: 100%;
+    background-color: var(--bg-recessed);
+    background-image: linear-gradient(
+      -45deg,
+      var(--signal-cyan) 25%,
+      #090A0D 25%,
+      #090A0D 50%,
+      var(--signal-cyan) 50%,
+      var(--signal-cyan) 75%,
+      #090A0D 75%
+    );
+    background-size: 16px 16px;
+    animation: heimdall-sprocket-step 0.72s steps(8, end) infinite;
+    pointer-events: none;
+  }
+
+  .sync-rail--volt {
+    background-image: linear-gradient(
+      -45deg,
+      var(--signal-volt) 25%,
+      #090A0D 25%,
+      #090A0D 50%,
+      var(--signal-volt) 50%,
+      var(--signal-volt) 75%,
+      #090A0D 75%
+    );
+  }
+
+  .sync-rail--orange {
+    background-image: linear-gradient(
+      -45deg,
+      var(--signal-orange) 25%,
+      #090A0D 25%,
+      #090A0D 50%,
+      var(--signal-orange) 50%,
+      var(--signal-orange) 75%,
+      #090A0D 75%
+    );
+  }
+
+  /* Tier 1 & Tier 4 Darkroom Contact-Sheet Stepped Scanline */
+  .scan-aperture-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 6%;
+    height: 2px;
+    background-color: var(--signal-volt);
+    border-bottom: 1px solid #090A0D;
+    pointer-events: none;
+    animation: heimdall-scan-step 1.6s steps(8, end) infinite;
+  }
+
+  .scan-aperture-bar--orange {
+    background-color: var(--signal-orange);
+  }
+
+  /* Tier 3 Local Panel Chamber 4-Block Stepped Detent */
+  .detent-cell {
+    width: 0.5rem;
+    height: 0.5rem;
+    border: 1px solid var(--border-strong);
+    background-color: transparent;
+    animation: heimdall-cell-on 0.8s steps(1, end) infinite;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .detent-cell:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+
+  .detent-cell:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+
+  .detent-cell:nth-child(4) {
+    animation-delay: 0.6s;
+  }
+
+  /* Tier 1 Tyvek Dossier Sequential Row Indexer */
+  .tyvek-boot-row {
+    border-left: 4px solid transparent;
+    padding-left: 0.5rem;
+    padding-right: 0.375rem;
+    animation: heimdall-row-active 1.2s steps(1, end) infinite;
+  }
+
+  .tyvek-boot-row:nth-child(2) {
+    animation-delay: 0.3s;
+  }
+
+  .tyvek-boot-row:nth-child(3) {
+    animation-delay: 0.6s;
+  }
+
+  .tyvek-boot-row:nth-child(4) {
+    animation-delay: 0.9s;
+  }
+
+  /* Bottom-Right Thermal Dispatch Completion Ticket (NO box-shadow; vinyl-sticker carries seam cut) */
+  .completion-ticket {
+    position: relative;
+    background-color: var(--bg-panel);
+    color: var(--ink-primary);
+    border: 1px solid #090A0D;
+  }
+
+  .completion-ticket__ttl {
+    height: 3px;
+    width: 100%;
+    transform-origin: left center;
+    animation-name: heimdall-ttl-step;
+    animation-timing-function: steps(12, end);
+    animation-fill-mode: forwards;
+  }
+
+  .completion-ticket:hover .completion-ticket__ttl,
+  .completion-ticket:focus-within .completion-ticket__ttl {
+    animation-play-state: paused;
+  }
 }
 
-.action-cell:hover:not(:disabled),
-.action-cell:focus-visible,
-.action-cell[aria-current="page"] {
-  background-color: var(--signal-primary);
-  color: var(--ink-on-accent);
-  border-color: var(--signal-primary);
-  outline: none;
+@keyframes heimdall-sprocket-step {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 16px 0;
+  }
 }
 
-.action-cell:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+@keyframes heimdall-scan-step {
+  from {
+    top: 6%;
+  }
+  to {
+    top: 94%;
+  }
 }
 
-.action-cell--volt {
-  background-color: var(--signal-primary);
-  color: var(--ink-on-accent);
-  border-color: var(--signal-primary);
+@keyframes heimdall-cell-on {
+  0%,
+  24.99% {
+    background-color: var(--ink-primary);
+    border-color: var(--ink-primary);
+  }
+  25%,
+  100% {
+    background-color: transparent;
+    border-color: var(--border-strong);
+  }
 }
 
-.action-cell--volt:hover:not(:disabled),
-.action-cell--volt:focus-visible {
-  background-color: var(--bg-polymer-light);
-  color: var(--ink-on-light);
-  border-color: var(--bg-polymer-light);
-  outline: none;
+@keyframes heimdall-row-active {
+  0%,
+  24.99% {
+    border-left-color: #090A0D;
+    background-color: #E2DFD5;
+  }
+  25%,
+  100% {
+    border-left-color: transparent;
+    background-color: transparent;
+  }
 }
 
-.action-cell--crimson {
-  background-color: var(--bg-panel);
-  color: var(--signal-crimson);
-  border-color: var(--signal-crimson);
+@keyframes heimdall-ttl-step {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 
-.action-cell--crimson:hover:not(:disabled),
-.action-cell--crimson:focus-visible {
-  background-color: var(--signal-crimson);
-  color: var(--ink-on-crimson);
-  border-color: var(--signal-crimson);
-  outline: none;
-}
-
-.action-cell--cyan {
-  background-color: var(--bg-panel);
-  color: var(--signal-cyan);
-  border-color: var(--signal-cyan);
-}
-
-.action-cell--cyan:hover:not(:disabled),
-.action-cell--cyan:focus-visible {
-  background-color: var(--signal-cyan);
-  color: var(--ink-on-cyan);
-  border-color: var(--signal-cyan);
-  outline: none;
-}
-
-.action-cell--orange {
-  background-color: var(--bg-panel);
-  color: var(--signal-orange);
-  border-color: var(--signal-orange);
-}
-
-.action-cell--orange:hover:not(:disabled),
-.action-cell--orange:focus-visible {
-  background-color: var(--signal-orange);
-  color: var(--ink-on-orange);
-  border-color: var(--signal-orange);
-  outline: none;
-}
-
-.action-cell--light {
-  background-color: var(--bg-polymer-light);
-  color: var(--ink-on-light);
-  border-color: var(--border-light);
-}
-
-.action-cell--light:hover:not(:disabled),
-.action-cell--light:focus-visible {
-  background-color: var(--bg-void);
-  color: var(--signal-primary);
-  border-color: var(--bg-void);
-  outline: none;
-}
-
-:root[data-theme="light"] .cap-strip {
-  border-bottom: var(--border-width) solid #090A0D;
-}
-
-:root[data-theme="light"] .action-cell--volt {
-  border-color: #090A0D;
-}
-
-:root[data-theme="light"] .action-cell--volt:hover:not(:disabled),
-:root[data-theme="light"] .action-cell--volt:focus-visible {
-  background-color: #090A0D;
-  color: #C8FF00;
-  border-color: #090A0D;
-}
-
-:root[data-theme="light"] .action-cell--light {
-  background-color: #090A0D;
-  color: #F2F4F0;
-  border-color: #090A0D;
-}
-
-:root[data-theme="light"] .action-cell--light:hover:not(:disabled),
-:root[data-theme="light"] .action-cell--light:focus-visible {
-  background-color: #C8FF00;
-  color: #090A0D;
-  border-color: #090A0D;
-}
-
-/* 6. Garment Specimen Well (Stark Light Polymer Field with Fine Halftone Grid) */
-.specimen-well {
-  background-color: var(--bg-polymer-light);
-  color: var(--ink-on-light);
-  border: var(--border-width) solid var(--border-light);
-  background-image: radial-gradient(var(--border-light) 1px, transparent 1px);
-  background-size: 8px 8px;
-}
-
-/* 7. Telemetry Input & Select */
-.telemetry-input {
-  background-color: var(--bg-void);
-  border: var(--border-width) solid var(--border-strong);
-  color: var(--ink-primary);
-  font-family: var(--font-mono);
-}
-
-.telemetry-input:focus {
-  outline: none;
-  border-color: var(--signal-primary);
-}
-
-/* 8. Tri-Layer Typography Helpers */
-.font-editorial {
-  font-family: var(--font-editorial);
-  letter-spacing: var(--tracking-editorial);
-}
-
-.font-display {
-  font-family: var(--font-display);
-  letter-spacing: var(--tracking-display);
-  text-transform: uppercase;
-}
-
-.font-mono-tech {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+@media (prefers-reduced-motion: reduce) {
+  .sync-rail,
+  .scan-aperture-bar,
+  .detent-cell,
+  .tyvek-boot-row,
+  .completion-ticket__ttl {
+    animation: none !important;
+  }
 }

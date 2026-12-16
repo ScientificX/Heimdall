@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#090A0D",
+  themeColor: "#EAEBE6",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
@@ -32,10 +32,11 @@ export const viewport: Viewport = {
 
 const THEME_INIT_SCRIPT = `(() => {
   try {
-    var t = localStorage.getItem('heimdall_theme') === 'light' ? 'light' : 'dark';
+    var t = localStorage.getItem('heimdall_theme') === 'dark' ? 'dark' : 'light';
     document.documentElement.dataset.theme = t;
+    document.documentElement.classList.toggle('dark', t === 'dark');
     var m = document.querySelector('meta[name="theme-color"]');
-    if (m) m.setAttribute('content', t === 'light' ? '#ECEEE9' : '#090A0D');
+    if (m) m.setAttribute('content', t === 'dark' ? '#090A0D' : '#EAEBE6');
   } catch (e) {}
 })();`;
 
@@ -47,11 +48,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Serif:ital@0;1&family=Space+Grotesk:wght@500;700&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Serif:ital@0;1&family=Space+Grotesk:wght@600;700&display=swap"
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-[100dvh] bg-[var(--bg-void)] text-[var(--ink-primary)] antialiased">
+      <body className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)] antialiased">
         <ImageLightboxProvider>{children}</ImageLightboxProvider>
       </body>
     </html>

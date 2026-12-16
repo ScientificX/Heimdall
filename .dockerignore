@@ -1,0 +1,28 @@
+# Default-deny: keep host secrets, runtime data, IaC, .git, and host node_modules
+# out of the Docker build context and intermediate builder layers ([C-04]).
+*
+
+# Explicit allowlist required by ./Dockerfile (Next.js standalone build)
+!package.json
+!package-lock.json
+!next.config.*
+!postcss.config.*
+!tailwind.config.*
+!tsconfig.json
+!src
+!public
+
+# Defense-in-depth exclusions inside allowlisted directories
+**/.DS_Store
+**/Thumbs.db
+**/*.log
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+**/.env
+**/.env.*
+**/secrets.local.json
+**/*.pem
+**/*.key

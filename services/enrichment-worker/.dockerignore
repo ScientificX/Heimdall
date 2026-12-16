@@ -1,0 +1,7 @@
+# Default-deny: send only runtime worker files to the Docker build context ([C-04]).
+*
+
+# Explicit allowlist required by services/enrichment-worker/Dockerfile
+!requirements.txt
+!pipeline.py
+!app.py

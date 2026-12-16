@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { validateInjectionPattern } from "@/lib/antigravity-security";
 import { getAntigravityBridgeStatus } from "@/lib/antigravity-bridge";
 import {
   createInvite,
@@ -15,6 +16,7 @@ import {
 } from "@/lib/auth";
 import { getBakeQueue } from "@/lib/bake-queue";
 import {
+  DEFAULT_ANTIGRAVITY_SECURITY,
   getSystemSecrets,
   getUserSecrets,
   hasOpenSearchSecret,
@@ -265,6 +267,12 @@ export async function POST(req: NextRequest) {
         const incomingImg = (body.imageGen || {}) as Record<string, unknown>;
         const incomingVlmModel =
           typeof body.vlmModel === "string" ? body.vlmModel.trim() : "";
+        const incomingDirectMode =
+          body.directImgenMode === "auto" ||
+          body.directImgenMode === "live_gateway" ||
+          body.directImgenMode === "antigravity_direct"
+            ? body.directImgenMode
+            : undefined;
         const updated = saveGlobalConfig({
           ...(incomingVlmModel
             ? {
@@ -279,6 +287,7 @@ export async function POST(req: NextRequest) {
             ...(typeof body.dailyAutoRenderCapDefault === "number"
               ? { dailyAutoRenderCapDefault: body.dailyAutoRenderCapDefault }
               : {}),
+            ...(incomingDirectMode ? { directImgenMode: incomingDirectMode } : {}),
             imageGen: {
               ...current.integrations.imageGen,
               ...(incomingImg.provider === "gemini_direct" ||
@@ -311,6 +320,7 @@ export async function POST(req: NextRequest) {
           meta: {
             provider: updated.integrations.imageGen.provider,
             model: updated.integrations.imageGen.model,
+            directImgenMode: updated.integrations.directImgenMode,
           },
         });
         return NextResponse.json({ ok: true, globalConfig: updated });
@@ -332,6 +342,169 @@ export async function POST(req: NextRequest) {
       if (action === "probe_shared_gateway") {
         const probe = await probeImageGateway(body.override, undefined, { useGlobalConfig: true });
         return NextResponse.json({ ...probe });
+      }
+
+      if (action === "update_antigravity_security") {
+        const current = loadGlobalConfig();
+        if (body.resetDefaults === true) {
+          const resetCfg = {
+            ...DEFAULT_ANTIGRAVITY_SECURITY,
+            injectionPatterns: [...DEFAULT_ANTIGRAVITY_SECURITY.injectionPatterns],
+          };
+          const updated = saveGlobalConfig({
+            integrations: {
+              ...current.integrations,
+              antigravitySecurity: resetCfg,
+            },
+          });
+          logInfo({
+            category: "admin.governance",
+            event: "antigravity_security.updated",
+            ok: true,
+            meta: { resetDefaults: true },
+          });
+          return NextResponse.json({ ok: true, globalConfig: updated });
+        }
+
+        const incoming = body.antigravitySecurity;
+        if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+          return NextResponse.json(
+            { ok: false, error: "antigravitySecurity object is required" },
+            { status: 400 }
+          );
+        }
+        const raw = incoming as Record<string, unknown>;
+        const nextSec = {
+          ...current.integrations.antigravitySecurity,
+          injectionPatterns: [...current.integrations.antigravitySecurity.injectionPatterns],
+        };
+
+        if (raw.enabled !== undefined) {
+          if (typeof raw.enabled !== "boolean") {
+            return NextResponse.json({ ok: false, error: "enabled must be a boolean" }, { status: 400 });
+          }
+          nextSec.enabled = raw.enabled;
+        }
+        if (raw.stripControlChars !== undefined) {
+          if (typeof raw.stripControlChars !== "boolean") {
+            return NextResponse.json(
+              { ok: false, error: "stripControlChars must be a boolean" },
+              { status: 400 }
+            );
+          }
+          nextSec.stripControlChars = raw.stripControlChars;
+        }
+        if (raw.enableInjectionGuard !== undefined) {
+          if (typeof raw.enableInjectionGuard !== "boolean") {
+            return NextResponse.json(
+              { ok: false, error: "enableInjectionGuard must be a boolean" },
+              { status: 400 }
+            );
+          }
+          nextSec.enableInjectionGuard = raw.enableInjectionGuard;
+        }
+        if (raw.stripPunctuationChars !== undefined) {
+          if (typeof raw.stripPunctuationChars !== "string") {
+            return NextResponse.json(
+              { ok: false, error: "stripPunctuationChars must be a string" },
+              { status: 400 }
+            );
+          }
+          if (raw.stripPunctuationChars.length > 64) {
+            return NextResponse.json(
+              { ok: false, error: "stripPunctuationChars cannot exceed 64 characters" },
+              { status: 400 }
+            );
+          }
+          nextSec.stripPunctuationChars = raw.stripPunctuationChars;
+        }
+        if (raw.maxTitleLength !== undefined) {
+          if (
+            typeof raw.maxTitleLength !== "number" ||
+            !Number.isInteger(raw.maxTitleLength) ||
+            raw.maxTitleLength < 32 ||
+            raw.maxTitleLength > 500
+          ) {
+            return NextResponse.json(
+              { ok: false, error: "maxTitleLength must be an integer between 32 and 500" },
+              { status: 400 }
+            );
+          }
+          nextSec.maxTitleLength = raw.maxTitleLength;
+        }
+        if (raw.maxPromptLength !== undefined) {
+          if (
+            typeof raw.maxPromptLength !== "number" ||
+            !Number.isInteger(raw.maxPromptLength) ||
+            raw.maxPromptLength < 120 ||
+            raw.maxPromptLength > 4000
+          ) {
+            return NextResponse.json(
+              { ok: false, error: "maxPromptLength must be an integer between 120 and 4000" },
+              { status: 400 }
+            );
+          }
+          nextSec.maxPromptLength = raw.maxPromptLength;
+        }
+        if (raw.injectionAction !== undefined) {
+          if (
+            raw.injectionAction !== "strip_matches" &&
+            raw.injectionAction !== "fallback_slots" &&
+            raw.injectionAction !== "reject"
+          ) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: "injectionAction must be strip_matches, fallback_slots, or reject",
+              },
+              { status: 400 }
+            );
+          }
+          nextSec.injectionAction = raw.injectionAction;
+        }
+        if (raw.injectionPatterns !== undefined) {
+          if (!Array.isArray(raw.injectionPatterns)) {
+            return NextResponse.json(
+              { ok: false, error: "injectionPatterns must be an array" },
+              { status: 400 }
+            );
+          }
+          const cleaned = raw.injectionPatterns.map((p) => String(p).trim()).filter(Boolean);
+          if (cleaned.length > 25) {
+            return NextResponse.json(
+              { ok: false, error: "injectionPatterns cannot exceed 25 patterns" },
+              { status: 400 }
+            );
+          }
+          for (const pat of cleaned) {
+            const check = validateInjectionPattern(pat);
+            if (!check.ok) {
+              return NextResponse.json(
+                { ok: false, error: `Invalid regex pattern "${pat}": ${check.error}` },
+                { status: 400 }
+              );
+            }
+          }
+          nextSec.injectionPatterns = cleaned;
+        }
+
+        const updated = saveGlobalConfig({
+          integrations: {
+            ...current.integrations,
+            antigravitySecurity: nextSec,
+          },
+        });
+        logInfo({
+          category: "admin.governance",
+          event: "antigravity_security.updated",
+          ok: true,
+          meta: {
+            enabled: updated.integrations.antigravitySecurity.enabled,
+            injectionAction: updated.integrations.antigravitySecurity.injectionAction,
+            patternCount: updated.integrations.antigravitySecurity.injectionPatterns.length,
+          },
+        });
+        return NextResponse.json({ ok: true, globalConfig: updated });
       }
 
       if (action === "update_global_logging") {

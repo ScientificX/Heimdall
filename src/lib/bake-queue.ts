@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isValidSignatureHash } from "./antigravity-security";
 import { getDataDir, loadConfig, resolveUserProfileRefRelPath } from "./config";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import { getMediaStore, normalizeMediaRelPath } from "./media-store";
@@ -28,7 +29,20 @@ export function getBakeQueue(): BakeQueueItem[] {
   try {
     if (!fs.existsSync(queuePath)) return [];
     const raw = JSON.parse(fs.readFileSync(queuePath, "utf8"));
-    return Array.isArray(raw) ? (raw as BakeQueueItem[]) : [];
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (item): item is BakeQueueItem =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        isValidSignatureHash(item.signatureHash) &&
+        typeof item.title === "string" &&
+        typeof item.prompt === "string" &&
+        typeof item.semanticKey === "string" &&
+        typeof item.dayMode === "string" &&
+        typeof item.queuedAt === "string" &&
+        Array.isArray(item.garmentIds) &&
+        Array.isArray(item.referencePaths)
+    );
   } catch {
     return [];
   }

@@ -8,8 +8,10 @@ import {
   getEffectiveGeminiApiKey,
   hasOpenSearchSecret,
   loadConfig,
+  loadGlobalConfig,
   resolveUserProfileRefRelPath,
 } from "@/lib/config";
+import { canUseLiveGateway } from "@/lib/lookbook-gen";
 import { getMediaStore } from "@/lib/media-store";
 import {
   getAllArchivedCombinations,
@@ -238,6 +240,10 @@ export async function GET(req: NextRequest) {
         config: clientConfig,
         hasGeminiKey: Boolean(getEffectiveGeminiApiKey(auth.user.slug).key),
         hasCliProxyKey: Boolean(getEffectiveCliProxyApiKey(auth.user.slug).key),
+        liveGatewayReady: canUseLiveGateway().ready,
+        adminDirectImgenMode: isAdmin
+          ? loadGlobalConfig().integrations.directImgenMode
+          : undefined,
         hasOpenSearchSecret: isAdmin ? hasOpenSearchSecret() : false,
         openSearchSinkStats: isAdmin ? getOpenSearchSinkStats() : undefined,
         antigravityBridge: antigravityBridge ?? { connected: false },

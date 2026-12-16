@@ -75,10 +75,12 @@ import {
   STYLE_LANE_IDS,
 } from "@/lib/taste-lanes";
 import type {
+  BakeQueueItem,
   CalibrationLaneId,
   ClosetAnalyticsReport,
   DayMode,
   FormalityBucketId,
+  Garment,
   OutfitSlots,
   OutfitStyleFeatures,
   StyleLaneId,
@@ -86,11 +88,95 @@ import type {
 } from "@/lib/types";
 import { canUseLiveGateway, generateLiveLookbookIfEnabled, probeImageGateway } from "@/lib/lookbook-gen";
 import { createTraceId, logDebug, logError, logInfo, logWarn } from "@/lib/logger";
-import { getMediaStore, inferContentType } from "@/lib/media-store";
+import { detectImageMagic, getMediaStore, inferContentType } from "@/lib/media-store";
+import { isValidSignatureHash, MAX_BAKE_IMAGE_BYTES } from "@/lib/antigravity-security";
 import { runWithTenant } from "@/lib/tenant-context";
 import { getFiveDayCommuteForecast } from "@/lib/weather";
 
 const analyticsCache = new Map<string, ClosetAnalyticsReport>();
+
+type ResolvedImgenEngine =
+  | { ok: false; status: number; reason: string }
+  | {
+      ok: true;
+      targetEngine: "live_gateway" | "antigravity_direct";
+      requestedMode: string;
+      gatewayCheck: { ready: boolean; reason?: string };
+    };
+
+function resolveImgenEngine(
+  role: string,
+  engineOverride?: unknown
+): ResolvedImgenEngine {
+  const isAdmin = role === "admin";
+  const globalCfg = loadGlobalConfig();
+  const requestedMode = String(
+    engineOverride || (isAdmin ? globalCfg.integrations.directImgenMode : "live_gateway") || "auto"
+  );
+  if (requestedMode === "antigravity_direct" && !isAdmin) {
+    return {
+      ok: false,
+      status: 403,
+      reason: "Antigravity Bridge is restricted to admin users.",
+    };
+  }
+  const gatewayCheck = canUseLiveGateway();
+  const targetEngine: "live_gateway" | "antigravity_direct" =
+    requestedMode === "live_gateway" || requestedMode === "antigravity_direct"
+      ? requestedMode
+      : !isAdmin
+        ? "live_gateway"
+        : gatewayCheck.ready
+          ? "live_gateway"
+          : "antigravity_direct";
+  return {
+    ok: true,
+    targetEngine,
+    requestedMode,
+    gatewayCheck,
+  };
+}
+
+function reconstructSlotsFromBakeItem(
+  item: BakeQueueItem,
+  byId: Map<string, Garment>
+): OutfitSlots | null {
+  const pieces = item.garmentIds.map((id) => byId.get(id)).filter(Boolean) as Garment[];
+  const trousers = pieces.find((g) => g.category === "trousers" || g.category === "skirt") || null;
+  const footwear = pieces.find((g) => g.category === "footwear");
+  const blazer = pieces.find((g) => g.category === "blazer_suit" && g.subcategory !== "waistcoat");
+  const outerwear = pieces.find(
+    (g) => g.category === "outerwear" || g.subcategory === "overshirt"
+  );
+  const uppers = pieces.filter(
+    (g) =>
+      g.id !== trousers?.id &&
+      g.id !== footwear?.id &&
+      g.id !== blazer?.id &&
+      g.id !== outerwear?.id
+  );
+  const baseTop =
+    uppers.find(
+      (u) =>
+        u.category === "dress_jumpsuit" ||
+        u.category === "shirt" ||
+        u.category === "polo_tee"
+    ) || uppers[0];
+  const midLayer = uppers.find((u) => u.id !== baseTop?.id) || null;
+  const isOnePiece = baseTop?.category === "dress_jumpsuit";
+
+  if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
+    return null;
+  }
+  return {
+    baseTop,
+    midLayer,
+    blazer: blazer || null,
+    outerwear: outerwear || null,
+    trousers: isOnePiece ? null : trousers,
+    footwear,
+  };
+}
 
 function jsonTraced(data: unknown, traceId: string, status = 200) {
   return NextResponse.json(data, {
@@ -346,6 +432,17 @@ export async function POST(req: NextRequest) {
         ) {
           return jsonTraced(
             { ok: false, error: "Custom gateway endpoints are restricted to administrators.", traceId },
+            traceId,
+            403
+          );
+        }
+        const probe = await probeImageGateway(undefined, traceId, { onlyByokGemini: true });
+        return jsonTraced({ ...probe, traceId }, traceId, probe.ok ? 200 : 400);
+      }
+      if (body.scope === "user") {
+        if (isMultiUserInitialized() && !loadGlobalConfig().policies.allowUserByok) {
+          return jsonTraced(
+            { ok: false, error: "Personal BYOK keys are disabled by the administrator.", traceId },
             traceId,
             403
           );
@@ -681,6 +778,163 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (action === "flush_bake_queue") {
+      const resolved = resolveImgenEngine(auth.user.role, body.engineOverride);
+      if (!resolved.ok) {
+        return jsonTraced(
+          { ok: false, reason: resolved.reason, traceId },
+          traceId,
+          resolved.status
+        );
+      }
+      const queue = getBakeQueue();
+      const targetHashes = Array.isArray(body.signatureHashes)
+        ? body.signatureHashes.map((h: unknown) => String(h).trim()).filter(Boolean)
+        : [];
+      const targetItems =
+        targetHashes.length > 0
+          ? queue.filter((q) => targetHashes.includes(q.signatureHash))
+          : queue;
+      if (targetItems.length === 0) {
+        logWarn({
+          traceId,
+          category: "imgen.gateway",
+          event: "flush.empty",
+          ok: false,
+          error: "Bake queue is empty.",
+        });
+        return jsonTraced({ ok: false, reason: "Bake queue is empty.", traceId }, traceId, 400);
+      }
+
+      logInfo({
+        traceId,
+        category: "imgen.gateway",
+        event: "flush.routed",
+        meta: {
+          requestedMode: resolved.requestedMode,
+          resolvedEngine: resolved.targetEngine,
+          count: targetItems.length,
+          gatewayReady: resolved.gatewayCheck.ready,
+          clientSource,
+        },
+      });
+
+      if (resolved.targetEngine === "antigravity_direct") {
+        const dispatch = await dispatchBakeToAntigravity(targetItems, "flush_queue", traceId);
+        return jsonTraced(
+          {
+            ...dispatch,
+            engine: "antigravity_direct",
+            bakeQueue: getBakeQueue(),
+            antigravityJobs: loadAntigravityJobs(),
+            traceId,
+          },
+          traceId
+        );
+      }
+
+      if (!resolved.gatewayCheck.ready) {
+        return jsonTraced(
+          {
+            ok: false,
+            engine: "live_gateway",
+            fatal: true,
+            reason: resolved.gatewayCheck.reason || "Live image gateway is not ready.",
+            renderedCount: 0,
+            requestedCount: targetItems.length,
+            failedCount: targetItems.length,
+            bakeQueue: getBakeQueue(),
+            traceId,
+          },
+          traceId
+        );
+      }
+
+      const byId = new Map(getAllGarments().map((g) => [g.id, g]));
+      const batch = targetItems.slice(0, 10);
+      const rendered: Array<{
+        signatureHash: string;
+        filePath?: string;
+        provider?: string;
+        model?: string;
+      }> = [];
+      const failed: Array<{ signatureHash: string; title: string; reason: string }> = [];
+      let fatal = false;
+      let stoppedReason: string | undefined;
+
+      for (const item of batch) {
+        const slots = reconstructSlotsFromBakeItem(item, byId);
+        if (!slots) {
+          failed.push({
+            signatureHash: item.signatureHash,
+            title: item.title,
+            reason: "Missing required garment slots.",
+          });
+          continue;
+        }
+        const res = await generateLiveLookbookIfEnabled(slots, traceId);
+        if (res.ok) {
+          rendered.push({
+            signatureHash: item.signatureHash,
+            filePath: res.filePath,
+            provider: res.provider,
+            model: res.model,
+          });
+        } else {
+          const reason = res.reason || "Render failed";
+          failed.push({
+            signatureHash: item.signatureHash,
+            title: item.title,
+            reason,
+          });
+          if (
+            /limit reached|disabled|No Gemini API key|No CLIProxyAPI|Tenant context required/i.test(
+              reason
+            )
+          ) {
+            fatal = true;
+            stoppedReason = reason;
+            break;
+          }
+        }
+      }
+
+      logInfo({
+        traceId,
+        category: "imgen.gateway",
+        event: "flush.complete",
+        ok: rendered.length > 0,
+        meta: {
+          requestedCount: batch.length,
+          renderedCount: rendered.length,
+          failedCount: failed.length,
+          fatal,
+          stoppedReason,
+        },
+      });
+
+      return jsonTraced(
+        {
+          ok: rendered.length > 0,
+          engine: "live_gateway",
+          fatal,
+          renderedCount: rendered.length,
+          requestedCount: batch.length,
+          failedCount: failed.length,
+          stoppedReason,
+          rendered,
+          failed,
+          reason:
+            rendered.length === 0
+              ? stoppedReason || failed[0]?.reason || "No queued looks rendered."
+              : undefined,
+          bakeQueue: getBakeQueue(),
+          traceId,
+        },
+        traceId
+      );
+    }
+
     if (action === "direct_render_outfit") {
       const all = getAllGarments();
       const byId = new Map(all.map((g) => [g.id, g]));
@@ -700,26 +954,15 @@ export async function POST(req: NextRequest) {
         trousers: isOnePiece ? null : trousers,
         footwear,
       };
-      const cfg = loadConfig();
-      const requested = String(
-        body.engineOverride || cfg.integrations.directImgenMode || "auto"
-      );
-      if (requested === "antigravity_direct" && auth.user.role !== "admin") {
+      const resolved = resolveImgenEngine(auth.user.role, body.engineOverride);
+      if (!resolved.ok) {
         return jsonTraced(
-          { ok: false, reason: "Antigravity Bridge is restricted to admin users.", traceId },
+          { ok: false, reason: resolved.reason, traceId },
           traceId,
-          403
+          resolved.status
         );
       }
-      const gatewayCheck = canUseLiveGateway();
-      const targetEngine =
-        requested === "live_gateway" || requested === "antigravity_direct"
-          ? requested
-          : auth.user.role !== "admin"
-            ? "live_gateway"
-            : gatewayCheck.ready
-              ? "live_gateway"
-              : "antigravity_direct";
+      const { targetEngine, requestedMode, gatewayCheck } = resolved;
 
       logInfo({
         traceId,
@@ -727,7 +970,7 @@ export async function POST(req: NextRequest) {
         event: "direct_render.routed",
         signatureHash: computeOutfitHash(slots),
         meta: {
-          requestedMode: requested,
+          requestedMode,
           resolvedEngine: targetEngine,
           gatewayReady: gatewayCheck.ready,
           gatewayNote: gatewayCheck.reason,
@@ -778,7 +1021,7 @@ export async function POST(req: NextRequest) {
         ? body.garmentIds.map((g: unknown) => String(g).trim()).filter(Boolean)
         : [];
 
-      if (!signatureHash || !/^[a-zA-Z0-9_-]+$/.test(signatureHash)) {
+      if (!isValidSignatureHash(signatureHash)) {
         logWarn({
           traceId,
           category: "antigravity.bridge",
@@ -808,8 +1051,9 @@ export async function POST(req: NextRequest) {
           400
         );
       }
-      const absFile = path.join(getDataDir(), "lookbooks", fileName);
-      if (!fs.existsSync(absFile)) {
+      const lookbooksDir = path.resolve(getDataDir(), "lookbooks");
+      const absFile = path.resolve(lookbooksDir, fileName);
+      if (!absFile.startsWith(lookbooksDir + path.sep) || !fs.existsSync(absFile)) {
         logWarn({
           traceId,
           category: "antigravity.bridge",
@@ -825,13 +1069,63 @@ export async function POST(req: NextRequest) {
           400
         );
       }
-      const fileBytes = fs.statSync(absFile).size;
+      const fileStat = fs.lstatSync(absFile);
+      if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+        logWarn({
+          traceId,
+          category: "antigravity.bridge",
+          event: "ingest.rejected",
+          ok: false,
+          signatureHash,
+          error: "Symlinks and non-regular files are forbidden.",
+          meta: { fileName },
+        });
+        return jsonTraced(
+          { ok: false, reason: "Lookbook path must be a non-symlink regular file.", traceId },
+          traceId,
+          400
+        );
+      }
+      const fileBytes = fileStat.size;
+      if (fileBytes < 4096 || fileBytes > MAX_BAKE_IMAGE_BYTES) {
+        logWarn({
+          traceId,
+          category: "antigravity.bridge",
+          event: "ingest.rejected",
+          ok: false,
+          signatureHash,
+          error: "Lookbook image file size out of allowed bounds.",
+          meta: { fileName, fileBytes },
+        });
+        return jsonTraced(
+          { ok: false, reason: "Lookbook image file size out of allowed bounds.", traceId },
+          traceId,
+          400
+        );
+      }
+      const fileBuf = fs.readFileSync(absFile);
+      if (!detectImageMagic(fileBuf)) {
+        logWarn({
+          traceId,
+          category: "antigravity.bridge",
+          event: "ingest.rejected",
+          ok: false,
+          signatureHash,
+          error: "Lookbook file failed image magic-byte validation.",
+          meta: { fileName, fileBytes },
+        });
+        return jsonTraced(
+          { ok: false, reason: "Lookbook file failed image magic-byte validation.", traceId },
+          traceId,
+          400
+        );
+      }
       const store = getMediaStore();
       if (store.driver === "r2") {
         await store.putObject(
           auth.user.slug,
           `lookbooks/${fileName}`,
-          fs.readFileSync(absFile),
+          fileBuf,
           inferContentType(fileName)
         );
       }

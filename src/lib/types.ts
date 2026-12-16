@@ -468,6 +468,19 @@ export interface GlobalFeaturePolicyConfig {
   allowMorningPushBriefing: boolean;
 }
 
+export type AntigravityInjectionAction = "strip_matches" | "fallback_slots" | "reject";
+
+export interface AntigravityPromptSecurityConfig {
+  enabled: boolean;
+  stripControlChars: boolean;
+  stripPunctuationChars: string;
+  maxTitleLength: number;
+  maxPromptLength: number;
+  enableInjectionGuard: boolean;
+  injectionAction: AntigravityInjectionAction;
+  injectionPatterns: string[];
+}
+
 export interface GlobalConfig {
   version: number;
   mediaStore: GlobalMediaStoreConfig;
@@ -477,7 +490,9 @@ export interface GlobalConfig {
   logging: LoggingConfig;
   integrations: {
     dailyAutoRenderCapDefault: number;
+    directImgenMode: DirectImgenMode;
     imageGen: ImageGenConfig;
+    antigravitySecurity: AntigravityPromptSecurityConfig;
   };
 }
 

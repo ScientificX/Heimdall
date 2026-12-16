@@ -3,6 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { getCurrentTenant } from "./tenant-context";
 import type {
+  AntigravityPromptSecurityConfig,
   AppConfig,
   GlobalConfig,
   InstancePolicySummary,
@@ -398,6 +399,41 @@ export const DEFAULT_ALLOWED_SHARED_MODELS = [
   "gemini-3.1-flash-image-preview",
 ];
 
+export const DEFAULT_ANTIGRAVITY_INJECTION_PATTERNS: string[] = [
+  "\\bignore(?:\\s+(?:all|any|previous|prior|above)){1,3}\\s+(?:instructions?|rules?|prompts?)",
+  "\\bdisregard(?:\\s+(?:all|any|previous|prior|above)){1,3}\\s+(?:instructions?|rules?|prompts?)",
+  "(?:^|\\s)(?:system|developer)\\s*(?:prompt|override|instructions?)\\s*:",
+  "\\b(?:run_command|write_file|read_file|edit_file|invoke_subagent)\\b",
+  "https?:\\/\\/\\S+",
+  "\\b(?:curl|wget|nc|netcat|bash|sh|zsh|python3?|node|perl|ruby)\\s+(?:-[a-zA-Z0-9]+|['\"/]|https?:\\/\\/)",
+  "\\b(?:rm\\s+-rf|chmod\\s+\\+x|base64\\s+-d|eval\\s*\\()",
+];
+
+export const DEFAULT_ANTIGRAVITY_SECURITY: AntigravityPromptSecurityConfig = {
+  enabled: true,
+  stripControlChars: true,
+  stripPunctuationChars: "`$\\<>{}|",
+  maxTitleLength: 160,
+  maxPromptLength: 900,
+  enableInjectionGuard: true,
+  injectionAction: "strip_matches",
+  injectionPatterns: [...DEFAULT_ANTIGRAVITY_INJECTION_PATTERNS],
+};
+
+const AntigravityPromptSecuritySchema = z.object({
+  enabled: z.boolean().default(true),
+  stripControlChars: z.boolean().default(true),
+  stripPunctuationChars: z.string().max(64).default("`$\\<>{}|"),
+  maxTitleLength: z.number().int().min(32).max(500).default(160),
+  maxPromptLength: z.number().int().min(120).max(4000).default(900),
+  enableInjectionGuard: z.boolean().default(true),
+  injectionAction: z.enum(["strip_matches", "fallback_slots", "reject"]).default("strip_matches"),
+  injectionPatterns: z
+    .array(z.string().max(200))
+    .max(25)
+    .default(() => [...DEFAULT_ANTIGRAVITY_INJECTION_PATTERNS]),
+});
+
 const GlobalFeaturePolicySchema = z.object({
   allowLiveLookbookGeneration: z.boolean().default(true),
   allowUserByok: z.boolean().default(true),
@@ -476,11 +512,17 @@ export const GlobalConfigSchema = z.object({
   integrations: z
     .object({
       dailyAutoRenderCapDefault: z.number().int().min(0).max(100).default(5),
+      directImgenMode: z.enum(["auto", "live_gateway", "antigravity_direct"]).default("auto"),
       imageGen: ImageGenConfigSchema.default(DEFAULT_CONFIG.integrations.imageGen),
+      antigravitySecurity: AntigravityPromptSecuritySchema.default(
+        DEFAULT_ANTIGRAVITY_SECURITY
+      ),
     })
     .default({
       dailyAutoRenderCapDefault: 5,
+      directImgenMode: "auto",
       imageGen: DEFAULT_CONFIG.integrations.imageGen,
+      antigravitySecurity: DEFAULT_ANTIGRAVITY_SECURITY,
     }),
 });
 
@@ -523,7 +565,9 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
   logging: DEFAULT_CONFIG.logging,
   integrations: {
     dailyAutoRenderCapDefault: 5,
+    directImgenMode: "auto",
     imageGen: DEFAULT_CONFIG.integrations.imageGen,
+    antigravitySecurity: DEFAULT_ANTIGRAVITY_SECURITY,
   },
 };
 
@@ -569,6 +613,10 @@ export function loadGlobalConfig(): GlobalConfig {
           ...DEFAULT_GLOBAL_CONFIG.integrations.imageGen,
           ...(raw.integrations?.imageGen || {}),
         },
+        antigravitySecurity: {
+          ...DEFAULT_GLOBAL_CONFIG.integrations.antigravitySecurity,
+          ...(raw.integrations?.antigravitySecurity || {}),
+        },
       },
     });
     g[GLOBAL_CONFIG_CACHE_GLOBAL] = { path: cfgPath, mtimeMs: stat.mtimeMs, cfg: parsed };
@@ -601,6 +649,10 @@ export function saveGlobalConfig(partial: Partial<GlobalConfig>): GlobalConfig {
       imageGen: {
         ...current.integrations.imageGen,
         ...(partial.integrations?.imageGen || {}),
+      },
+      antigravitySecurity: {
+        ...current.integrations.antigravitySecurity,
+        ...(partial.integrations?.antigravitySecurity || {}),
       },
     },
   });

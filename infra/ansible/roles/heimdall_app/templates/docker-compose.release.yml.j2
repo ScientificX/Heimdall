@@ -1,9 +1,12 @@
 # Managed by Ansible (Heimdall heimdall_app — zero .env files)
-# Pins immutable pre-built GHCR images compiled by GitHub Actions.
+# Pins non-root host UID:GID, optional observability network, and (when enabled) immutable GHCR image tags.
 services:
   heimdall:
+{% if deploy_use_ghcr_images | default(true) | bool %}
     image: "{{ ghcr_registry | default('ghcr.io') }}/{{ ghcr_namespace | default('scientificx') }}/heimdall:{{ release_tag | default('main') }}"
     pull_policy: always
+{% endif %}
+    user: "{{ heimdall_container_uid }}:{{ heimdall_container_gid }}"
 {% if manage_opensearch | default(true) | bool %}
     networks:
       - default
@@ -11,10 +14,12 @@ services:
       - heimdall_edge
       - observability
 {% endif %}
+{% if deploy_use_ghcr_images | default(true) | bool %}
 
   enrichment-worker:
     image: "{{ ghcr_registry | default('ghcr.io') }}/{{ ghcr_namespace | default('scientificx') }}/heimdall-enrichment-worker:{{ release_tag | default('main') }}"
     pull_policy: always
+{% endif %}
 {% if manage_opensearch | default(true) | bool %}
 
 networks:

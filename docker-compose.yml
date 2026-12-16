@@ -3,6 +3,9 @@ services:
     build: .
     container_name: heimdall
     restart: unless-stopped
+    user: "${HEIMDALL_UID:-1000}:${HEIMDALL_GID:-1000}"
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
@@ -12,6 +15,7 @@ services:
     environment:
       - NODE_ENV=production
       - DOCKER_CONTAINER=1
+      - HOME=/tmp
       - NO_PROXY=127.0.0.1,localhost,enrichment-worker,heimdall,host.docker.internal
       - no_proxy=127.0.0.1,localhost,enrichment-worker,heimdall,host.docker.internal
     depends_on:

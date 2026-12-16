@@ -258,9 +258,11 @@ ls -lh /opt/heimdall/data/models/isnet-general-use.onnx
 ```
 
 ### 5.8 Launch the Production Stack & Verify
+> **Non-Root UID/GID Note:** `heimdall` defaults to non-root `1000:1000`. If your manual Linux deploy user has a different numeric UID/GID, prefix `HEIMDALL_UID="$(id -u)" HEIMDALL_GID="$(id -g)"` before `docker compose` so SQLite WAL sidecars (`-wal`/`-shm`) remain readable/writable by the host user's `sync-state-to-r2.sh` jobs (Ansible's `heimdall_app` role pins this automatically in `docker-compose.release.yml`).
+
 ```bash
 cd /opt/heimdall
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+HEIMDALL_UID="$(id -u)" HEIMDALL_GID="$(id -g)" docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 
 # Check container health & memory limits
 docker ps
@@ -328,8 +330,9 @@ In Cloudflare Dashboard -> **R2 -> `heimdall` -> Settings -> Object lifecycle ru
 cd /opt/heimdall
 ./scripts/sync-state-to-r2.sh
 git pull --ff-only origin main
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+HEIMDALL_UID="$(id -u)" HEIMDALL_GID="$(id -g)" docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
+*(When deploying via Ansible/`ci-cd.yml`, `docker-compose.release.yml` automatically pins the resolved host `deploy` UID:GID.)*
 
 ### Live Failover Between `CLIProxyAPI` and `gemini_direct`
 1. Ensure `"geminiApiKey"` is populated in `/opt/heimdall/data/system/secrets.local.json`.

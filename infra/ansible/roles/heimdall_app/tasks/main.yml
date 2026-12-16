@@ -1,4 +1,24 @@
 ---
+- name: Resolve host {{ ansible_user }} UID and GID for non-root Heimdall container
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ansible_user }}"
+
+- name: Set resolved Heimdall container numeric UID and GID facts
+  ansible.builtin.set_fact:
+    heimdall_container_uid: "{{ heimdall_uid | default(ansible_facts.getent_passwd[ansible_user][1], true) | string }}"
+    heimdall_container_gid: "{{ heimdall_gid | default(ansible_facts.getent_passwd[ansible_user][2], true) | string }}"
+
+- name: Assert Heimdall container runtime UID and GID are non-root (> 0)
+  ansible.builtin.assert:
+    that:
+      - (heimdall_container_uid | int) > 0
+      - (heimdall_container_gid | int) > 0
+    fail_msg: >-
+      SAFETY ABORT: Resolved Heimdall container UID:GID='{{ heimdall_container_uid }}:{{ heimdall_container_gid }}'
+      for user '{{ ansible_user }}'. Refusing to run Heimdall as root (UID/GID 0) because root-owned
+      SQLite WAL sidecars break non-root R2 backups.
+
 - name: Ensure services/enrichment-worker context directory exists for Compose validation
   become: true
   ansible.builtin.file:
@@ -46,6 +66,30 @@
     password: "{{ (vault_ghcr_read_token | string) if ((vault_ghcr_read_token | default('') | string | length) > 0) else (ci_ghcr_token | string) }}"
     state: present
 
+- name: Reclaim any legacy root-owned files under {{ heimdall_data_dir | default('/opt/heimdall/data') }} (preserving system/cloudflared)
+  become: true
+  ansible.builtin.shell: |
+    set -euo pipefail
+    DATA_DIR="{{ heimdall_data_dir | default('/opt/heimdall/data') }}"
+    DATA_DIR="${DATA_DIR%/}"
+    TARGET="{{ heimdall_container_uid }}:{{ heimdall_container_gid }}"
+    [ -d "$DATA_DIR" ] || exit 0
+    MISMATCHED="$(find -P "$DATA_DIR" \
+      \( -path "${DATA_DIR}/system/cloudflared" -prune \) \
+      -o \( ! -uid "{{ heimdall_container_uid }}" -o ! -gid "{{ heimdall_container_gid }}" \) \
+      -print0 | tr -cd '\0' | wc -c | tr -d '[:space:]')"
+    if [ "$MISMATCHED" -gt 0 ]; then
+      find -P "$DATA_DIR" \
+        \( -path "${DATA_DIR}/system/cloudflared" -prune \) \
+        -o \( ! -uid "{{ heimdall_container_uid }}" -o ! -gid "{{ heimdall_container_gid }}" \) \
+        -exec chown -h "$TARGET" {} +
+      echo "RECLAIMED=${MISMATCHED}"
+    fi
+  args:
+    executable: /bin/bash
+  register: predeploy_data_reclaim
+  changed_when: "'RECLAIMED=' in (predeploy_data_reclaim.stdout | default(''))"
+
 - name: Check whether multi-tenant system database already exists on VPS
   ansible.builtin.stat:
     path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/users.db"
@@ -89,12 +133,89 @@
 
 - name: Transactional container rollout with 3-point health gate and automatic rollback
   block:
-    - name: Render declarative docker-compose.release.yml pinning {{ release_tag | default('main') }} (zero .env files)
-      when: deploy_use_ghcr_images | default(true) | bool
+    - name: Render declarative docker-compose.release.yml pinning {{ release_tag | default('main') }} and UID:GID {{ heimdall_container_uid }}:{{ heimdall_container_gid }} (zero .env files)
       ansible.builtin.template:
         src: docker-compose.release.yml.j2
         dest: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.yml"
         mode: "0644"
+
+    - name: Inspect running heimdall container effective UID (detect legacy UID 0 upgrade)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if [ "$(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' heimdall 2>/dev/null || true)" = "true" ]; then
+          docker exec heimdall id -u 2>/dev/null || echo "0"
+        else
+          echo "none"
+        fi
+      args:
+        executable: /bin/bash
+      register: running_heimdall_uid
+      changed_when: false
+
+    - name: Pre-pull GHCR images before one-time UID transition stop
+      when:
+        - (running_heimdall_uid.stdout | trim) not in ['none', heimdall_container_uid | string]
+        - deploy_use_ghcr_images | default(true) | bool
+      ansible.builtin.command:
+        cmd: >-
+          docker compose
+          -f docker-compose.yml
+          -f docker-compose.prod.yml
+          -f docker-compose.release.yml
+          pull
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      changed_when: true
+
+    - name: Pre-build local images before one-time UID transition stop
+      when:
+        - (running_heimdall_uid.stdout | trim) not in ['none', heimdall_container_uid | string]
+        - not (deploy_use_ghcr_images | default(true) | bool)
+      ansible.builtin.command:
+        cmd: >-
+          docker compose
+          -f docker-compose.yml
+          -f docker-compose.prod.yml
+          -f docker-compose.release.yml
+          build
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      changed_when: true
+
+    - name: Stop legacy heimdall container cleanly before final ownership reclaim
+      when: (running_heimdall_uid.stdout | trim) not in ['none', heimdall_container_uid | string]
+      ansible.builtin.command:
+        cmd: >-
+          docker compose
+          -f docker-compose.yml
+          -f docker-compose.prod.yml
+          -f docker-compose.release.yml
+          stop heimdall
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      changed_when: true
+
+    - name: Reclaim any remaining non-deploy files after stopping legacy heimdall container
+      become: true
+      when: (running_heimdall_uid.stdout | trim) not in ['none', heimdall_container_uid | string]
+      ansible.builtin.shell: |
+        set -euo pipefail
+        DATA_DIR="{{ heimdall_data_dir | default('/opt/heimdall/data') }}"
+        DATA_DIR="${DATA_DIR%/}"
+        TARGET="{{ heimdall_container_uid }}:{{ heimdall_container_gid }}"
+        [ -d "$DATA_DIR" ] || exit 0
+        MISMATCHED="$(find -P "$DATA_DIR" \
+          \( -path "${DATA_DIR}/system/cloudflared" -prune \) \
+          -o \( ! -uid "{{ heimdall_container_uid }}" -o ! -gid "{{ heimdall_container_gid }}" \) \
+          -print0 | tr -cd '\0' | wc -c | tr -d '[:space:]')"
+        if [ "$MISMATCHED" -gt 0 ]; then
+          find -P "$DATA_DIR" \
+            \( -path "${DATA_DIR}/system/cloudflared" -prune \) \
+            -o \( ! -uid "{{ heimdall_container_uid }}" -o ! -gid "{{ heimdall_container_gid }}" \) \
+            -exec chown -h "$TARGET" {} +
+          echo "RECLAIMED=${MISMATCHED}"
+        fi
+      args:
+        executable: /bin/bash
+      register: poststop_data_reclaim
+      changed_when: "'RECLAIMED=' in (poststop_data_reclaim.stdout | default(''))"
 
     - name: Pull immutable GHCR images and swap production containers (zero VPS build RAM spike)
       when: deploy_use_ghcr_images | default(true) | bool
@@ -111,7 +232,12 @@
     - name: Fallback local source build when deploy_use_ghcr_images=false
       when: not (deploy_use_ghcr_images | default(true) | bool)
       ansible.builtin.command:
-        cmd: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --remove-orphans
+        cmd: >-
+          docker compose
+          -f docker-compose.yml
+          -f docker-compose.prod.yml
+          -f docker-compose.release.yml
+          up -d --build --remove-orphans
         chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
       changed_when: true
 
@@ -124,6 +250,40 @@
       until: loopback_health.status == 200
       retries: 15
       delay: 2
+
+    - name: Verify heimdall container runs as non-root {{ heimdall_container_uid }}:{{ heimdall_container_gid }} with data/system access
+      ansible.builtin.command:
+        cmd: >-
+          docker exec heimdall sh -c
+          'uid=$(id -u); gid=$(id -g);
+           [ "$uid" = "{{ heimdall_container_uid }}" ] &&
+           [ "$gid" = "{{ heimdall_container_gid }}" ] &&
+           [ -w /app/data/system ] &&
+           [ -r /app/data/system/secrets.local.json ] &&
+           printf "%s:%s\n" "$uid" "$gid"'
+      register: heimdall_runtime_identity
+      changed_when: false
+
+    - name: Verify live server.js opens WAL-mode users.db as non-root (expect HTTP 401 on /api/auth/me)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:3000/api/auth/me"
+        method: GET
+        headers:
+          Cookie: "heimdall_session=deploy-wal-probe"
+        status_code: 401
+      changed_when: false
+
+    - name: Verify host {{ ansible_user }} online SQLite WAL backup (--stage-only) against live non-root container
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if [ -f "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/users.db" ]; then
+          "{{ heimdall_root | default('/opt/heimdall') }}/scripts/sync-state-to-r2.sh" \
+            --prefix "{{ r2_state_prefix | default('live') }}" \
+            --stage-only
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: false
 
     - name: "Health Gate 2/3: Verify air-gapped heimdall-enrichment-worker Docker healthcheck is healthy"
       ansible.builtin.command:
@@ -148,7 +308,6 @@
   rescue:
     - name: Restore previous docker-compose.release.yml after failed health check
       when:
-        - deploy_use_ghcr_images | default(true) | bool
         - prev_release_stat.stat.exists
       ansible.builtin.copy:
         src: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.prev.yml"

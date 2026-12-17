@@ -140,6 +140,24 @@ export type ImageGenProvider = "gemini_direct" | "cli_proxy_api";
 export type ImageGenProtocol = "gemini_v1beta" | "openai_chat";
 export type DirectImgenMode = "auto" | "live_gateway" | "antigravity_direct";
 
+export interface LookbookRenderMeta {
+  source: "live" | "triptych" | "antigravity" | "manual";
+  provider?: ImageGenProvider;
+  protocol?: string;
+  model?: string;
+  refMode?: "direct_cards" | "panel_boards" | "single_cards";
+  requestedImageSize?: "1K" | "2K" | "4K";
+  fellBackFromImageSize?: boolean;
+  fellBackFromAspectRatio?: boolean;
+  rawWidth?: number;
+  rawHeight?: number;
+  panelRawWidth?: number;
+  panelRawHeight?: number;
+  backdropId?: string;
+  degraded?: boolean;
+  degradedReasons?: string[];
+}
+
 export interface AntigravityBridgeStatus {
   connected: boolean;
   reason?: string;
@@ -161,6 +179,8 @@ export interface AntigravityBakeJob {
   signatureHashes: string[];
   completedHashes: string[];
   items?: AntigravityBakeJobItemMeta[];
+  replaceExisting?: boolean;
+  rotationSalt?: string;
   status: "running" | "completed" | "partial" | "failed";
   runState: string;
   createdAt: string;
@@ -195,6 +215,7 @@ export interface StructuredLogEntry {
   eventId: string;
   level: LogLevel;
   traceId: string;
+  jobId?: string;
   service: string;
   category: string;
   event: string;
@@ -307,6 +328,8 @@ export interface TasteCalibrationCandidate {
   bucket: FormalityBucketId;
   bucketLabel: string;
   features: OutfitStyleFeatures;
+  createdAt?: string | null;
+  version?: string | null;
 }
 
 export interface TasteCalibrationDuel {
@@ -345,6 +368,8 @@ export interface CalibrationDecisionSummary {
   rightTitle: string;
   leftImage: string | null;
   rightImage: string | null;
+  leftImageVersion?: string | null;
+  rightImageVersion?: string | null;
   choice: TasteDuelChoice;
   createdAt: string;
 }
@@ -481,6 +506,97 @@ export interface AntigravityPromptSecurityConfig {
   injectionPatterns: string[];
 }
 
+export type JobPoolName =
+  | "cv_sidecar"
+  | "imgen_gateway"
+  | "vlm_tagger"
+  | "io_local"
+  | "antigravity_rpc";
+
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "waiting_external"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface JobPoolLimitConfig {
+  maxGlobal: number;
+  maxPerTenant: number;
+}
+
+export interface GlobalQueueConfig {
+  pools: Record<JobPoolName, JobPoolLimitConfig>;
+  maxActivePerTenant: number;
+  maxActiveImportsPerTenant: number;
+  maxGlobalDepth: number;
+  maxSpoolMb: number;
+  retentionDays: number;
+}
+
+export interface JobRecord<
+  TPayload = Record<string, unknown>,
+  TCheckpoint = Record<string, unknown>,
+  TResult = Record<string, unknown>,
+> {
+  id: string;
+  userId: string;
+  userSlug: string;
+  type: string;
+  pool: JobPoolName;
+  stage: string;
+  priority: number;
+  status: JobStatus;
+  idempotencyKey: string | null;
+  payload: TPayload;
+  checkpoint: TCheckpoint;
+  result: TResult | null;
+  progressDone: number;
+  progressTotal: number;
+  progressLabel: string;
+  attempts: number;
+  maxAttempts: number;
+  runAfterMs: number;
+  leaseOwner: string | null;
+  leaseExpiresAtMs: number | null;
+  externalRef: string | null;
+  nextPollAtMs: number | null;
+  cancelRequested: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  traceId: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
+}
+
+export type PublicJobSummary<TResult = Record<string, unknown>> = Omit<
+  JobRecord<Record<string, unknown>, Record<string, unknown>, TResult>,
+  "payload" | "checkpoint" | "leaseOwner" | "externalRef"
+>;
+
+export interface JobPoolStats {
+  pool: JobPoolName;
+  maxGlobal: number;
+  maxPerTenant: number;
+  running: number;
+  queued: number;
+  waitingExternal: number;
+  paused: number;
+}
+
+export interface TenantJobPoolSummary {
+  pool: JobPoolName;
+  maxPerTenant: number;
+  running: number;
+  queued: number;
+  waitingExternal: number;
+  paused: number;
+}
+
 export interface GlobalConfig {
   version: number;
   mediaStore: GlobalMediaStoreConfig;
@@ -488,6 +604,7 @@ export interface GlobalConfig {
   enrichment: GlobalEnrichmentConfig;
   policies: GlobalFeaturePolicyConfig;
   logging: LoggingConfig;
+  queue: GlobalQueueConfig;
   integrations: {
     dailyAutoRenderCapDefault: number;
     directImgenMode: DirectImgenMode;
@@ -608,6 +725,9 @@ export interface ScoredOutfit {
   cautions: string[];
   lookbookImage: string | null;
   lookbookMatchType: "exact" | "semantic_twin" | null;
+  lookbookId?: string | null;
+  lookbookVersion?: string | null;
+  lookbookRenderMeta?: LookbookRenderMeta | null;
 }
 
 export interface TripDayRequest {

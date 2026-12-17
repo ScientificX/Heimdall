@@ -6,7 +6,9 @@ import type {
   AntigravityPromptSecurityConfig,
   AppConfig,
   GlobalConfig,
+  GlobalQueueConfig,
   InstancePolicySummary,
+  JobPoolName,
   LaneTasteWeights,
   StyleLaneId,
   TasteProfileConfig,
@@ -30,6 +32,14 @@ export function getUsersRootDir(): string {
 
 export function getMediaCacheRootDir(): string {
   return path.join(getRootDataDir(), "cache", "media");
+}
+
+export function getJobSpoolRootDir(): string {
+  return path.join(getRootDataDir(), "cache", "jobs");
+}
+
+export function getUploadSpoolRootDir(): string {
+  return path.join(getRootDataDir(), "cache", "uploads");
 }
 
 export function validateUserSlug(slug: string): string {
@@ -434,6 +444,83 @@ const AntigravityPromptSecuritySchema = z.object({
     .default(() => [...DEFAULT_ANTIGRAVITY_INJECTION_PATTERNS]),
 });
 
+export const DEFAULT_GLOBAL_QUEUE_CONFIG: GlobalQueueConfig = {
+  pools: {
+    cv_sidecar: { maxGlobal: 1, maxPerTenant: 1 },
+    imgen_gateway: { maxGlobal: 2, maxPerTenant: 1 },
+    vlm_tagger: { maxGlobal: 2, maxPerTenant: 1 },
+    io_local: { maxGlobal: 2, maxPerTenant: 1 },
+    antigravity_rpc: { maxGlobal: 2, maxPerTenant: 2 },
+  },
+  maxActivePerTenant: 10,
+  maxActiveImportsPerTenant: 3,
+  maxGlobalDepth: 100,
+  maxSpoolMb: 1024,
+  retentionDays: 7,
+};
+
+const JobPoolLimitSchema = z.object({
+  maxGlobal: z.number().int().min(1).max(16).default(1),
+  maxPerTenant: z.number().int().min(1).max(16).default(1),
+});
+
+const GlobalQueueConfigSchema = z.object({
+  pools: z
+    .object({
+      cv_sidecar: JobPoolLimitSchema.default(DEFAULT_GLOBAL_QUEUE_CONFIG.pools.cv_sidecar),
+      imgen_gateway: JobPoolLimitSchema.default(DEFAULT_GLOBAL_QUEUE_CONFIG.pools.imgen_gateway),
+      vlm_tagger: JobPoolLimitSchema.default(DEFAULT_GLOBAL_QUEUE_CONFIG.pools.vlm_tagger),
+      io_local: JobPoolLimitSchema.default(DEFAULT_GLOBAL_QUEUE_CONFIG.pools.io_local),
+      antigravity_rpc: JobPoolLimitSchema.default(DEFAULT_GLOBAL_QUEUE_CONFIG.pools.antigravity_rpc),
+    })
+    .default(DEFAULT_GLOBAL_QUEUE_CONFIG.pools),
+  maxActivePerTenant: z.number().int().min(1).max(100).default(10),
+  maxActiveImportsPerTenant: z.number().int().min(1).max(20).default(3),
+  maxGlobalDepth: z.number().int().min(10).max(2000).default(100),
+  maxSpoolMb: z.number().int().min(64).max(16384).default(1024),
+  retentionDays: z.number().int().min(1).max(90).default(7),
+});
+
+const QUEUE_POOL_KEYS: JobPoolName[] = [
+  "cv_sidecar",
+  "imgen_gateway",
+  "vlm_tagger",
+  "io_local",
+  "antigravity_rpc",
+];
+
+function mergeQueueConfig(
+  base: GlobalQueueConfig,
+  patch?: Partial<GlobalQueueConfig> | null
+): GlobalQueueConfig {
+  if (!patch || typeof patch !== "object") {
+    return {
+      ...base,
+      pools: {
+        cv_sidecar: { ...base.pools.cv_sidecar },
+        imgen_gateway: { ...base.pools.imgen_gateway },
+        vlm_tagger: { ...base.pools.vlm_tagger },
+        io_local: { ...base.pools.io_local },
+        antigravity_rpc: { ...base.pools.antigravity_rpc },
+      },
+    };
+  }
+  const mergedPools = {} as GlobalQueueConfig["pools"];
+  const rawPools = patch.pools && typeof patch.pools === "object" ? patch.pools : undefined;
+  for (const key of QUEUE_POOL_KEYS) {
+    const incoming = rawPools?.[key];
+    mergedPools[key] = {
+      ...base.pools[key],
+      ...(incoming && typeof incoming === "object" ? incoming : {}),
+    };
+  }
+  return {
+    ...base,
+    ...patch,
+    pools: mergedPools,
+  };
+}
+
 const GlobalFeaturePolicySchema = z.object({
   allowLiveLookbookGeneration: z.boolean().default(true),
   allowUserByok: z.boolean().default(true),
@@ -509,6 +596,7 @@ export const GlobalConfigSchema = z.object({
     allowMorningPushBriefing: true,
   }),
   logging: LoggingConfigSchema.default(DEFAULT_CONFIG.logging),
+  queue: GlobalQueueConfigSchema.default(DEFAULT_GLOBAL_QUEUE_CONFIG),
   integrations: z
     .object({
       dailyAutoRenderCapDefault: z.number().int().min(0).max(100).default(5),
@@ -563,6 +651,7 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
     allowMorningPushBriefing: true,
   },
   logging: DEFAULT_CONFIG.logging,
+  queue: DEFAULT_GLOBAL_QUEUE_CONFIG,
   integrations: {
     dailyAutoRenderCapDefault: 5,
     directImgenMode: "auto",
@@ -606,6 +695,7 @@ export function loadGlobalConfig(): GlobalConfig {
           ...(raw.logging?.opensearch || {}),
         },
       },
+      queue: mergeQueueConfig(DEFAULT_GLOBAL_CONFIG.queue, raw.queue),
       integrations: {
         ...DEFAULT_GLOBAL_CONFIG.integrations,
         ...(raw.integrations || {}),
@@ -643,6 +733,7 @@ export function saveGlobalConfig(partial: Partial<GlobalConfig>): GlobalConfig {
         ...(partial.logging?.opensearch || {}),
       },
     },
+    queue: mergeQueueConfig(current.queue, partial.queue),
     integrations: {
       ...current.integrations,
       ...(partial.integrations || {}),

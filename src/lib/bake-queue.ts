@@ -1,14 +1,36 @@
-import fs from "node:fs";
-import path from "node:path";
 import { isValidSignatureHash } from "./antigravity-security";
-import { getDataDir, loadConfig, resolveUserProfileRefRelPath } from "./config";
+import { loadConfig, loadGlobalConfig, resolveUserProfileRefRelPath } from "./config";
+import { getDb } from "./db";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
+import { buildSingleLookbookPrompt } from "./lookbook-prompts";
 import { getMediaStore, normalizeMediaRelPath } from "./media-store";
 import { getCurrentTenant } from "./tenant-context";
 import type { BakeQueueItem, DayMode, OutfitSlots } from "./types";
+import { peekCachedTodayForecast } from "./weather";
 
-function getBakeQueuePath(): string {
-  return path.join(getDataDir(), "bake_queue.json");
+function safeJsonArray(raw: unknown): string[] {
+  try {
+    if (typeof raw !== "string" || !raw.trim()) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((v) => String(v)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rowToBakeQueueItem(r: Record<string, unknown>): BakeQueueItem | null {
+  const signatureHash = String(r.signature_hash || "");
+  if (!isValidSignatureHash(signatureHash)) return null;
+  return {
+    signatureHash,
+    semanticKey: String(r.semantic_key || ""),
+    title: String(r.title || ""),
+    dayMode: String(r.day_mode || "office_smart") as DayMode,
+    garmentIds: safeJsonArray(r.garment_ids_json),
+    referencePaths: safeJsonArray(r.reference_paths_json),
+    prompt: String(r.prompt || ""),
+    queuedAt: String(r.queued_at || ""),
+  };
 }
 
 async function resolveCardAbsPath(apiMediaUrl: string): Promise<string | null> {
@@ -25,36 +47,18 @@ async function resolveCardAbsPath(apiMediaUrl: string): Promise<string | null> {
 }
 
 export function getBakeQueue(): BakeQueueItem[] {
-  const queuePath = getBakeQueuePath();
-  try {
-    if (!fs.existsSync(queuePath)) return [];
-    const raw = JSON.parse(fs.readFileSync(queuePath, "utf8"));
-    if (!Array.isArray(raw)) return [];
-    return raw.filter(
-      (item): item is BakeQueueItem =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        isValidSignatureHash(item.signatureHash) &&
-        typeof item.title === "string" &&
-        typeof item.prompt === "string" &&
-        typeof item.semanticKey === "string" &&
-        typeof item.dayMode === "string" &&
-        typeof item.queuedAt === "string" &&
-        Array.isArray(item.garmentIds) &&
-        Array.isArray(item.referencePaths)
-    );
-  } catch {
-    return [];
-  }
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM bake_queue ORDER BY queued_at DESC, rowid DESC")
+    .all() as Record<string, unknown>[];
+  return rows.map(rowToBakeQueueItem).filter((item): item is BakeQueueItem => item !== null);
 }
 
-function saveBakeQueue(items: BakeQueueItem[]): void {
-  const queuePath = getBakeQueuePath();
-  fs.mkdirSync(path.dirname(queuePath), { recursive: true });
-  fs.writeFileSync(queuePath, JSON.stringify(items, null, 2), "utf8");
-}
-
-export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): Promise<BakeQueueItem> {
+export async function buildBakeQueueItem(
+  slots: OutfitSlots,
+  dayMode: DayMode,
+  opts?: { rotationSalt?: string; excludeBackdropIds?: string[] }
+): Promise<BakeQueueItem> {
   const signatureHash = computeOutfitHash(slots);
   const garmentList = [
     slots.outerwear,
@@ -84,20 +88,6 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
     if (abs) referencePaths.push(abs);
   }
 
-  const isOnePiece = slots.baseTop.category === "dress_jumpsuit";
-  const pieceSummary = [
-    slots.outerwear ? `Outerwear: ${slots.outerwear.name} (${slots.outerwear.primaryColor})` : null,
-    slots.blazer ? `Blazer: ${slots.blazer.name} (${slots.blazer.primaryColor})` : null,
-    slots.midLayer ? `Mid-layer: ${slots.midLayer.name} (${slots.midLayer.primaryColor})` : null,
-    `${isOnePiece ? "One-piece" : "Base top"}: ${slots.baseTop.name} (${slots.baseTop.primaryColor})`,
-    slots.trousers
-      ? `${slots.trousers.category === "skirt" ? "Skirt" : "Trousers"}: ${slots.trousers.name} (${slots.trousers.primaryColor})`
-      : null,
-    `Footwear: ${slots.footwear.name} (${slots.footwear.primaryColor})`,
-  ]
-    .filter(Boolean)
-    .join("; ");
-
   const heroTitle = [
     slots.outerwear?.name || slots.blazer?.name || slots.midLayer?.name,
     slots.baseTop.name,
@@ -106,7 +96,18 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
     .filter(Boolean)
     .join(" + ");
 
-  const profile = cfg.userProfile;
+  const { prompt } = buildSingleLookbookPrompt({
+    slots,
+    profile: cfg.userProfile,
+    dayMode,
+    signatureHash,
+    rotationSalt: opts?.rotationSalt,
+    excludeBackdropIds: opts?.excludeBackdropIds,
+    aspectRatio: "9:16",
+    cachedToday: peekCachedTodayForecast(cfg),
+    maxLength: loadGlobalConfig().integrations.antigravitySecurity.maxPromptLength,
+  });
+
   return {
     signatureHash,
     semanticKey: buildSemanticKey(slots),
@@ -114,7 +115,7 @@ export async function buildBakeQueueItem(slots: OutfitSlots, dayMode: DayMode): 
     dayMode,
     garmentIds,
     referencePaths,
-    prompt: `Photorealistic 9:16 vertical full-body ${profile.backdropSetting} portrait of ${profile.subjectDescription} (${profile.buildSummary}) in soft daylight wearing: ${pieceSummary}. No text overlays or watermarks.`,
+    prompt,
     queuedAt: new Date().toISOString(),
   };
 }
@@ -124,23 +125,82 @@ export async function queueOutfitForBake(
   dayMode: DayMode
 ): Promise<{ ok: boolean; item: BakeQueueItem; alreadyQueued: boolean }> {
   const signatureHash = computeOutfitHash(slots);
-  const current = getBakeQueue();
-  const existing = current.find((q) => q.signatureHash === signatureHash);
-  if (existing) {
-    return { ok: true, item: existing, alreadyQueued: true };
+  const db = getDb();
+  const preExistingRow = db
+    .prepare("SELECT * FROM bake_queue WHERE signature_hash = ?")
+    .get(signatureHash) as Record<string, unknown> | undefined;
+  const preExisting = preExistingRow ? rowToBakeQueueItem(preExistingRow) : null;
+  if (preExisting) {
+    return { ok: true, item: preExisting, alreadyQueued: true };
   }
 
   const item = await buildBakeQueueItem(slots, dayMode);
-  saveBakeQueue([item, ...current]);
-  return { ok: true, item, alreadyQueued: false };
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const res = db
+      .prepare(
+        `INSERT OR IGNORE INTO bake_queue (
+          signature_hash, semantic_key, title, day_mode,
+          garment_ids_json, reference_paths_json, prompt, queued_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        item.signatureHash,
+        item.semanticKey,
+        item.title,
+        item.dayMode,
+        JSON.stringify(item.garmentIds),
+        JSON.stringify(item.referencePaths),
+        item.prompt,
+        item.queuedAt
+      );
+    const inserted = Number(res.changes || 0) === 1;
+    const row = db
+      .prepare("SELECT * FROM bake_queue WHERE signature_hash = ?")
+      .get(item.signatureHash) as Record<string, unknown> | undefined;
+    db.exec("COMMIT");
+    const stored = (row && rowToBakeQueueItem(row)) || item;
+    return { ok: true, item: stored, alreadyQueued: !inserted };
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }
 
 export function removeBakeQueueItem(signatureHash: string): BakeQueueItem[] {
-  const next = getBakeQueue().filter((item) => item.signatureHash !== signatureHash);
-  saveBakeQueue(next);
-  return next;
+  const db = getDb();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("DELETE FROM bake_queue WHERE signature_hash = ?").run(signatureHash);
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+  return getBakeQueue();
 }
 
 export function clearBakeQueue(): void {
-  saveBakeQueue([]);
+  const db = getDb();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("DELETE FROM bake_queue").run();
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }

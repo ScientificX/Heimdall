@@ -9,6 +9,7 @@ import {
 } from "./config";
 import { getRawTasteCalibrationStats, type LookbookEntry } from "./db";
 import { normalizeMediaRelPath } from "./media-store";
+import { toMediaVersion } from "./media-url";
 import { getCurrentTenant } from "./tenant-context";
 import {
   buildTwinCanonicalMap,
@@ -623,6 +624,8 @@ export function buildLookbookStyleCandidates(
       bucket: features.bucket,
       bucketLabel: BUCKET_META[features.bucket].label,
       features,
+      createdAt: lb.createdAt ?? null,
+      version: toMediaVersion(lb.createdAt),
     });
   }
 
@@ -750,13 +753,21 @@ export function buildCalibrationOverview(
       (c) => c.bucket === "high_low_mix" || (c.features.minFormality <= 2 && c.features.maxFormality >= 4)
     ).length,
   };
-  const byHash = new Map<string, { title: string; filePath: string }>();
+  const byHash = new Map<string, { title: string; filePath: string; version: string | null }>();
   for (const c of allCandidates) {
-    byHash.set(c.signatureHash, { title: c.title, filePath: c.filePath });
+    byHash.set(c.signatureHash, {
+      title: c.title,
+      filePath: c.filePath,
+      version: c.version ?? null,
+    });
   }
   for (const lb of lookbooks) {
     if (lb.signatureHash && !byHash.has(lb.signatureHash)) {
-      byHash.set(lb.signatureHash, { title: lb.title, filePath: lb.filePath });
+      byHash.set(lb.signatureHash, {
+        title: lb.title,
+        filePath: lb.filePath,
+        version: toMediaVersion(lb.createdAt),
+      });
     }
   }
 
@@ -783,6 +794,8 @@ export function buildCalibrationOverview(
       rightTitle: rightInfo?.title || `Look #${row.rightHash.slice(0, 6)}`,
       leftImage: leftInfo?.filePath || null,
       rightImage: rightInfo?.filePath || null,
+      leftImageVersion: leftInfo?.version || null,
+      rightImageVersion: rightInfo?.version || null,
       choice: row.choice,
       createdAt: row.createdAt,
     });

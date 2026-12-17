@@ -28,6 +28,7 @@ import {
   extractOutfitStyleFeatures,
 } from "./taste-calibrator";
 import { resolveStyleLane } from "./taste-lanes";
+import { toMediaVersion } from "./media-url";
 import type {
   ArchivedFilter,
   ClosetAnalyticsReport,
@@ -35,6 +36,7 @@ import type {
   DailyForecastSummary,
   DayMode,
   Garment,
+  LookbookRenderMeta,
   OrphanDiagnosisItem,
   OrphanRescueSuggestion,
   OutfitSlots,
@@ -100,10 +102,17 @@ export function isOutfitArchived(
   return archived.twinKeys.has(computeTwinKeyFromIds(garmentIds, twinMap));
 }
 
+interface IndexedLookbook {
+  id: string;
+  filePath: string;
+  version: string | null;
+  renderMeta: LookbookRenderMeta | null;
+}
+
 interface LookbookIndex {
-  byHash: Map<string, string>;
-  byExactSetKey: Map<string, string>;
-  byTwinSetKey: Map<string, string>;
+  byHash: Map<string, IndexedLookbook>;
+  byExactSetKey: Map<string, IndexedLookbook>;
+  byTwinSetKey: Map<string, IndexedLookbook>;
 }
 
 const lookbookIndexCache = new WeakMap<
@@ -119,21 +128,27 @@ function getLookbookIndex(
   if (cached && cached.twinMap === twinMap) {
     return cached.index;
   }
-  const byHash = new Map<string, string>();
-  const byExactSetKey = new Map<string, string>();
-  const byTwinSetKey = new Map<string, string>();
+  const byHash = new Map<string, IndexedLookbook>();
+  const byExactSetKey = new Map<string, IndexedLookbook>();
+  const byTwinSetKey = new Map<string, IndexedLookbook>();
 
   for (const lb of lookbooks) {
+    const indexed: IndexedLookbook = {
+      id: lb.id,
+      filePath: lb.filePath,
+      version: toMediaVersion(lb.createdAt),
+      renderMeta: lb.renderMeta || null,
+    };
     if (lb.signatureHash && !byHash.has(lb.signatureHash)) {
-      byHash.set(lb.signatureHash, lb.filePath);
+      byHash.set(lb.signatureHash, indexed);
     }
     const exactKey = lb.garmentIds.slice().sort().join("+");
     if (!byExactSetKey.has(exactKey)) {
-      byExactSetKey.set(exactKey, lb.filePath);
+      byExactSetKey.set(exactKey, indexed);
     }
     const twinKey = lb.garmentIds.map((id) => canonicalTwinId(id, twinMap)).sort().join("+");
     if (!byTwinSetKey.has(twinKey)) {
-      byTwinSetKey.set(twinKey, lb.filePath);
+      byTwinSetKey.set(twinKey, indexed);
     }
   }
 
@@ -153,21 +168,21 @@ function findVerifiedLookbook(
   signatureHash: string,
   lookbooks: LookbookEntry[],
   twinMap?: Map<string, string>
-): { filePath: string; matchType: "exact" | "semantic_twin" } | null {
+): { entry: IndexedLookbook; matchType: "exact" | "semantic_twin" } | null {
   const idx = getLookbookIndex(lookbooks, twinMap);
   const byHashMatch = idx.byHash.get(signatureHash);
   if (byHashMatch) {
-    return { filePath: byHashMatch, matchType: "exact" };
+    return { entry: byHashMatch, matchType: "exact" };
   }
   const exactKey = garmentIds.slice().sort().join("+");
   const exactMatch = idx.byExactSetKey.get(exactKey);
   if (exactMatch) {
-    return { filePath: exactMatch, matchType: "exact" };
+    return { entry: exactMatch, matchType: "exact" };
   }
   const twinKey = garmentIds.map((id) => canonicalTwinId(id, twinMap)).sort().join("+");
   const twinMatch = idx.byTwinSetKey.get(twinKey);
   if (twinMatch) {
-    return { filePath: twinMatch, matchType: "semantic_twin" };
+    return { entry: twinMatch, matchType: "semantic_twin" };
   }
   return null;
 }
@@ -637,8 +652,11 @@ export function scoreOutfitCandidate(
   const garmentIds = allPieces.map((p) => p.id);
 
   const verifiedLb = findVerifiedLookbook(garmentIds, signatureHash, lookbooks, twinMap);
-  const lookbookImage = verifiedLb?.filePath || null;
+  const lookbookImage = verifiedLb?.entry.filePath || null;
   const lookbookMatchType = verifiedLb?.matchType || null;
+  const lookbookId = verifiedLb?.entry.id || null;
+  const lookbookVersion = verifiedLb?.entry.version || null;
+  const lookbookRenderMeta = verifiedLb?.entry.renderMeta || null;
 
   if (lookbookImage) {
     tasteScore += 2.2;
@@ -672,6 +690,9 @@ export function scoreOutfitCandidate(
     cautions,
     lookbookImage,
     lookbookMatchType,
+    lookbookId,
+    lookbookVersion,
+    lookbookRenderMeta,
   };
 }
 

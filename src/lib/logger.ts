@@ -43,10 +43,22 @@ function logFileNameForDate(dateStr: string): string {
   return `heimdall-${dateStr}.jsonl`;
 }
 
+export const TRACE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+
 export function createTraceId(): string {
   const tsPart = Date.now().toString(36);
   const randPart = crypto.randomBytes(2).toString("hex");
   return `tr_${tsPart}_${randPart}`;
+}
+
+export function sanitizeTraceId(raw?: string | null): string {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (TRACE_ID_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return createTraceId();
 }
 
 function computeEventId(ts: string, traceId: string, category: string, event: string): string {
@@ -146,6 +158,7 @@ function maybePeriodicPrune(): void {
 export function logEvent(params: {
   level?: LogLevel;
   traceId?: string;
+  jobId?: string;
   category: string;
   event: string;
   ok?: boolean;
@@ -164,13 +177,18 @@ export function logEvent(params: {
     }
 
     const ts = new Date().toISOString();
-    const traceId = params.traceId || createTraceId();
+    const traceId = sanitizeTraceId(params.traceId);
+    const jobId =
+      typeof params.jobId === "string" && params.jobId.trim()
+        ? params.jobId.trim().slice(0, 80)
+        : undefined;
     const tenant = getCurrentTenant();
     const entry: StructuredLogEntry = {
       "@timestamp": ts,
       eventId: computeEventId(ts, traceId, params.category, params.event),
       level,
       traceId,
+      ...(jobId ? { jobId } : {}),
       service: "heimdall",
       category: params.category,
       event: params.event,
@@ -202,12 +220,13 @@ export function logEvent(params: {
 
     if (cfg.logStdout) {
       const timeOnly = ts.slice(11, 19);
+      const jobStr = entry.jobId ? ` job=${entry.jobId}` : "";
       const durStr = entry.durationMs !== undefined ? ` durationMs=${entry.durationMs}` : "";
       const hashStr = entry.signatureHash ? ` #${entry.signatureHash}` : "";
       const errStr = entry.error ? ` err="${entry.error}"` : "";
       const msgStr = entry.message ? ` — ${entry.message}` : "";
       process.stdout.write(
-        `[${timeOnly}] [${level.toUpperCase()}] [${traceId}] [${params.category}] ${params.event}${hashStr}${durStr}${msgStr}${errStr}\n`
+        `[${timeOnly}] [${level.toUpperCase()}] [${traceId}] [${params.category}] ${params.event}${jobStr}${hashStr}${durStr}${msgStr}${errStr}\n`
       );
     }
 

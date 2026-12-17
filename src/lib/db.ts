@@ -1,16 +1,20 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isValidSignatureHash } from "./antigravity-security";
 import { getDataDir, loadConfig, saveConfig } from "./config";
 import { logError, logInfo } from "./logger";
 import { CALIBRATION_LANE_ORDER } from "./taste-lanes";
 import type {
   ArchivedCombination,
   ArchivedFilter,
+  BakeQueueItem,
   CalibrationLaneId,
   DayMode,
   Garment,
   LaundryState,
+  LookbookRenderMeta,
   TasteDuelChoice,
 } from "./types";
 
@@ -226,6 +230,17 @@ function getTenantContext(): TenantDbContext {
       delta REAL NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS bake_queue (
+      signature_hash TEXT PRIMARY KEY,
+      semantic_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      day_mode TEXT NOT NULL,
+      garment_ids_json TEXT NOT NULL,
+      reference_paths_json TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      queued_at TEXT NOT NULL
+    );
   `);
   const calCols = db.prepare("PRAGMA table_info(taste_calibrations)").all() as { name: string }[];
   if (!calCols.some((c) => c.name === "lane")) {
@@ -237,6 +252,10 @@ function getTenantContext(): TenantDbContext {
   }
   if (!garmentCols.some((c) => c.name === "suit_group")) {
     db.exec("ALTER TABLE garments ADD COLUMN suit_group TEXT");
+  }
+  const lbCols = db.prepare("PRAGMA table_info(lookbooks)").all() as { name: string }[];
+  if (!lbCols.some((c) => c.name === "render_meta_json")) {
+    db.exec("ALTER TABLE lookbooks ADD COLUMN render_meta_json TEXT");
   }
   // Idempotent baseline twin & suit group backfill for Magio's v1.5 catalog (no-op on new tenants)
   db.exec(`
@@ -262,8 +281,83 @@ function getTenantContext(): TenantDbContext {
     archivedCache: null,
   };
   pool.set(dataDir, ctx);
+  migrateLegacyBakeQueueIfNeeded(db, dataDir);
   syncCatalogFromSeedIfChanged(ctx);
   return ctx;
+}
+
+function migrateLegacyBakeQueueIfNeeded(db: DatabaseSync, dataDir: string): void {
+  const legacyPath = path.join(dataDir, "bake_queue.json");
+  if (!fs.existsSync(legacyPath)) return;
+  try {
+    const cntRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM bake_queue")
+      .get() as { cnt: number };
+    if (Number(cntRow?.cnt || 0) > 0) return;
+
+    const raw = JSON.parse(fs.readFileSync(legacyPath, "utf8"));
+    if (!Array.isArray(raw)) return;
+
+    const valid = raw.filter(
+      (item): item is BakeQueueItem =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        isValidSignatureHash((item as BakeQueueItem).signatureHash) &&
+        typeof (item as BakeQueueItem).title === "string" &&
+        typeof (item as BakeQueueItem).prompt === "string" &&
+        typeof (item as BakeQueueItem).semanticKey === "string" &&
+        typeof (item as BakeQueueItem).dayMode === "string" &&
+        typeof (item as BakeQueueItem).queuedAt === "string" &&
+        Array.isArray((item as BakeQueueItem).garmentIds) &&
+        Array.isArray((item as BakeQueueItem).referencePaths)
+    );
+
+    if (valid.length > 0) {
+      const ins = db.prepare(`
+        INSERT OR IGNORE INTO bake_queue (
+          signature_hash, semantic_key, title, day_mode,
+          garment_ids_json, reference_paths_json, prompt, queued_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (let i = valid.length - 1; i >= 0; i -= 1) {
+          const item = valid[i];
+          ins.run(
+            item.signatureHash,
+            item.semanticKey,
+            item.title,
+            item.dayMode,
+            JSON.stringify(item.garmentIds),
+            JSON.stringify(item.referencePaths),
+            item.prompt,
+            item.queuedAt
+          );
+        }
+        db.exec("COMMIT");
+      } catch (txErr) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // ignore
+        }
+        throw txErr;
+      }
+    }
+
+    let migratedPath = `${legacyPath}.migrated`;
+    if (fs.existsSync(migratedPath)) {
+      migratedPath = `${legacyPath}.migrated.${Date.now()}`;
+    }
+    fs.renameSync(legacyPath, migratedPath);
+  } catch (err) {
+    logError({
+      category: "db.lifecycle",
+      event: "bake_queue.migration_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed migrating legacy bake_queue.json",
+    });
+  }
 }
 
 export function getDbRevision(): number {
@@ -305,11 +399,25 @@ function syncCatalogFromSeedIfChanged(ctx: TenantDbContext): void {
       )
     `);
     const insLb = db.prepare(`
-      INSERT OR REPLACE INTO lookbooks (id, signature_hash, semantic_key, file_path, title, garment_ids_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO lookbooks (
+        id, signature_hash, semantic_key, file_path, title, garment_ids_json, created_at, render_meta_json
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const now = new Date().toISOString();
+    const existingRows = db
+      .prepare("SELECT id, created_at, render_meta_json FROM lookbooks")
+      .all() as Array<{ id: string; created_at: string | null; render_meta_json: string | null }>;
+    const existingLb = new Map(
+      existingRows.map((r) => [
+        String(r.id),
+        {
+          createdAt: r.created_at ? String(r.created_at) : null,
+          renderMetaJson: r.render_meta_json ? String(r.render_meta_json) : null,
+        },
+      ])
+    );
     db.exec("BEGIN");
     for (const g of items) {
       insertGarment.run(
@@ -355,6 +463,17 @@ function syncCatalogFromSeedIfChanged(ctx: TenantDbContext): void {
       );
     }
     for (const lb of lookbooks) {
+      const prev = existingLb.get(String(lb.id));
+      const createdAt =
+        typeof lb.createdAt === "string" && lb.createdAt.trim()
+          ? lb.createdAt
+          : prev?.createdAt || now;
+      const renderMetaJson =
+        lb.renderMeta !== undefined
+          ? lb.renderMeta
+            ? JSON.stringify(lb.renderMeta)
+            : null
+          : (prev?.renderMetaJson ?? null);
       insLb.run(
         lb.id,
         lb.signatureHash || null,
@@ -362,7 +481,8 @@ function syncCatalogFromSeedIfChanged(ctx: TenantDbContext): void {
         lb.filePath,
         lb.title || lb.id,
         JSON.stringify(lb.garmentIds || []),
-        now
+        createdAt,
+        renderMetaJson
       );
     }
     db.exec("COMMIT");
@@ -619,12 +739,168 @@ export interface LookbookEntry {
   filePath: string;
   title: string;
   garmentIds: string[];
+  createdAt?: string | null;
+  renderMeta?: LookbookRenderMeta | null;
+}
+
+function exactGarmentSetKey(garmentIds: string[]): string {
+  return Array.from(new Set(garmentIds.map((id) => String(id || "").trim()).filter(Boolean)))
+    .sort()
+    .join(",");
+}
+
+function syncLookbooksToSeedCatalog(
+  ctx: TenantDbContext,
+  opts: { upsert?: LookbookEntry[]; removeIds?: Set<string> }
+): void {
+  const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
+  if (!fs.existsSync(seedPath)) return;
+  let tmp: string | null = null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+    let list: LookbookEntry[] = Array.isArray(raw.lookbooks) ? raw.lookbooks : [];
+    if (opts.removeIds && opts.removeIds.size > 0) {
+      list = list.filter((lb) => !opts.removeIds!.has(String(lb.id)));
+    }
+    if (opts.upsert && opts.upsert.length > 0) {
+      for (const entry of opts.upsert) {
+        const sanitized: LookbookEntry = {
+          id: entry.id,
+          signatureHash: entry.signatureHash,
+          semanticKey: entry.semanticKey,
+          filePath: entry.filePath,
+          title: entry.title,
+          garmentIds: entry.garmentIds,
+          ...(entry.createdAt ? { createdAt: entry.createdAt } : {}),
+          ...(entry.renderMeta !== undefined ? { renderMeta: entry.renderMeta } : {}),
+        };
+        const idx = list.findIndex((lb) => lb.id === sanitized.id);
+        if (idx >= 0) {
+          list[idx] = sanitized;
+        } else {
+          list.push(sanitized);
+        }
+      }
+    }
+    raw.lookbooks = list;
+    tmp = `${seedPath}.tmp.${crypto.randomBytes(4).toString("hex")}`;
+    fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), "utf8");
+    fs.renameSync(tmp, seedPath);
+    tmp = null;
+    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+  } catch (err) {
+    if (tmp) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+    }
+    logError({
+      category: "db.lifecycle",
+      event: "seed.sync_lookbooks_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed syncing lookbooks to seed_catalog.json",
+    });
+  }
+}
+
+function upsertLookbooksInTx(
+  db: DatabaseSync,
+  entries: LookbookEntry[],
+  replaceMatching: boolean
+): { supersededIds: string[]; supersededFilePaths: string[] } {
+  const supersededIdSet = new Set<string>();
+  const candidateOldPaths = new Set<string>();
+
+  if (replaceMatching && entries.length > 0) {
+    const existingRows = db
+      .prepare("SELECT id, signature_hash, file_path, garment_ids_json FROM lookbooks")
+      .all() as Array<{
+      id: string;
+      signature_hash: string | null;
+      file_path: string;
+      garment_ids_json: string;
+    }>;
+    const incomingIds = new Set(entries.map((e) => e.id));
+
+    for (const entry of entries) {
+      const entryExactKey = exactGarmentSetKey(entry.garmentIds);
+      for (const row of existingRows) {
+        const rowId = String(row.id);
+        const rowPath = row.file_path ? String(row.file_path) : "";
+        if (rowId === entry.id) {
+          if (rowPath && rowPath !== entry.filePath) {
+            candidateOldPaths.add(rowPath);
+          }
+          continue;
+        }
+        if (incomingIds.has(rowId)) continue;
+        const rowHash = row.signature_hash ? String(row.signature_hash) : null;
+        const hashMatches = Boolean(entry.signatureHash && rowHash === entry.signatureHash);
+        const legacySetMatches =
+          !rowHash &&
+          entry.garmentIds.length > 0 &&
+          exactGarmentSetKey(safeJsonParse<string[]>(row.garment_ids_json, [])) === entryExactKey;
+        if (hashMatches || legacySetMatches) {
+          supersededIdSet.add(rowId);
+          if (rowPath) {
+            candidateOldPaths.add(rowPath);
+          }
+        }
+      }
+    }
+
+    if (supersededIdSet.size > 0) {
+      const delLb = db.prepare("DELETE FROM lookbooks WHERE id = ?");
+      for (const id of supersededIdSet) {
+        delLb.run(id);
+      }
+    }
+  }
+
+  const insLb = db.prepare(`
+    INSERT OR REPLACE INTO lookbooks (
+      id, signature_hash, semantic_key, file_path, title, garment_ids_json, created_at, render_meta_json
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const fallbackNow = new Date().toISOString();
+  for (const entry of entries) {
+    insLb.run(
+      entry.id,
+      entry.signatureHash,
+      entry.semanticKey,
+      entry.filePath,
+      entry.title,
+      JSON.stringify(entry.garmentIds),
+      entry.createdAt || fallbackNow,
+      entry.renderMeta ? JSON.stringify(entry.renderMeta) : null
+    );
+  }
+
+  let supersededFilePaths: string[] = [];
+  if (candidateOldPaths.size > 0) {
+    const remainingRows = db
+      .prepare("SELECT DISTINCT file_path FROM lookbooks")
+      .all() as Array<{ file_path: string }>;
+    const remainingPaths = new Set(remainingRows.map((r) => String(r.file_path)));
+    supersededFilePaths = Array.from(candidateOldPaths).filter((p) => !remainingPaths.has(p));
+  }
+
+  return {
+    supersededIds: Array.from(supersededIdSet),
+    supersededFilePaths,
+  };
 }
 
 export function getAllLookbooks(): LookbookEntry[] {
   const ctx = getTenantContext();
   if (ctx.lookbooksCache) return ctx.lookbooksCache;
-  const rows = ctx.db.prepare("SELECT * FROM lookbooks").all() as Record<string, unknown>[];
+  // Sort newest created_at first; preserve rowid ASC tie-break for equal-timestamp batch-seeded duplicates.
+  const rows = ctx.db
+    .prepare("SELECT * FROM lookbooks ORDER BY created_at DESC, rowid ASC")
+    .all() as Record<string, unknown>[];
   ctx.lookbooksCache = rows.map((r) => ({
     id: String(r.id),
     signatureHash: r.signature_hash ? String(r.signature_hash) : null,
@@ -632,25 +908,40 @@ export function getAllLookbooks(): LookbookEntry[] {
     filePath: String(r.file_path),
     title: String(r.title),
     garmentIds: safeJsonParse<string[]>(r.garment_ids_json, []),
+    createdAt: r.created_at ? String(r.created_at) : null,
+    renderMeta: safeJsonParse<LookbookRenderMeta | null>(r.render_meta_json, null),
   }));
   return ctx.lookbooksCache;
 }
 
-export function saveLookbookEntry(entry: LookbookEntry): void {
+export function saveLookbookEntry(
+  entry: LookbookEntry,
+  options?: { replaceMatching?: boolean }
+): { supersededIds: string[]; supersededFilePaths: string[] } {
   const db = getDb();
-  db.prepare(`
-    INSERT OR REPLACE INTO lookbooks (id, signature_hash, semantic_key, file_path, title, garment_ids_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    entry.id,
-    entry.signatureHash,
-    entry.semanticKey,
-    entry.filePath,
-    entry.title,
-    JSON.stringify(entry.garmentIds),
-    new Date().toISOString()
-  );
+  const normalized: LookbookEntry = {
+    ...entry,
+    createdAt: entry.createdAt || new Date().toISOString(),
+    renderMeta: entry.renderMeta ?? null,
+  };
+  let result: { supersededIds: string[]; supersededFilePaths: string[] } = {
+    supersededIds: [],
+    supersededFilePaths: [],
+  };
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    result = upsertLookbooksInTx(db, [normalized], Boolean(options?.replaceMatching));
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
   invalidateDbCache();
+  return result;
 }
 
 export function getTodayLiveRendersCount(): number {
@@ -663,31 +954,120 @@ export function getTodayLiveRendersCount(): number {
 }
 
 export function appendLookbookToSeedCatalog(entry: LookbookEntry): void {
-  const seedPath = path.join(getDataDir(), "seed_catalog.json");
-  if (!fs.existsSync(seedPath)) return;
+  const ctx = getTenantContext();
+  syncLookbooksToSeedCatalog(ctx, { upsert: [entry] });
+  invalidateContextCaches(ctx);
+}
+
+export function commitLookbooksAndDequeueBatch(
+  entries: LookbookEntry[],
+  signatureHashesToDequeue: string[],
+  options?: { replaceMatching?: boolean }
+): { supersededIds: string[]; supersededFilePaths: string[] } {
+  if (entries.length === 0 && signatureHashesToDequeue.length === 0) {
+    return { supersededIds: [], supersededFilePaths: [] };
+  }
+  const ctx = getTenantContext();
+  const db = ctx.db;
+  const nowIso = new Date().toISOString();
+  const normalized = entries.map((entry) => ({
+    ...entry,
+    createdAt: entry.createdAt || nowIso,
+    renderMeta: entry.renderMeta ?? null,
+  }));
+
+  const delQueue = db.prepare("DELETE FROM bake_queue WHERE signature_hash = ?");
+  let result: { supersededIds: string[]; supersededFilePaths: string[] } = {
+    supersededIds: [],
+    supersededFilePaths: [],
+  };
+
+  db.exec("BEGIN IMMEDIATE");
   try {
-    const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
-    const list: LookbookEntry[] = Array.isArray(raw.lookbooks) ? raw.lookbooks : [];
-    const idx = list.findIndex((lb) => lb.id === entry.id);
-    if (idx >= 0) {
-      list[idx] = entry;
-    } else {
-      list.push(entry);
+    if (normalized.length > 0) {
+      result = upsertLookbooksInTx(db, normalized, Boolean(options?.replaceMatching));
     }
-    raw.lookbooks = list;
-    const ctx = getTenantContext();
-    fs.writeFileSync(seedPath, JSON.stringify(raw, null, 2), "utf8");
-    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
-    invalidateContextCaches(ctx);
+    for (const hash of signatureHashesToDequeue) {
+      if (hash) delQueue.run(hash);
+    }
+    db.exec("COMMIT");
   } catch (err) {
-    logError({
-      category: "db.lifecycle",
-      event: "seed.append_failed",
-      ok: false,
-      signatureHash: entry.signatureHash || undefined,
-      error: err instanceof Error ? err.message : "Failed appending lookbook to seed_catalog.json",
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  if (normalized.length > 0 || result.supersededIds.length > 0) {
+    syncLookbooksToSeedCatalog(ctx, {
+      upsert: normalized,
+      removeIds: new Set(result.supersededIds),
     });
   }
+  invalidateContextCaches(ctx);
+  return result;
+}
+
+export function deleteLookbook(target: {
+  id?: string;
+  signatureHash?: string;
+}): { deletedIds: string[]; deletedFilePaths: string[] } {
+  const cleanId = target.id ? String(target.id).trim() : "";
+  const cleanHash = target.signatureHash ? String(target.signatureHash).trim() : "";
+  if (!cleanId && !cleanHash) {
+    return { deletedIds: [], deletedFilePaths: [] };
+  }
+
+  const ctx = getTenantContext();
+  const db = ctx.db;
+  let deletedIds: string[] = [];
+  let deletedFilePaths: string[] = [];
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const matched = (
+      cleanId
+        ? db.prepare("SELECT id, file_path FROM lookbooks WHERE id = ?").all(cleanId)
+        : db.prepare("SELECT id, file_path FROM lookbooks WHERE signature_hash = ?").all(cleanHash)
+    ) as Array<{ id: string; file_path: string }>;
+
+    if (matched.length === 0) {
+      db.exec("COMMIT");
+      return { deletedIds: [], deletedFilePaths: [] };
+    }
+
+    deletedIds = matched.map((r) => String(r.id));
+    const candidatePaths = Array.from(
+      new Set(matched.map((r) => (r.file_path ? String(r.file_path) : "")).filter(Boolean))
+    );
+    const delStmt = db.prepare("DELETE FROM lookbooks WHERE id = ?");
+    for (const id of deletedIds) {
+      delStmt.run(id);
+    }
+
+    if (candidatePaths.length > 0) {
+      const remainingRows = db
+        .prepare("SELECT DISTINCT file_path FROM lookbooks")
+        .all() as Array<{ file_path: string }>;
+      const remainingPaths = new Set(remainingRows.map((r) => String(r.file_path)));
+      deletedFilePaths = candidatePaths.filter((p) => !remainingPaths.has(p));
+    }
+
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  syncLookbooksToSeedCatalog(ctx, { removeIds: new Set(deletedIds) });
+  invalidateContextCaches(ctx);
+  return { deletedIds, deletedFilePaths };
 }
 
 export function transitionLaundryBatch(

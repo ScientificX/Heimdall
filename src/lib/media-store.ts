@@ -149,6 +149,96 @@ export function detectImageMagic(buf: Buffer): { ext: "jpg" | "png" | "webp"; mi
   return null;
 }
 
+export function parseImageDimensions(buf: Buffer): { width: number; height: number } | null {
+  if (!Buffer.isBuffer(buf) || buf.length < 16) return null;
+
+  // PNG: 8-byte signature + IHDR chunk (4 len + 4 "IHDR" + 4 width + 4 height)
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a &&
+    buf.subarray(12, 16).toString("ascii") === "IHDR"
+  ) {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  // WebP: RIFF <size> WEBP <chunk>
+  if (
+    buf.length >= 20 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    const chunk = buf.subarray(12, 16).toString("ascii");
+    if (chunk === "VP8X" && buf.length >= 30) {
+      const width = 1 + buf.readUIntLE(24, 3);
+      const height = 1 + buf.readUIntLE(27, 3);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (chunk === "VP8 " && buf.length >= 30) {
+      const frameTag = buf[20];
+      if ((frameTag & 1) === 0 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+        const width = buf.readUInt16LE(26) & 0x3fff;
+        const height = buf.readUInt16LE(28) & 0x3fff;
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      return null;
+    }
+    if (chunk === "VP8L" && buf.length >= 25 && buf[20] === 0x2f) {
+      const bits = buf.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    return null;
+  }
+
+  // JPEG: SOI (0xFF 0xD8) followed by marker segments up to SOF0/SOF1/SOF2
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 1 < buf.length) {
+      while (offset < buf.length && buf[offset] !== 0xff) {
+        offset += 1;
+      }
+      while (offset < buf.length && buf[offset] === 0xff) {
+        offset += 1;
+      }
+      if (offset >= buf.length) break;
+      const marker = buf[offset];
+      offset += 1;
+
+      // Standalone markers (SOI, EOI, TEM, RST0..RST7)
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        continue;
+      }
+      // SOS marks start of entropy-coded scan data; frame header always precedes SOS
+      if (marker === 0xda) break;
+
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) break;
+
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        if (segLen < 7) return null;
+        const height = buf.readUInt16BE(offset + 3);
+        const width = buf.readUInt16BE(offset + 5);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      offset += segLen;
+    }
+    return null;
+  }
+
+  return null;
+}
+
 function computeWeakEtag(size: number, mtimeMs: number): string {
   return `W/"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
 }
@@ -188,13 +278,13 @@ export class ByteCappedLruCache {
 
   set(key: string, entry: Omit<RamCacheEntry, "size">): void {
     const size = entry.buffer.byteLength;
-    if (size > this.maxBytes) {
-      return;
-    }
     const prev = this.map.get(key);
     if (prev) {
       this.map.delete(key);
       this.totalBytes -= prev.size;
+    }
+    if (size > this.maxBytes) {
+      return;
     }
     this.evictToFit(size);
     this.map.set(key, { ...entry, size });
@@ -539,7 +629,10 @@ export class R2MediaStore implements MediaStore {
     body: Buffer,
     contentType?: string
   ): Promise<void> {
-    const { r2Key, diskCachePath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
+    const { r2Key, diskCachePath, userMirrorPath, cacheKey, normRel } = this.resolveTarget(
+      userSlug,
+      relPath
+    );
     const resolvedType = contentType || inferContentType(normRel);
 
     await this.s3.send(
@@ -553,6 +646,7 @@ export class R2MediaStore implements MediaStore {
     );
 
     await atomicWriteFile(diskCachePath, body);
+    await fsp.unlink(userMirrorPath).catch(() => {});
     const st = await fsp.stat(diskCachePath);
     const etag = computeWeakEtag(st.size, st.mtimeMs);
     this.cache.set(cacheKey, { buffer: body, contentType: resolvedType, etag });

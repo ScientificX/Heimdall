@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from typing import Any, Literal, Optional
 
@@ -22,6 +23,17 @@ from pipeline import (
 
 app = FastAPI(title="Heimdall Enrichment Worker", version="1.0.0")
 onnx_manager = OnnxSessionManager()
+_compute_semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
+_compute_semaphore: Optional[asyncio.Semaphore] = None
+
+
+def _get_compute_semaphore() -> asyncio.Semaphore:
+    global _compute_semaphore_loop, _compute_semaphore
+    loop = asyncio.get_running_loop()
+    if _compute_semaphore is None or _compute_semaphore_loop is not loop:
+        _compute_semaphore = asyncio.Semaphore(1)
+        _compute_semaphore_loop = loop
+    return _compute_semaphore
 
 
 @app.get("/health")
@@ -49,10 +61,9 @@ async def normalize_batch(
 
     try:
         raw_items: list[tuple[str, bytes]] = []
+        zip_box: list[bytes] = []
         if zip_file is not None:
-            zbytes = await zip_file.read(200 * 1024 * 1024 + 1)
-            raw_items = extract_zip_images(zbytes, max_items=max_items)
-            del zbytes
+            zip_box.append(await zip_file.read(200 * 1024 * 1024 + 1))
         elif files:
             if len(files) > max_items:
                 raise ValueError(f"Batch exceeds maximum of {max_items} images")
@@ -68,7 +79,17 @@ async def normalize_batch(
         else:
             raise HTTPException(status_code=400, detail="Provide zip_file or files[]")
 
-        res = build_contact_sheets(raw_items, max_items=max_items, max_edge=max_edge)
+        def _run_normalize() -> dict[str, Any]:
+            if zip_box:
+                zbytes = zip_box.pop()
+                items_in = extract_zip_images(zbytes, max_items=max_items)
+                del zbytes
+            else:
+                items_in = raw_items
+            return build_contact_sheets(items_in, max_items=max_items, max_edge=max_edge)
+
+        async with _get_compute_semaphore():
+            res = await asyncio.to_thread(_run_normalize)
         return JSONResponse({"ok": True, **res})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -120,13 +141,15 @@ async def segment_and_oklch_endpoint(request: Request) -> JSONResponse:
         if not image_bytes or len(image_bytes) > MAX_ZIP_ENTRY_BYTES:
             raise HTTPException(status_code=400, detail="Image missing or exceeds 15 MB limit")
 
-        res = segment_and_extract_oklch(
-            image_bytes=image_bytes,
-            onnx_manager=onnx_manager,
-            rotation_cw=rotation_cw,
-            method=method,
-            max_edge=max_edge,
-        )
+        async with _get_compute_semaphore():
+            res = await asyncio.to_thread(
+                segment_and_extract_oklch,
+                image_bytes=image_bytes,
+                onnx_manager=onnx_manager,
+                rotation_cw=rotation_cw,
+                method=method,
+                max_edge=max_edge,
+            )
         return JSONResponse({"ok": True, **res})
     except HTTPException:
         raise
@@ -178,7 +201,13 @@ async def slice_triptych_endpoint(request: Request) -> JSONResponse:
         if not image_bytes or len(image_bytes) > MAX_ZIP_ENTRY_BYTES:
             raise HTTPException(status_code=400, detail="Image missing or exceeds 15 MB limit")
 
-        res = slice_triptych_bytes(image_bytes, target_width=target_w, target_height=target_h)
+        async with _get_compute_semaphore():
+            res = await asyncio.to_thread(
+                slice_triptych_bytes,
+                image_bytes,
+                target_width=target_w,
+                target_height=target_h,
+            )
         return JSONResponse({"ok": True, **res})
     except HTTPException:
         raise
@@ -191,11 +220,17 @@ async def compose_triptych_recipe_endpoint(request: Request) -> JSONResponse:
     try:
         body = await request.json()
         panels = body.get("panels")
-        if not isinstance(panels, list):
-            raise HTTPException(status_code=400, detail="panels array of length 3 is required")
+        if not isinstance(panels, list) or len(panels) not in (1, 3):
+            raise HTTPException(status_code=400, detail="panels array of length 1 or 3 is required")
         canvas_w = int(body.get("canvasWidth") or 1920)
         canvas_h = int(body.get("canvasHeight") or 1080)
-        res = compose_triptych_recipe(panels, canvas_width=canvas_w, canvas_height=canvas_h)
+        async with _get_compute_semaphore():
+            res = await asyncio.to_thread(
+                compose_triptych_recipe,
+                panels,
+                canvas_width=canvas_w,
+                canvas_height=canvas_h,
+            )
         return JSONResponse({"ok": True, **res})
     except HTTPException:
         raise

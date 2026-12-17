@@ -265,6 +265,56 @@ def test_compose_triptych_recipe_3col_sheet(monkeypatch: pytest.MonkeyPatch) -> 
         assert r2 > 245 and g2 > 245 and b2 > 245
 
 
+def test_compose_triptych_recipe_1col_2x2_board(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISABLE_ONNX", "1")
+    client = TestClient(app)
+
+    item_colors = [
+        (45, 70, 120),
+        (150, 45, 60),
+        (35, 110, 75),
+        (190, 140, 40),
+    ]
+    items = []
+    for i, col in enumerate(item_colors):
+        b64 = base64.b64encode(_make_garment_jpeg(color=col, size=(420, 520))).decode("ascii")
+        items.append({"role": f"SLOT{i + 1}", "name": f"Garment {i + 1}", "imageBase64": b64})
+
+    res = client.post(
+        "/compose-triptych-recipe",
+        json={
+            "canvasWidth": 1080,
+            "canvasHeight": 1280,
+            "panels": [
+                {
+                    "label": "PANEL 1",
+                    "subtitle": "OFFICE SMART",
+                    "items": items,
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["width"] == 1080
+    assert body["height"] == 1280
+    assert body["panelCount"] == 1
+    assert body["dividerBands"] == []
+
+    raw = base64.b64decode(body["webpBase64"])
+    with Image.open(io.BytesIO(raw)) as board:
+        assert board.size == (1080, 1280)
+        arr = np.asarray(board, dtype=np.uint8)
+        bg = np.array([244, 243, 239], dtype=np.int16)
+        # Verify all 4 2x2 quadrants contain painted garment pixels distinct from background
+        for y0, y1 in [(80, 660), (660, 1250)]:
+            for x0, x1 in [(20, 540), (540, 1060)]:
+                quad = arr[y0:y1, x0:x1, :].astype(np.int16)
+                diff = np.abs(quad - bg).max(axis=-1)
+                assert int((diff > 25).sum()) > 10000
+
+
 def test_slice_triptych_3tier_seams_and_head_to_shoe_preservation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISABLE_ONNX", "1")
     client = TestClient(app)

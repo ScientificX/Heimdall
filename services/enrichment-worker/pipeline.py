@@ -855,40 +855,59 @@ def _crop_visible_alpha_bbox(rgba: Image.Image, pad: int = 8) -> Image.Image:
     return rgba.crop((x0, y0, x1, y1))
 
 
+def _load_scaled_font(size: int) -> Any:
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
 def compose_triptych_recipe(
     panels: list[dict[str, Any]],
     canvas_width: int = 1920,
     canvas_height: int = 1080,
 ) -> dict[str, Any]:
     """
-    Compose an annotated 3-column 16:9 Visual Recipe Sheet (default 1920x1080) stacking each
-    outfit's studio cutouts head-to-toe inside PANEL 1 | PANEL 2 | PANEL 3 compartments separated
-    by crisp 12px #FFFFFF vertical divider bars at W/3 and 2W/3.
+    Compose an annotated Visual Recipe Sheet:
+      - 3 panels (default 1920x1080): PANEL 1 | PANEL 2 | PANEL 3 separated by crisp 12px #FFFFFF
+        vertical divider bars at W/3 and 2W/3.
+      - 1 panel (e.g. 1080x1280): standalone per-panel garment reference board with no dividers.
+    Items (>= 3) are arranged in a 2-column grid for high per-garment detail.
     """
-    if len(panels) != 3:
-        raise ValueError("compose_triptych_recipe requires exactly 3 panels")
+    if len(panels) not in (1, 3):
+        raise ValueError("compose_triptych_recipe requires 1 or 3 panels")
     if canvas_width < 360 or canvas_width > 3840 or canvas_height < 240 or canvas_height > 2160:
         raise ValueError("Invalid recipe canvas dimensions")
 
     bg_rgb = (244, 243, 239)
     header_rgb = (24, 26, 32)
-    divider_half = max(3, int(round(canvas_width * 0.003125)))  # 6px half -> 12px bar at 1920w
-    d1_center = canvas_width // 3
-    d2_center = (2 * canvas_width) // 3
-    d1_lo, d1_hi = d1_center - divider_half, d1_center + divider_half
-    d2_lo, d2_hi = d2_center - divider_half, d2_center + divider_half
+    is_three = len(panels) == 3
 
-    col_spans = [
-        (0, d1_lo),
-        (d1_hi, d2_lo),
-        (d2_hi, canvas_width),
-    ]
+    if is_three:
+        divider_half = max(3, int(round(canvas_width * 0.003125)))  # 6px half -> 12px bar at 1920w
+        d1_center = canvas_width // 3
+        d2_center = (2 * canvas_width) // 3
+        d1_lo, d1_hi = d1_center - divider_half, d1_center + divider_half
+        d2_lo, d2_hi = d2_center - divider_half, d2_center + divider_half
+        col_spans = [
+            (0, d1_lo),
+            (d1_hi, d2_lo),
+            (d2_hi, canvas_width),
+        ]
+        divider_bands: list[list[int]] = [[d1_lo, d1_hi], [d2_lo, d2_hi]]
+    else:
+        d1_lo = d1_hi = d2_lo = d2_hi = 0
+        col_spans = [(0, canvas_width)]
+        divider_bands = []
 
     canvas = Image.new("RGB", (canvas_width, canvas_height), bg_rgb)
     draw = ImageDraw.Draw(canvas)
-    font = ImageFont.load_default()
 
     header_h = max(32, int(round(canvas_height * 0.042)))
+    header_size = max(14, int(round(header_h * 0.48)))
+    caption_size = max(12, int(round(canvas_height * 0.015)))
+    header_font = _load_scaled_font(header_size)
+    caption_font = _load_scaled_font(caption_size)
     pad_x = max(14, int(round(canvas_width * 0.014)))
     pad_y = max(10, int(round(canvas_height * 0.012)))
 
@@ -903,7 +922,12 @@ def compose_triptych_recipe(
         raw_label = str(panel.get("label") or f"PANEL {idx + 1}").strip()[:36]
         subtitle = str(panel.get("subtitle") or "").strip()[:42]
         banner_text = f"{raw_label}  |  {subtitle}" if subtitle else raw_label
-        draw.text((col_x0 + 14, max(6, (header_h - 12) // 2)), banner_text, fill=(250, 250, 248), font=font)
+        draw.text(
+            (col_x0 + 14, max(4, (header_h - header_size) // 2 - 1)),
+            banner_text,
+            fill=(250, 250, 248),
+            font=header_font,
+        )
 
         raw_items = panel.get("items") or []
         if not isinstance(raw_items, list) or len(raw_items) == 0:
@@ -936,7 +960,7 @@ def compose_triptych_recipe(
                     tile = transposed.convert("RGB")
             tile.thumbnail((col_w, canvas_height), Image.Resampling.LANCZOS)
             role_label = str(item.get("role") or "").strip().upper()[:16]
-            item_name = str(item.get("name") or "").strip()[:28]
+            item_name = str(item.get("name") or "").strip()[:32]
             caption = f"{role_label}: {item_name}" if (role_label and item_name) else (item_name or role_label)
             decoded_tiles.append((tile, caption))
 
@@ -946,47 +970,56 @@ def compose_triptych_recipe(
         n_tiles = len(decoded_tiles)
         avail_top = header_h + pad_y
         avail_h = max(80, canvas_height - avail_top - pad_y)
-        gap_y = max(6, int(round(avail_h * 0.015)))
-        slot_h = max(36, (avail_h - gap_y * (n_tiles - 1)) // n_tiles)
         inner_w = max(36, col_w - 2 * pad_x)
+        cols = 2 if n_tiles >= 3 else 1
+        rows = (n_tiles + cols - 1) // cols
+        gap_x = max(8, int(round(inner_w * 0.025))) if cols > 1 else 0
+        gap_y = max(8, int(round(avail_h * 0.015)))
+        cell_w = max(32, (inner_w - gap_x * (cols - 1)) // cols)
+        cell_h = max(36, (avail_h - gap_y * (rows - 1)) // rows)
+        max_cap_chars = max(16, cell_w // max(6, int(round(caption_size * 0.56))))
 
         for t_idx, (tile_img, caption) in enumerate(decoded_tiles):
-            slot_top = avail_top + t_idx * (slot_h + gap_y)
-            caption_h = 14 if caption else 0
-            img_box_h = max(24, slot_h - caption_h)
+            row_i = t_idx // cols
+            col_i = t_idx % cols
+            cell_x0 = col_x0 + pad_x + col_i * (cell_w + gap_x)
+            slot_top = avail_top + row_i * (cell_h + gap_y)
+            caption_h = max(16, int(round(caption_size * 1.35))) if caption else 0
+            img_box_h = max(24, cell_h - caption_h)
 
-            tile_img.thumbnail((inner_w, img_box_h), Image.Resampling.LANCZOS)
-            paste_x = col_x0 + (col_w - tile_img.width) // 2
+            tile_img.thumbnail((cell_w, img_box_h), Image.Resampling.LANCZOS)
+            paste_x = cell_x0 + (cell_w - tile_img.width) // 2
             paste_y = slot_top + (img_box_h - tile_img.height) // 2
             canvas.paste(tile_img, (paste_x, paste_y))
 
             if caption:
                 draw.text(
-                    (col_x0 + pad_x, slot_top + img_box_h + 1),
-                    caption,
+                    (cell_x0 + 2, slot_top + img_box_h + 2),
+                    caption[:max_cap_chars],
                     fill=(76, 78, 86),
-                    font=font,
+                    font=caption_font,
                 )
 
-    # Subtle 1px inner border lines + solid #FFFFFF vertical divider bars
-    if d1_lo - 1 > 0:
-        draw.line([(d1_lo - 1, 0), (d1_lo - 1, canvas_height)], fill=(216, 214, 208), width=1)
-    if d1_hi < canvas_width:
-        draw.line([(d1_hi, 0), (d1_hi, canvas_height)], fill=(216, 214, 208), width=1)
-    if d2_lo - 1 > 0:
-        draw.line([(d2_lo - 1, 0), (d2_lo - 1, canvas_height)], fill=(216, 214, 208), width=1)
-    if d2_hi < canvas_width:
-        draw.line([(d2_hi, 0), (d2_hi, canvas_height)], fill=(216, 214, 208), width=1)
+    if is_three:
+        # Subtle 1px inner border lines + solid #FFFFFF vertical divider bars
+        if d1_lo - 1 > 0:
+            draw.line([(d1_lo - 1, 0), (d1_lo - 1, canvas_height)], fill=(216, 214, 208), width=1)
+        if d1_hi < canvas_width:
+            draw.line([(d1_hi, 0), (d1_hi, canvas_height)], fill=(216, 214, 208), width=1)
+        if d2_lo - 1 > 0:
+            draw.line([(d2_lo - 1, 0), (d2_lo - 1, canvas_height)], fill=(216, 214, 208), width=1)
+        if d2_hi < canvas_width:
+            draw.line([(d2_hi, 0), (d2_hi, canvas_height)], fill=(216, 214, 208), width=1)
 
-    draw.rectangle([d1_lo, 0, d1_hi - 1, canvas_height], fill=(255, 255, 255))
-    draw.rectangle([d2_lo, 0, d2_hi - 1, canvas_height], fill=(255, 255, 255))
+        draw.rectangle([d1_lo, 0, d1_hi - 1, canvas_height], fill=(255, 255, 255))
+        draw.rectangle([d2_lo, 0, d2_hi - 1, canvas_height], fill=(255, 255, 255))
 
     webp_bytes = _encode_webp(canvas, quality=88)
     return {
         "width": canvas.width,
         "height": canvas.height,
-        "panelCount": 3,
-        "dividerBands": [[d1_lo, d1_hi], [d2_lo, d2_hi]],
+        "panelCount": len(panels),
+        "dividerBands": divider_bands,
         "webpBase64": base64.b64encode(webp_bytes).decode("ascii"),
     }
 

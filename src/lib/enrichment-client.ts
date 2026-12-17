@@ -103,10 +103,43 @@ export function getEnrichmentWorkerUrl(): string {
     : "http://127.0.0.1:8090";
 }
 
-export async function checkEnrichmentWorkerHealth(): Promise<EnrichmentWorkerHealth> {
-  const workerUrl = getEnrichmentWorkerUrl();
+const WORKER_HEALTH_INFLIGHT_GLOBAL = "__heimdallWorkerHealthInFlight";
+const WORKER_HEALTH_CACHE_GLOBAL = "__heimdallWorkerHealthCache";
+const WORKER_HEALTH_CACHE_TTL_MS = 3000;
+const WORKER_HEALTH_TIMEOUT_MS = 4000;
+
+function getWorkerHealthInFlightMap(): Map<string, Promise<EnrichmentWorkerHealth>> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, Promise<EnrichmentWorkerHealth>> | undefined
+  >;
+  if (!g[WORKER_HEALTH_INFLIGHT_GLOBAL]) {
+    g[WORKER_HEALTH_INFLIGHT_GLOBAL] = new Map();
+  }
+  return g[WORKER_HEALTH_INFLIGHT_GLOBAL]!;
+}
+
+function getWorkerHealthCacheMap(): Map<
+  string,
+  { health: EnrichmentWorkerHealth; expiresAt: number }
+> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, { health: EnrichmentWorkerHealth; expiresAt: number }> | undefined
+  >;
+  if (!g[WORKER_HEALTH_CACHE_GLOBAL]) {
+    g[WORKER_HEALTH_CACHE_GLOBAL] = new Map();
+  }
+  return g[WORKER_HEALTH_CACHE_GLOBAL]!;
+}
+
+async function probeWorkerHealthOnce(
+  workerUrl: string,
+  timeoutMs: number
+): Promise<{ health: EnrichmentWorkerHealth; aborted: boolean; elapsedMs: number }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
+  const startedAt = Date.now();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${workerUrl}/health`, {
       cache: "no-store",
@@ -117,32 +150,87 @@ export async function checkEnrichmentWorkerHealth(): Promise<EnrichmentWorkerHea
     };
     if (!res.ok || !json.ok) {
       return {
-        ok: false,
-        workerUrl,
-        error: json.detail || json.error || `Worker returned HTTP ${res.status}`,
+        health: {
+          ok: false,
+          workerUrl,
+          error: json.detail || json.error || `Worker returned HTTP ${res.status}`,
+        },
+        aborted: false,
+        elapsedMs: Date.now() - startedAt,
       };
     }
     return {
-      ok: true,
-      workerUrl,
-      onnxEnabled: Boolean(json.onnxEnabled),
-      onnxLoaded: Boolean(json.onnxLoaded),
-      modelName: json.modelName,
-      idleUnloadSec: json.idleUnloadSec,
+      health: {
+        ok: true,
+        workerUrl,
+        onnxEnabled: Boolean(json.onnxEnabled),
+        onnxLoaded: Boolean(json.onnxLoaded),
+        modelName: json.modelName,
+        idleUnloadSec: json.idleUnloadSec,
+      },
+      aborted: false,
+      elapsedMs: Date.now() - startedAt,
     };
   } catch (err) {
+    const aborted = err instanceof Error && err.name === "AbortError";
     return {
-      ok: false,
-      workerUrl,
-      error:
-        err instanceof Error
-          ? err.name === "AbortError"
-            ? "Enrichment worker health check timed out"
-            : err.message
-          : "Enrichment worker unreachable",
+      health: {
+        ok: false,
+        workerUrl,
+        error: aborted
+          ? "Enrichment worker health check timed out"
+          : err instanceof Error
+            ? err.message
+            : "Enrichment worker unreachable",
+      },
+      aborted,
+      elapsedMs: Date.now() - startedAt,
     };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+export async function checkEnrichmentWorkerHealth(opts?: {
+  bypassCache?: boolean;
+}): Promise<EnrichmentWorkerHealth> {
+  const workerUrl = getEnrichmentWorkerUrl();
+  const healthCache = getWorkerHealthCacheMap();
+  if (!opts?.bypassCache) {
+    const cached = healthCache.get(workerUrl);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.health;
+    }
+  }
+
+  const inFlight = getWorkerHealthInFlightMap();
+  const existing = inFlight.get(workerUrl);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = (async (): Promise<EnrichmentWorkerHealth> => {
+    let probe = await probeWorkerHealthOnce(workerUrl, WORKER_HEALTH_TIMEOUT_MS);
+    // Retry once if Node event-loop blocking caused the timer to fire late past the deadline.
+    if (!probe.health.ok && probe.aborted && probe.elapsedMs > WORKER_HEALTH_TIMEOUT_MS + 500) {
+      probe = await probeWorkerHealthOnce(workerUrl, WORKER_HEALTH_TIMEOUT_MS);
+    }
+    if (probe.health.ok) {
+      healthCache.set(workerUrl, {
+        health: probe.health,
+        expiresAt: Date.now() + WORKER_HEALTH_CACHE_TTL_MS,
+      });
+    }
+    return probe.health;
+  })();
+
+  inFlight.set(workerUrl, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlight.get(workerUrl) === promise) {
+      inFlight.delete(workerUrl);
+    }
   }
 }
 

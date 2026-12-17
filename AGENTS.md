@@ -24,6 +24,7 @@ For deep design specifications, read:
 ```text
 src/
 ├── middleware.ts                 # Session cookie (`heimdall_session`) + CF Access header gate
+├── instrumentation.ts            # Next.js Node boot hook -> job scheduler startup
 ├── app/
 │   ├── layout.tsx                # PWA metadata, Google Fonts <link>, dark/light init script
 │   ├── globals.css & tokens.css  # Graphic Realism tokens (Light default + Dark chassis)
@@ -32,11 +33,12 @@ src/
 │   ├── admin/page.tsx            # Multi-tenant admin console (~1.8k LOC)
 │   ├── login/page.tsx            # Session login gate
 │   ├── invite/[code]/page.tsx    # Single-use invite onboarding & style-pack selector
-│   └── api/                      # 15 route handlers:
+│   └── api/                      # 17 route handlers:
 │       ├── state/route.ts        # GET full or ?slim=1 ranked state + 5-day forecast + caches
 │       ├── actions/route.ts      # POST ~28 domain/render/calibration/config actions (~1.5k LOC)
 │       ├── admin/route.ts        # GET/POST admin governance, invites, global policies & security
 │       ├── auth/                 # login, logout, me, change-password, invite-info, redeem-invite
+│       ├── jobs/                 # GET /api/jobs & POST /api/jobs/[id] (cancel, retry, resume)
 │       ├── media/[...slug]/      # Authenticated tenant-scoped media streaming (ETag + private cache)
 │       ├── upload/route.ts       # Single garment upload (magic-byte validated)
 │       ├── enrichment/route.ts   # Bulk ZIP/multi-photo enrichment jobs & Vision Re-Tag Queue
@@ -45,7 +47,7 @@ src/
 │       └── logs/route.ts         # Scoped JSONL + OpenSearch log viewer & probe/backfill
 ├── components/                   # 16 client views; largest: ClosetAndSimulator (~2.3k), ControlPlaneView (~1.6k)
 │   └── HeimdallLoader.tsx        # 4-tier loading architecture + bottom-right CompletionTicket dock
-└── lib/                          # 25 domain modules (~17.8k LOC):
+└── lib/                          # 27 domain modules:
     ├── tenant-context.ts         # AsyncLocalStorage tenant binding (`runWithTenant`)
     ├── auth.ts                   # `system/users.db`, scryptSync, cookies, invites, rate limits, CAS quotas
     ├── config.ts                 # Zod-validated per-tenant `config.json` & `system/global_config.json`
@@ -59,20 +61,47 @@ src/
     ├── weather.ts                # 3-slice Open-Meteo commute forecast cache
     ├── lookbook-gen.ts           # Live gateway (`cli_proxy_api` / `gemini_direct`) & BYOK resolution
     ├── triptych-baker.ts         # Submodular MMU selector, recipe composer, seam slicer, CAS credit refund
-    ├── bake-queue.ts             # Persistent lookbook bake queue (`bake_queue.json`)
+    ├── job-queue.ts & job-handlers.ts # SQLite `system/jobs.db` background queue, leases, pools & handlers
+    ├── bake-queue.ts             # Persistent lookbook bake queue (SQLite `bake_queue` table)
     ├── antigravity-bridge.ts     # $0 Antigravity ConversationService worker bridge & drop ingestion
     ├── antigravity-security.ts   # Prompt sanitization, nonce delimiters, safe command builder
     ├── enrichment-client.ts, enrichment-jobs.ts, garment-tagger.ts, retag-queue.ts
     └── logger.ts, opensearch-sink.ts, url-router.ts, types.ts
 services/enrichment-worker/       # FastAPI CV worker: /health, /admin/unload-model, /normalize-batch,
                                   # /segment-and-oklch, /slice-triptych, /compose-triptych-recipe
-scripts/                          # verify-*.mjs, save-baked-lookbook.mjs, migrate-to-multiuser.mjs,
+tests/                            # Built-in `node:test` suites (`helpers/`, `lib/`, `api/`,
+                                  # `middleware-and-instrumentation.test.ts`, `design-system.test.ts`)
+tsconfig.test.json                # CommonJS test compiler config targeting `.test-dist/`
+scripts/                          # run-tests.mjs, verify-*.mjs, save-baked-lookbook.mjs, migrate-to-multiuser.mjs,
                                   # backup/restore/sync/hydrate-state-from-r2.sh, git-hooks/pre-push
 infra/                            # terraform/ (OpenTofu), ansible/ (prod/uat/ci), uat/ (Lima+act), opensearch/
 data/                             # Gitignored runtime state: system/, users/<slug>/, cache/media/, models/
 ```
 
 ## 3. Non-Negotiable Architecture & Security Invariants
+
+- **Tests Required With Every Change (Mandatory):**
+  - Every code change (feature, bug fix, refactor, security hardening, API route, UI invariant/logic change, schema/config change, script, or worker endpoint) **must** update existing automated tests—or create new test files/cases where no corresponding coverage exists—covering happy paths, edge cases, and failure/auth/tenant-isolation boundaries in the same change.
+  - Do not consider a task complete without updating/creating the relevant tests and running `npm test` (plus `npm run test:all` for cross-cutting, job-queue, style-pack, or security changes; `npm run test:worker` when editing `services/enrichment-worker/`; `npx tsc --noEmit`; and the applicable Section 5 syntax/validation checks for Compose, Terraform, Ansible/Vault, or shell scripts).
+  - For bug fixes, add a regression test reproducing the bug (or flip an existing `// TODO(bug):` characterization test to assert the fixed behavior).
+  - Put Node/TypeScript unit and route-integration tests under `tests/` (`*.test.ts`, using `node:test`, `node:assert/strict`, and `tests/helpers/env.ts`), Python CV worker tests in `services/enrichment-worker/test_worker.py` (offline, runnable with `DISABLE_ONNX=1`), and update the corresponding `scripts/verify-*.mjs` script when changing a verified contract. Tests must be 100% self-contained: use an isolated temp `HEIMDALL_DATA_DIR`, never touch live `./data/`, never perform live network calls (stub `globalThis.fetch` or bind a local `127.0.0.1:0` server), set `HEIMDALL_DISABLE_JOB_WORKER=1` unless explicitly testing worker execution, and tear down DB handles, `globalThis` singletons, timers, and env vars in `afterEach`/`finally`.
+  - New API routes under `src/app/api/` must include route tests for `401` unauthenticated, `403` RBAC / cross-tenant isolation, invalid input, and happy path (`tests/design-system.test.ts` checks auth/tenant wrapper presence).
+  - Only strictly doc-only, comment-only, or pure visual copy changes may omit test additions or updates, and the final summary must explicitly state why.
+
+- **Documentation Required With Every Change (Mandatory):**
+  - Every change that adds, alters, or removes user-facing behavior, API routes/actions, schemas, config keys/defaults, worker endpoints, scripts, UI design primitives, architecture/topology, invariants, backlog/audit status, or infra/deployment workflows **must** update the corresponding documentation—or create a new doc under `docs/` when introducing a substantial new subsystem, architecture spec, or runbook with no existing home—in the same change.
+  - Do not consider a task complete until you have checked whether documentation is affected and updated or created it alongside the code and tests. When a change needs no doc updates (e.g., purely internal refactor, test-only change, or bug fix restoring already-documented behavior), explicitly state in the final summary that no docs were updated and why.
+  - Update the matching source(s) of truth rather than creating duplicate docs (and never put secrets in tracked docs or commit gitignored `docs/ENVIRONMENTS_CHEATSHEET.md`):
+    - `README.md` — product overview, user-facing features, setup, and architecture diagram (regenerate `docs/assets/architecture-{dark,light}.svg` with `node scripts/generate-architecture-diagram.mjs` and verify via `--check` when topology shown there or the generator changes).
+    - `docs/HIGH_LEVEL_DESIGN.md` — topology, sequences, and security model.
+    - `docs/LOW_LEVEL_DESIGN.md` — schemas, scoring math, state machines, config contracts, worker contracts, and API reference.
+    - `docs/DESIGN_SYSTEM.md` — UI tokens, visual rules, layout constraints, and reusable design primitives.
+    - `docs/MULTI_USER_AND_ENRICHMENT_PLAN.md` — tenancy, R2 MediaStore, enrichment, and triptych blueprint.
+    - `docs/VPS_DEPLOYMENT.md` — VPS bootstrap, Docker, Cloudflare Tunnel, OpenTofu/Ansible, and R2 backups (and `infra/opensearch/README.md` for OpenSearch changes).
+    - `docs/ROADMAP_AND_BACKLOG.md` — shipped releases, roadmap, and `HD-*` backlog items (plus any relevant active plan doc under `docs/`).
+    - `findings.md` — audit findings (`[C-*]`, `[H-*]`, etc.), syncing `AGENTS.md` Section 7 whenever a listed open risk or idle flag changes.
+    - `AGENTS.md` — repository map paths/counts, invariants, verification commands, and deployment guardrails whenever routes, modules, scripts, docs, or conventions change.
+  - Keep docs accurate and concise: match existing conventions, remove stale paths/symbols/counts/config keys, and link any newly created doc under `docs/` from `AGENTS.md` (and `README.md` if user-facing).
 
 - **Zero-`.env` Runtime Configuration:**
   - Do not introduce `.env` files for application or VPS configuration. All runtime settings and secrets live in `./data/system/global_config.json`, `./data/system/secrets.local.json`, `./data/users/<slug>/config.json`, and `./data/users/<slug>/secrets.local.json` (plus Ansible Vault for IaC).
@@ -145,23 +174,34 @@ Read `docs/DESIGN_SYSTEM.md` before building new views or refactoring `src/app/p
 
 ## 5. Development & Verification Commands
 
-`package.json` has `dev`, `build`, and `start` (no `npm test` script yet). All `scripts/verify-*.mjs` scripts run against isolated temp directories and do not mutate `./data/`.
+`package.json` runs Node `22+` scripts with `NODE_OPTIONS='--no-warnings'` and wires the zero-dependency `node:test` runner (`scripts/run-tests.mjs` + `tsconfig.test.json`). All `tests/` suites and self-contained `scripts/verify-*.mjs` scripts run against isolated temp directories and never mutate `./data/`.
 
 ```bash
 # TypeScript & production build (matches CI)
-npx tsc --noEmit
+npm run typecheck                  # or: npx tsc --noEmit
 DOCKER_BUILD=1 npm run build
 
-# Isolated Node verification suites
+# Automated test suites (Node built-in node:test + tsc; zero extra npm deps)
+npm test                           # Compile & run all tests/**/*.test.ts
+npm test -- tests/lib/auth.test.ts # Filter to matching test file(s)
+npm run test:coverage              # Run tests/**/*.test.ts with experimental V8 coverage
+npm run test:verify                # Run self-contained scripts/verify-{style-packs,antigravity-security,job-queue}.mjs
+npm run test:all                   # Full CI Node gate: npm test + npm run test:verify
+npm run test:worker                # Python CV worker pytest suite (requires worker venv + pytest + httpx)
+
+# Self-contained CI verification suites (also run by `npm run test:all` & CI `verify-web`)
 node scripts/verify-style-packs.mjs
 node scripts/verify-antigravity-security.mjs
-node scripts/verify-parity.mjs
+node scripts/verify-job-queue.mjs
+
+# Local `./data/`-backed E2E & parity suites (require live `./data/`;
+# verify-multitenant/enrichment/triptych also require `.next` build;
+# verify-enrichment/triptych also require a Python worker venv via HEIMDALL_PYTHON_BIN)
+node scripts/verify-parity.mjs --capture /tmp/heimdall-parity.json
+node scripts/verify-parity.mjs --compare /tmp/heimdall-parity.json
 node scripts/verify-multitenant.mjs
 node scripts/verify-enrichment.mjs
 node scripts/verify-triptych.mjs
-
-# Python CV worker tests (run inside worker venv with requirements.txt + pytest + httpx)
-DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/test_worker.py
 
 # IaC, Compose, Vault & shell syntax gates
 docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
@@ -190,8 +230,8 @@ git diff --name-only -- 'src/**/*.tsx' 'src/**/*.css' | xargs -r grep -nE 'round
 
 ## 7. Known Open Risks & Undeveloped Flags
 
-Before starting larger changes, check `findings.md` (comprehensive audit across app, worker, and IaC; `[C-01]` is fixed in `fdab52a` and `[C-03]` hardening is in progress):
+Before starting larger changes, check `findings.md` (comprehensive audit across app, worker, and IaC; `[C-01]` `fdab52a`, `[C-03]` `a51ea41`, `[C-04]` `ecfd396`, and `[C-06]` `0f654bb` are fixed):
 
-- **Key open criticals:** `[C-02]` EXIF-sort index scramble in `retag-queue.ts`/`pipeline.py`, `[C-04]` missing `.dockerignore`, `[C-05]` R2 sync wipe risk in `migrate-to-multiuser.mjs`, `[C-06]`/`[C-07]` root containers vs WAL backup/secret mount, `[C-08]`–`[C-10]` OpenSSH/CI/OpenTofu hardening.
+- **Key open criticals:** `[C-02]` EXIF-sort index scramble in `retag-queue.ts`/`pipeline.py`, `[C-05]` R2 sync wipe risk in `migrate-to-multiuser.mjs`, `[C-07]` worker root + full `./data/system` mount, `[C-08]`–`[C-10]` OpenSSH/CI/OpenTofu hardening.
 - **Idle config flags (v1.6 backlog):** `features.nightlyPreRender`, `features.morningPushBriefing`, and `features.calendarAutoOccasion` exist in `config.json` and UI, but their background scheduler/dispatcher (`HD-001`–`HD-003`) is not yet implemented.
 - **Large files:** `src/app/page.tsx`, `src/components/ClosetAndSimulator.tsx`, `src/app/admin/page.tsx`, `src/lib/engine.ts`, and `src/app/api/actions/route.ts` are large (~1.5k–2.4k LOC); make targeted, well-scoped edits and avoid unrelated churn.

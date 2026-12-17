@@ -28,6 +28,7 @@ interface StarterTriptychPanelProps {
   onLookbooksGenerated?: () => Promise<void>;
   onOpenCalibrator?: (lane?: CalibrationLaneId) => void;
   onViewWardrobe?: () => void;
+  onPackEligibilityChange?: (eligible: boolean) => void;
 }
 
 const LANE_SHORT_LABELS: Record<StyleLaneId, string> = {
@@ -44,6 +45,7 @@ export function StarterTriptychPanel({
   onLookbooksGenerated,
   onOpenCalibrator,
   onViewWardrobe,
+  onPackEligibilityChange,
 }: StarterTriptychPanelProps) {
   const { openLightbox } = useImageLightbox();
 
@@ -64,33 +66,53 @@ export function StarterTriptychPanel({
   const isRunning =
     activeJob?.status === "queued" || activeJob?.status === "running";
   const stateReqSeqRef = useRef(0);
+  const packEligibilityCbRef = useRef(onPackEligibilityChange);
+  packEligibilityCbRef.current = onPackEligibilityChange;
 
   const fetchTriptychState = useCallback(
-    async (count = tripletCount) => {
+    async (
+      count = tripletCount,
+      opts?: { includePreview?: boolean; signal?: AbortSignal }
+    ) => {
       const seq = ++stateReqSeqRef.current;
+      const includePreview = opts?.includePreview !== false;
+      let aborted = false;
       try {
-        const res = await fetch(`/api/triptych?triplets=${count}`, {
-          cache: "no-store",
-        });
+        const res = await fetch(
+          `/api/triptych?triplets=${count}${includePreview ? "" : "&preview=0"}`,
+          {
+            cache: "no-store",
+            signal: opts?.signal,
+          }
+        );
         if (res.status === 401) {
           window.location.assign("/login");
           return;
         }
-        if (!res.ok) return;
+        if (!res.ok) {
+          packEligibilityCbRef.current?.(false);
+          return;
+        }
         const data = await res.json().catch(() => null);
         if (seq !== stateReqSeqRef.current) return;
         if (data?.ok) {
           setWorkerHealth(data.workerHealth || null);
           setHasProfileRef(Boolean(data.hasProfileRef));
+          packEligibilityCbRef.current?.(Boolean(data.canPackBakeQueue));
           setQuota(data.quota || null);
-          setPreview(data.preview || null);
+          if (includePreview) {
+            setPreview(data.preview || null);
+          }
           const nextJobs: TriptychJobRecord[] = Array.isArray(data.jobs) ? data.jobs : [];
           setJobs(nextJobs);
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          aborted = true;
+        }
         // ignore transient poll error
       } finally {
-        if (seq === stateReqSeqRef.current) {
+        if (!aborted && seq === stateReqSeqRef.current) {
           setLoading(false);
         }
       }
@@ -99,18 +121,42 @@ export function StarterTriptychPanel({
   );
 
   useEffect(() => {
-    void fetchTriptychState(tripletCount);
+    const controller = new AbortController();
+    void fetchTriptychState(tripletCount, {
+      includePreview: true,
+      signal: controller.signal,
+    });
+    return () => controller.abort();
   }, [fetchTriptychState, tripletCount, refreshVersion]);
 
   useEffect(() => {
     if (!isRunning) return;
-    const timer = setInterval(() => {
-      void fetchTriptychState(tripletCount);
-    }, 1600);
-    return () => clearInterval(timer);
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let pollController: AbortController | null = null;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      timeoutId = setTimeout(async () => {
+        if (cancelled) return;
+        pollController = new AbortController();
+        await fetchTriptychState(tripletCount, {
+          includePreview: false,
+          signal: pollController.signal,
+        });
+        scheduleNext(2500);
+      }, delayMs);
+    };
+
+    scheduleNext(2000);
+    return () => {
+      cancelled = true;
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      pollController?.abort();
+    };
   }, [isRunning, fetchTriptychState, tripletCount]);
 
-  // Trigger parent refresh when active job transitions to completed
+  // Trigger parent refresh and reload preview when active job transitions to completed or quota_paused
   const prevStatusRef = React.useRef<string | undefined>(activeJob?.status);
   useEffect(() => {
     const prev = prevStatusRef.current;
@@ -120,9 +166,10 @@ export function StarterTriptychPanel({
       (prev === "queued" || prev === "running") &&
       (cur === "completed" || cur === "quota_paused")
     ) {
+      void fetchTriptychState(tripletCount, { includePreview: true });
       void onLookbooksGenerated?.();
     }
-  }, [activeJob?.status, onLookbooksGenerated]);
+  }, [activeJob?.status, fetchTriptychState, tripletCount, onLookbooksGenerated]);
 
   async function handleProfilePhotoUpload(file: File | null) {
     if (!file) return;
@@ -198,7 +245,7 @@ export function StarterTriptychPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "bake_queue_triplet",
-          useProfileRef: hasProfileRef ? useProfileRef : false,
+          useProfileRef,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -220,6 +267,7 @@ export function StarterTriptychPanel({
   async function handleResumeJob(jobId: string) {
     setSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await fetch("/api/triptych", {
         method: "POST",
@@ -231,7 +279,14 @@ export function StarterTriptychPanel({
         setError(data?.error || "Could not resume triptych job.");
         return;
       }
-      await fetchTriptychState(tripletCount);
+      if (data.job) {
+        setJobs((prev) => [data.job, ...prev.filter((j) => j.jobId !== data.job.jobId)]);
+        setNotice(
+          `Resuming triptych job (${data.job.completedTriplets}/${data.job.totalTriplets} completed)...`
+        );
+      } else {
+        await fetchTriptychState(tripletCount, { includePreview: false });
+      }
     } catch {
       setError("Network error resuming triptych job.");
     } finally {
@@ -244,7 +299,8 @@ export function StarterTriptychPanel({
     (activeJob.status === "running" ||
       activeJob.status === "queued" ||
       activeJob.status === "completed" ||
-      activeJob.status === "quota_paused")
+      activeJob.status === "quota_paused" ||
+      activeJob.status === "failed")
       ? activeJob.triplets
       : preview?.triplets || [];
 
@@ -429,6 +485,20 @@ export function StarterTriptychPanel({
               OK // {notice}
             </div>
           )}
+          {activeJob &&
+            (activeJob.status === "failed" || activeJob.status === "quota_paused") &&
+            activeJob.error && (
+              <div
+                className={
+                  activeJob.status === "failed"
+                    ? "border border-[var(--signal-crimson)] bg-[var(--bg-void)] px-3 py-2 text-xs text-[var(--signal-crimson)]"
+                    : "border border-[var(--signal-orange)] bg-[var(--bg-void)] px-3 py-2 text-xs text-[var(--signal-orange)]"
+                }
+              >
+                {activeJob.status === "failed" ? "JOB FAILED // " : "JOB PAUSED // "}
+                {activeJob.error}
+              </div>
+            )}
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -491,7 +561,7 @@ export function StarterTriptychPanel({
                 preview.tripletCount === 0) && (
                 <div className="text-[0.6875rem] text-[var(--signal-orange)]">
                   {!workerHealth?.ok
-                    ? "CV Slicer sidecar (:8090) is offline — start enrichment-worker to bake triptychs."
+                    ? `CV Slicer sidecar (:8090) is offline — start enrichment-worker to bake triptychs.${workerHealth?.error ? ` (${workerHealth.error})` : ""}`
                     : quota && !quota.canRender
                       ? quota.blockedReason || "0 shared credits remaining today (or configure BYOK in Settings)."
                       : "Requires at least 3 combinable outfits (Top/One-Piece + Bottom + Footwear) in your closet — commit a batch or run Vision Re-Tag first."}
@@ -543,6 +613,12 @@ export function StarterTriptychPanel({
                         : ""}
                     </span>
                   </div>
+
+                  {triplet.error && (
+                    <div className="px-3 py-1.5 border-b border-[var(--border-grid)] bg-[var(--bg-void)] text-[0.6875rem] text-[var(--signal-crimson)]">
+                      ERR // {triplet.error}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-[1px] bg-[var(--border-grid)]">
                     {triplet.panels.map((panel) => (

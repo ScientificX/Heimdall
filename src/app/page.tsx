@@ -45,6 +45,7 @@ import type {
   Garment,
   InstancePolicySummary,
   LaundryState,
+  PublicJobSummary,
   ScoredOutfit,
   VisionRetagQueueState,
 } from "@/lib/types";
@@ -107,6 +108,9 @@ export default function HomePage() {
     total: number;
     activeHash?: string;
   } | null>(null);
+  const [activeFlushJobId, setActiveFlushJobId] = useState<string | null>(null);
+  const flushLastRenderedRef = useRef<number>(0);
+  const flushStartedAtRef = useRef<number>(0);
   const [tickets, setTickets] = useState<CompletionTicket[]>([]);
   const ticketSeqRef = useRef(0);
   const [state, setState] = useState<AppStatePayload | null>(null);
@@ -544,6 +548,198 @@ export default function HomePage() {
     }, 5000);
     return () => clearInterval(timer);
   }, [hasRunningJobs, fetchFullState, notify]);
+
+  const isAdminUser = state?.currentUser?.role === "admin";
+
+  useEffect(() => {
+    if (!state?.currentUser?.id) return;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    fetch("/api/jobs?type=bake_queue.flush&status=active&limit=1", {
+      cache: "no-store",
+      signal: ctrl.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.ok || !Array.isArray(data.jobs)) return;
+        const job = (data.jobs as PublicJobSummary[]).find(
+          (j) => j.status === "queued" || j.status === "running"
+        );
+        if (!job) return;
+        const resObj = (job.result || {}) as {
+          renderedCount?: number;
+          activeHash?: string | null;
+        };
+        flushLastRenderedRef.current = Number(resObj.renderedCount || 0);
+        flushStartedAtRef.current = job.startedAtMs || job.createdAtMs || Date.now();
+        setActiveFlushJobId(job.id);
+        setFlushingProgress({
+          done: job.progressDone,
+          total: Math.max(1, job.progressTotal),
+          activeHash: typeof resObj.activeHash === "string" ? resObj.activeHash : undefined,
+        });
+      })
+      .catch(() => {
+        // Ignore transient poll error
+      });
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [state?.currentUser?.id]);
+
+  useEffect(() => {
+    if (!activeFlushJobId) return;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let ctrl: AbortController | null = null;
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      ctrl?.abort();
+      ctrl = new AbortController();
+      try {
+        const res = await fetch("/api/jobs?type=bake_queue.flush&limit=5", {
+          cache: "no-store",
+          signal: ctrl.signal,
+        });
+        if (res.status === 401) {
+          if (typeof window !== "undefined") window.location.assign("/login");
+          return;
+        }
+        if (!res.ok) {
+          if (!cancelled && !(typeof document !== "undefined" && document.hidden)) {
+            timerId = setTimeout(() => void pollOnce(), 2000);
+          }
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (cancelled || !data?.ok || !Array.isArray(data.jobs)) return;
+        const job = (data.jobs as PublicJobSummary[]).find((j) => j.id === activeFlushJobId);
+        if (!job) {
+          setActiveFlushJobId(null);
+          setFlushingProgress(null);
+          return;
+        }
+
+        const resObj = (job.result || {}) as {
+          requestedCount?: number;
+          renderedCount?: number;
+          failedCount?: number;
+          activeHash?: string | null;
+          stoppedReason?: string;
+          failed?: Array<{ reason?: string }>;
+        };
+        const renderedCount = Number(resObj.renderedCount || 0);
+        const failedCount = Number(resObj.failedCount || 0);
+        const requestedTotal = Math.max(
+          1,
+          Number(resObj.requestedCount || job.progressTotal || 1)
+        );
+
+        if (job.status === "queued" || job.status === "running") {
+          setFlushingProgress({
+            done: job.progressDone,
+            total: requestedTotal,
+            activeHash: typeof resObj.activeHash === "string" ? resObj.activeHash : undefined,
+          });
+          if (renderedCount > flushLastRenderedRef.current) {
+            flushLastRenderedRef.current = renderedCount;
+            mutationEpochRef.current += 1;
+            clientCacheRef.current.clear();
+            void fetchFullState();
+          }
+          if (!cancelled && !(typeof document !== "undefined" && document.hidden)) {
+            timerId = setTimeout(() => void pollOnce(), 2000);
+          }
+          return;
+        }
+
+        setActiveFlushJobId(null);
+        setFlushingProgress(null);
+        mutationEpochRef.current += 1;
+        clientCacheRef.current.clear();
+        await fetchFullState();
+
+        const flushElapsed = Math.max(0, Date.now() - flushStartedAtRef.current);
+        const lastError =
+          job.errorMessage ||
+          resObj.stoppedReason ||
+          resObj.failed?.[0]?.reason ||
+          "Could not flush bake queue via Gateway.";
+
+        if (job.status === "completed" && renderedCount > 0 && failedCount === 0) {
+          notify(`Rendered ${renderedCount}/${requestedTotal} queued looks via Gateway!`, {
+            tone: "done",
+            category: "BAKE",
+            durationMs: flushElapsed,
+          });
+        } else if (renderedCount > 0) {
+          notify(
+            `Rendered ${renderedCount}/${requestedTotal} looks (${lastError || "remaining stayed queued"})`,
+            {
+              tone: "queued",
+              category: "BAKE",
+              durationMs: flushElapsed,
+            }
+          );
+        } else if (job.status === "cancelled") {
+          notify("Bake queue flush cancelled.", {
+            tone: "queued",
+            category: "BAKE",
+            durationMs: flushElapsed,
+          });
+        } else {
+          const canInspect = isAdminUser && Boolean(job.traceId);
+          notify(lastError, {
+            tone: "fault",
+            category: "BAKE",
+            durationMs: flushElapsed,
+            actionLabel: canInspect ? "Inspect Trace" : undefined,
+            onAction: canInspect
+              ? () =>
+                  window.location.assign(
+                    `/admin?tab=observability&trace=${encodeURIComponent(job.traceId)}`
+                  )
+              : undefined,
+          });
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        if (!cancelled && !(typeof document !== "undefined" && document.hidden)) {
+          timerId = setTimeout(() => void pollOnce(), 2000);
+        }
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (cancelled) return;
+      if (document.hidden) {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        ctrl?.abort();
+      } else {
+        if (timerId !== null) clearTimeout(timerId);
+        timerId = setTimeout(() => void pollOnce(), 200);
+      }
+    };
+
+    timerId = setTimeout(() => void pollOnce(), 2000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      cancelled = true;
+      if (timerId !== null) clearTimeout(timerId);
+      ctrl?.abort();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [activeFlushJobId, fetchFullState, isAdminUser, notify]);
 
   const autoRelaxedCasualRef = useRef(false);
   useEffect(() => {
@@ -1047,7 +1243,10 @@ export default function HomePage() {
     }
   };
 
-  const handleFlushBakeQueue = async (hashes?: string[]) => {
+  const handleFlushBakeQueue = async (
+    hashes?: string[],
+    opts?: { packMode?: "auto" | "singles" }
+  ) => {
     const flushStarted = Date.now();
     if (resolvedImgenEngine === "antigravity_direct") {
       const res = await postAction(
@@ -1091,103 +1290,98 @@ export default function HomePage() {
         : state.bakeQueue || [];
     if (targets.length === 0) return;
 
-    let renderedCount = 0;
-    let failedCount = 0;
-    let lastError = "";
-    let lastTraceId = "";
-    let redirecting = false;
+    const clientTraceId = `tr_${Date.now().toString(36)}_${Math.random()
+      .toString(16)
+      .slice(2, 6)
+      .padEnd(4, "0")}`;
 
     try {
-      for (let idx = 0; idx < targets.length; idx += 1) {
-        const item = targets[idx];
-        setFlushingProgress({
-          done: idx,
-          total: targets.length,
-          activeHash: item.signatureHash,
-        });
-        const clientTraceId = `tr_${Date.now().toString(36)}_${Math.random()
-          .toString(16)
-          .slice(2, 6)
-          .padEnd(4, "0")}`;
-        lastTraceId = clientTraceId;
-        const res = await fetch("/api/actions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Heimdall-Trace-Id": clientTraceId,
-          },
-          body: JSON.stringify({
-            action: "flush_bake_queue",
-            signatureHashes: [item.signatureHash],
-          }),
-        });
-        if (res.status === 401) {
-          redirecting = true;
-          if (typeof window !== "undefined") window.location.assign("/login");
-          return;
-        }
-        const data = await res.json().catch(() => ({}));
-        lastTraceId = String(data?.traceId || clientTraceId);
-        if (Array.isArray(data?.bakeQueue)) {
-          setState((prev) => (prev ? { ...prev, bakeQueue: data.bakeQueue } : prev));
-        }
-        if (data?.ok && data?.engine === "antigravity_direct") {
-          const count = Array.isArray(data?.job?.signatureHashes)
-            ? data.job.signatureHashes.length
-            : 1;
-          notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`, {
-            tone: "queued",
-            category: "BAKE",
-            durationMs: Date.now() - flushStarted,
-          });
-          return;
-        }
-        if (data?.ok) {
-          renderedCount += Number(data.renderedCount || 1);
-        } else {
-          failedCount += Number(data.failedCount || 1);
-          lastError = String(data?.reason || data?.error || `HTTP ${res.status}`);
-          if (data?.fatal) break;
-        }
-      }
-    } finally {
-      setFlushingProgress(null);
-      if (!redirecting) {
-        mutationEpochRef.current += 1;
-        clientCacheRef.current.clear();
-        await fetchFullState();
-      }
-    }
-
-    const flushElapsed = Date.now() - flushStarted;
-    if (renderedCount > 0 && failedCount === 0) {
-      notify(`Rendered ${renderedCount}/${targets.length} queued looks via Gateway!`, {
-        tone: "done",
-        category: "BAKE",
-        durationMs: flushElapsed,
+      const res = await fetch("/api/actions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Heimdall-Trace-Id": clientTraceId,
+        },
+        body: JSON.stringify({
+          action: "flush_bake_queue",
+          ...(hashes && hashes.length > 0 ? { signatureHashes: hashes } : {}),
+          ...(opts?.packMode ? { packMode: opts.packMode } : {}),
+        }),
       });
-    } else if (renderedCount > 0) {
-      notify(
-        `Rendered ${renderedCount}/${targets.length} looks (${lastError || "remaining stayed queued"})`,
-        {
+      if (res.status === 401) {
+        if (typeof window !== "undefined") window.location.assign("/login");
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      const effectiveTraceId = String(data?.traceId || clientTraceId);
+
+      if (data?.ok && data?.engine === "antigravity_direct") {
+        const count = Array.isArray(data?.job?.signatureHashes)
+          ? data.job.signatureHashes.length
+          : 1;
+        notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`, {
           tone: "queued",
           category: "BAKE",
-          durationMs: flushElapsed,
-        }
-      );
-    } else {
-      const canInspect = isAdmin && Boolean(lastTraceId);
-      notify(lastError || "Could not flush bake queue via Gateway.", {
+          durationMs: Date.now() - flushStarted,
+        });
+        await fetchFullState();
+        return;
+      }
+
+      if (!res.ok || !data?.ok || !data?.job) {
+        const errMsg = String(data?.reason || data?.error || `HTTP ${res.status}`);
+        const canInspect = isAdmin && Boolean(effectiveTraceId);
+        notify(errMsg, {
+          tone: "fault",
+          category: "BAKE",
+          durationMs: Date.now() - flushStarted,
+          actionLabel: canInspect ? "Inspect Trace" : undefined,
+          onAction: canInspect
+            ? () =>
+                window.location.assign(
+                  `/admin?tab=observability&trace=${encodeURIComponent(effectiveTraceId)}`
+                )
+            : undefined,
+        });
+        return;
+      }
+
+      const job = data.job as PublicJobSummary;
+      const resObj = (job.result || {}) as {
+        renderedCount?: number;
+        activeHash?: string | null;
+      };
+      flushLastRenderedRef.current = Number(resObj.renderedCount || 0);
+      flushStartedAtRef.current = flushStarted;
+      setActiveFlushJobId(job.id);
+      setFlushingProgress({
+        done: job.progressDone,
+        total: Math.max(1, job.progressTotal || targets.length),
+        activeHash:
+          typeof resObj.activeHash === "string"
+            ? resObj.activeHash
+            : targets[0]?.signatureHash,
+      });
+      const packSum = data.packSummary as
+        | { mode?: string; tripletCount?: number; singleCount?: number; estimatedCredits?: number }
+        | undefined;
+      const queuedMsg = data.deduplicated
+        ? "Gateway bake-queue flush already in progress..."
+        : packSum?.mode === "packed" && (packSum.tripletCount || 0) > 0
+          ? `Packed ${targets.length} looks -> ${packSum.tripletCount} triptych(s)${
+              (packSum.singleCount || 0) > 0 ? ` + ${packSum.singleCount} single(s)` : ""
+            } (${packSum.estimatedCredits} credit${packSum.estimatedCredits === 1 ? "" : "s"})!`
+          : `Queued ${targets.length} look${targets.length === 1 ? "" : "s"} for Gateway flush!`;
+      notify(queuedMsg, {
+        tone: "queued",
+        category: "BAKE",
+        durationMs: Date.now() - flushStarted,
+      });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not enqueue bake queue flush.", {
         tone: "fault",
         category: "BAKE",
-        durationMs: flushElapsed,
-        actionLabel: canInspect ? "Inspect Trace" : undefined,
-        onAction: canInspect
-          ? () =>
-              window.location.assign(
-                `/admin?tab=observability&trace=${encodeURIComponent(lastTraceId)}`
-              )
-          : undefined,
+        durationMs: Date.now() - flushStarted,
       });
     }
   };

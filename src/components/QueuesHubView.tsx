@@ -51,7 +51,7 @@ interface QueuesHubViewProps {
   onRemoveBakeQueueItem: (signatureHash?: string, clearAll?: boolean) => Promise<void>;
   onArchiveBakeQueueItem: (item: BakeQueueItem) => Promise<void>;
   onRenderBakeQueueItemLive?: (item: BakeQueueItem) => Promise<void>;
-  onFlushBakeQueue?: (hashes?: string[]) => Promise<void>;
+  onFlushBakeQueue?: (hashes?: string[], opts?: { packMode?: "auto" | "singles" }) => Promise<void>;
   onBrowseDeckCutouts?: () => void;
   onOpenLaundryHub?: () => void;
   onOpenGatewayConfig?: () => void;
@@ -119,12 +119,14 @@ export function QueuesHubView({
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [busyHash, setBusyHash] = useState<string | null>(null);
   const [flushing, setFlushing] = useState(false);
+  const [canPackBakeQueue, setCanPackBakeQueue] = useState(false);
   const [retagging, setRetagging] = useState(false);
   const [retagNotice, setRetagNotice] = useState<string | null>(null);
   const [retagError, setRetagError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retagItems = retagQueue?.items || [];
+  const isFlushing = flushing || flushingProgress !== null;
 
   useEffect(() => {
     return () => {
@@ -211,6 +213,13 @@ export function QueuesHubView({
           : "antigravity_direct";
   const canFlush =
     bakeQueue.length > 0 && (resolvedEngine === "live_gateway" ? liveGenEnabled : bridgeOnline);
+  const eveningCount = bakeQueue.filter((q) => q.dayMode === "evening_drinks").length;
+  const daylightCount = bakeQueue.length - eveningCount;
+  const packedTriplets = Math.floor(eveningCount / 3) + Math.floor(daylightCount / 3);
+  const packedSingles = (eveningCount % 3) + (daylightCount % 3);
+  const packedCredits = packedTriplets + packedSingles;
+  const packingEligible = resolvedEngine === "live_gateway" && liveGatewayReady && canPackBakeQueue;
+  const willPack = packingEligible && packedTriplets > 0;
   const hasExpiringJobs = antigravityJobs.some((j) => j.status !== "running");
 
   useEffect(() => {
@@ -237,11 +246,11 @@ export function QueuesHubView({
     }
   }
 
-  async function handleFlushAll() {
-    if (!onFlushBakeQueue || bakeQueue.length === 0 || flushing) return;
+  async function handleFlushAll(packMode?: "auto" | "singles") {
+    if (!onFlushBakeQueue || bakeQueue.length === 0 || isFlushing) return;
     setFlushing(true);
     try {
-      await onFlushBakeQueue();
+      await onFlushBakeQueue(undefined, packMode ? { packMode } : undefined);
     } finally {
       setFlushing(false);
     }
@@ -536,6 +545,7 @@ export function QueuesHubView({
             bakeQueueCount={bakeQueue.length}
             onLookbooksGenerated={onLookbooksGenerated}
             onOpenCalibrator={onOpenCalibrator}
+            onPackEligibilityChange={setCanPackBakeQueue}
           />
 
           {/* Bridge & Dispatch Control Panel */}
@@ -596,31 +606,52 @@ export function QueuesHubView({
 
                 <div className="pt-3 border-t border-[var(--border-grid)] flex flex-wrap items-center gap-2">
                   {onFlushBakeQueue && bakeQueue.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={flushing || !canFlush}
-                      onClick={handleFlushAll}
-                      className="action-cell action-cell--volt chrome-frame py-1.5 px-3 text-[0.6875rem] disabled:opacity-40"
-                    >
-                      <span>
-                        {flushing ? (
-                          <HeimdallActionBusy
-                            label={
-                              flushingProgress
-                                ? `FLUSHING ${Math.min(flushingProgress.done + 1, flushingProgress.total)}/${flushingProgress.total}`
-                                : "FLUSHING"
-                            }
-                            tone="volt"
-                          />
-                        ) : isAdmin ? (
-                          `FLUSH ALL -> ${
-                            resolvedEngine === "live_gateway" ? "GATEWAY" : "ANTIGRAVITY"
-                          } (${bakeQueue.length}) ->`
-                        ) : (
-                          `FLUSH ALL (${bakeQueue.length}) ->`
-                        )}
-                      </span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={isFlushing || !canFlush}
+                        onClick={() => handleFlushAll(willPack ? "auto" : undefined)}
+                        className="action-cell action-cell--volt chrome-frame py-1.5 px-3 text-[0.6875rem] disabled:opacity-40"
+                      >
+                        <span>
+                          {isFlushing ? (
+                            <HeimdallActionBusy
+                              label={
+                                flushingProgress
+                                  ? `FLUSHING ${Math.min(flushingProgress.done + 1, flushingProgress.total)}/${flushingProgress.total}`
+                                  : "FLUSHING"
+                              }
+                              tone="volt"
+                            />
+                          ) : willPack ? (
+                            `FLUSH ALL (${bakeQueue.length}) -> ${packedTriplets} ${
+                              packedTriplets === 1 ? "TRIPTYCH" : "TRIPTYCHS"
+                            }${
+                              packedSingles > 0
+                                ? ` + ${packedSingles} ${packedSingles === 1 ? "SINGLE" : "SINGLES"}`
+                                : ""
+                            } (${packedCredits} CR)`
+                          ) : isAdmin ? (
+                            `FLUSH ALL -> ${
+                              resolvedEngine === "live_gateway" ? "GATEWAY" : "ANTIGRAVITY"
+                            } (${bakeQueue.length}) ->`
+                          ) : (
+                            `FLUSH ALL (${bakeQueue.length}) ->`
+                          )}
+                        </span>
+                      </button>
+                      {willPack && (
+                        <button
+                          type="button"
+                          disabled={isFlushing || !canFlush}
+                          onClick={() => handleFlushAll("singles")}
+                          title="Render every queued outfit as separate 1:1 1K singles instead of 3-up 2K triptychs"
+                          className="action-cell py-1.5 px-3 text-[0.6875rem] disabled:opacity-40"
+                        >
+                          <span>FLUSH AS SINGLES</span>
+                        </button>
+                      )}
+                    </>
                   )}
                   {isAdmin && (
                     <button
@@ -654,7 +685,7 @@ export function QueuesHubView({
                   {bakeQueue.length > 0 && (
                     <button
                       type="button"
-                      disabled={busyHash !== null || flushing}
+                      disabled={busyHash !== null || isFlushing}
                       onClick={async () => {
                         setBusyHash("__clear_all__");
                         try {
@@ -669,6 +700,11 @@ export function QueuesHubView({
                     </button>
                   )}
                 </div>
+                {packingEligible && bakeQueue.length > 0 && bakeQueue.length % 3 === 2 && (
+                  <div className="text-[0.625rem] uppercase tracking-[0.08em] text-[var(--signal-cyan)] font-semibold">
+                    // ADD 1 MORE LOOK TO PACK 3-UP FOR 1 CREDIT
+                  </div>
+                )}
               </div>
             </div>
           </section>
@@ -811,7 +847,7 @@ export function QueuesHubView({
                               {canDirectRender && onRenderBakeQueueItemLive && (
                                 <button
                                   type="button"
-                                  disabled={isBaking || isBusy || flushing}
+                                  disabled={isBaking || isBusy || isFlushing}
                                   onClick={async () => {
                                     setBusyHash(item.signatureHash);
                                     try {
@@ -836,7 +872,7 @@ export function QueuesHubView({
                               )}
                               <button
                                 type="button"
-                                disabled={isBusy || flushing}
+                                disabled={isBusy || isFlushing}
                                 onClick={async () => {
                                   setBusyHash(item.signatureHash);
                                   try {

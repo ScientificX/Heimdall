@@ -94,23 +94,17 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
 
 ## System Architecture
 
-```mermaid
-flowchart LR
-  Client["Browser / Mobile PWA (Dark & Light UI)"] --> Tunnel["Cloudflare Tunnel (cloudflared)"]
-  Tunnel --> Web["Heimdall Web (Next.js 15 + React 19)"]
+<div align="center">
 
-  subgraph AppHost["Self-Hosted Runtime (Zero-.env)"]
-    Web --> AuthDB["System Auth (data/system/users.db)"]
-    Web --> TenantDB["Per-Tenant SQLite WAL (data/users/slug/)"]
-    Web --> LRU["MediaStore (128 MB RAM LRU + Disk Cache)"]
-    Web -->|"heimdall_internal"| Worker["CV Enrichment Worker (FastAPI + ONNX)"]
-  end
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+  <img src="docs/assets/architecture-dark.svg" alt="Heimdall v2.2 System Architecture and Deployment Topology — Browser and Mobile PWA clients, Cloudflare Edge, UFW zero-ingress boundary, cloudflared, Next.js 15 Heimdall container with fail-closed AsyncLocalStorage tenancy and 5-pool SQLite job scheduler, air-gapped FastAPI ONNX enrichment worker, zero-.env ./data persistence, host CLIProxyAPI, Gemini Direct failover, Antigravity Bridge, Open-Meteo, Cloudflare R2, and optional OpenSearch" width="100%" />
+</picture>
 
-  LRU <--> R2[("Cloudflare R2 Private Bucket")]
-  Web --> Weather["Open-Meteo Hourly API"]
-  Web --> Imgen["CLIProxyAPI / Gemini Direct / Antigravity Bridge"]
-  Web -.->|"Optional _bulk"| OS["OpenSearch 2.18.0 + Dashboards"]
-```
+<sub>Zero-ingress 4 GB VPS topology with strict network isolation (<code>heimdall_edge</code> + air-gapped <code>heimdall_internal</code>), fail-closed <code>runWithTenant</code> multi-tenancy, zero-<code>.env</code> <code>./data</code> state, and runtime-switchable AI/VLM gateways. Regenerate both themes with <code>node scripts/generate-architecture-diagram.mjs</code>.</sub>
+
+</div>
 
 ---
 

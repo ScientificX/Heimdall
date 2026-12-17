@@ -1,0 +1,485 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 880" width="1200" height="880" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Heimdall v2.2 System Architecture and Deployment Topology</title>
+  <desc id="arch-desc">Self-hosted multi-tenant wardrobe intelligence topology: Browser and Mobile PWA clients through Cloudflare Edge and UFW zero-ingress firewall into cloudflared (heimdall_edge), Next.js 15 Heimdall container (fail-closed AsyncLocalStorage tenancy, 17 API routes, 5-pool SQLite job queue, OKLCH engine, R2MediaStore), air-gapped FastAPI ONNX enrichment-worker (heimdall_internal), zero-.env ./data bind mount, host CLIProxyAPI with Gemini Direct failover, optional Antigravity Bridge, Open-Meteo API, private Cloudflare R2 bucket, and optional OpenSearch 2.18.</desc>
+  <defs>
+    <linearGradient id="chromeRail" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="24%" stop-color="#D6DDE6" />
+      <stop offset="47%" stop-color="#F8FAFC" />
+      <stop offset="50%" stop-color="#687282" />
+      <stop offset="70%" stop-color="#A3ACB9" />
+      <stop offset="90%" stop-color="#EDF1F7" />
+      <stop offset="100%" stop-color="#8993A2" />
+    </linearGradient>
+    <pattern id="halftone" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="1" height="1" fill="#C2C6BE" />
+      <rect x="4" y="4" width="1" height="1" fill="#C2C6BE" />
+    </pattern>
+    <pattern id="hazard" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect x="0" y="0" width="4" height="8" fill="#D91636" />
+      <rect x="4" y="0" width="4" height="8" fill="#EAEBE6" />
+    </pattern>
+  </defs>
+
+  <!-- Outer Field & Primary Chassis Perimeter -->
+  <rect x="0" y="0" width="1200" height="880" fill="#EAEBE6" />
+  <rect x="16" y="16" width="1168" height="848" fill="#EAEBE6" stroke="#090A0D" stroke-width="1.5" />
+
+  <!-- ===================================================================== -->
+  <!-- 1. MASTHEAD CHROME RAIL & SEAM STICKER                                -->
+  <!-- ===================================================================== -->
+  <rect x="16" y="16" width="1168" height="28" fill="url(#chromeRail)" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="24" y="20" width="190" height="20" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="119" y="33.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.5">SYS.ARCH // HEIMDALL v2.2</text>
+  <rect x="220" y="20" width="66" height="20" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="253" y="33.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.5">FIG. 01</text>
+  <rect x="738" y="20" width="224" height="20" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="850" y="33.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.5">ZERO-.ENV // 4 GB VPS + 2 GB SWAP</text>
+
+  <!-- Die-Cut Acid Volt Seam Sticker (Hard 2px 2px offset) -->
+  <rect x="976" y="10" width="200" height="22" fill="#090A0D" />
+  <rect x="974" y="8" width="200" height="22" fill="#C8FF00" stroke="#090A0D" stroke-width="1.5" />
+  <text x="1074" y="22.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#090A0D" text-anchor="middle" letter-spacing="0.6">MULTI-TENANT // FAIL-CLOSED</text>
+
+  <!-- ===================================================================== -->
+  <!-- 2. TITLE & TELEMETRY STRIP                                            -->
+  <!-- ===================================================================== -->
+  <rect x="16" y="44" width="1168" height="48" fill="#F3F4F0" stroke="#090A0D" stroke-width="1" />
+  <rect x="28" y="53" width="30" height="30" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <rect x="29.5" y="54.5" width="27" height="3.5" fill="#C8FF00" />
+  <rect x="35" y="61.5" width="4" height="16.5" fill="#F2F4F0" />
+  <rect x="47" y="61.5" width="4" height="16.5" fill="#F2F4F0" />
+  <rect x="39" y="68" width="8" height="3" fill="#F2F4F0" />
+  <polygon points="43,65.5 46,69.5 43,73.5 40,69.5" fill="#C8FF00" />
+  <polygon points="43,67.3 44.5,69.5 43,71.7 41.5,69.5" fill="#090A0D" />
+  <rect x="42.1" y="68.6" width="1.8" height="1.8" fill="#C8FF00" />
+  <rect x="35" y="79.5" width="16" height="1.5" fill="#262B36" />
+  <rect x="35" y="79.5" width="6" height="1.5" fill="#C8FF00" />
+  <text x="70" y="66" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="18" font-weight="700" fill="#090A0D" letter-spacing="1.2">HEIMDALL</text>
+  <text x="70" y="82" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10.5" font-weight="400" fill="#4A505C">System Architecture &amp; Multi-Tenant Deployment Topology</text>
+
+  <!-- 4 Contiguous Swiss Telemetry Cells -->
+  <rect x="644" y="44" width="135" height="48" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="656" y="60" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#616875" letter-spacing="0.6">PUBLIC PORTS</text>
+  <text x="656" y="78" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10" font-weight="700" fill="#090A0D">0 WEB · SSH ONLY</text>
+
+  <rect x="779" y="44" width="135" height="48" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="791" y="60" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#616875" letter-spacing="0.6">RAM CAPS</text>
+  <text x="791" y="78" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10" font-weight="700" fill="#090A0D">1024+1792+192m</text>
+
+  <rect x="914" y="44" width="135" height="48" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="926" y="60" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#616875" letter-spacing="0.6">TENANCY</text>
+  <text x="926" y="78" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10" font-weight="700" fill="#090A0D">ALS + SQLITE WAL</text>
+
+  <rect x="1049" y="44" width="135" height="48" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="1061" y="60" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#616875" letter-spacing="0.6">NETWORKS</text>
+  <text x="1061" y="78" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10" font-weight="700" fill="#090A0D">3 DOCKER BRIDGES</text>
+
+  <!-- ===================================================================== -->
+  <!-- 3. OPEN WORKSPACE FIELD WITH HALFTONE & REGISTRATION CROSSHAIRS       -->
+  <!-- ===================================================================== -->
+  <rect x="17" y="93" width="1166" height="730" fill="url(#halftone)" />
+  <line x1="20" y1="101" x2="30" y2="101" stroke="#616875" stroke-width="1" />
+  <line x1="25" y1="96" x2="25" y2="106" stroke="#616875" stroke-width="1" />
+  <line x1="1170" y1="101" x2="1180" y2="101" stroke="#616875" stroke-width="1" />
+  <line x1="1175" y1="96" x2="1175" y2="106" stroke="#616875" stroke-width="1" />
+  <line x1="20" y1="815" x2="30" y2="815" stroke="#616875" stroke-width="1" />
+  <line x1="25" y1="810" x2="25" y2="820" stroke="#616875" stroke-width="1" />
+  <line x1="1170" y1="815" x2="1180" y2="815" stroke="#616875" stroke-width="1" />
+  <line x1="1175" y1="810" x2="1175" y2="820" stroke="#616875" stroke-width="1" />
+
+  <!-- ===================================================================== -->
+  <!-- 4. TOP BAND — PUBLIC SURFACE & CONTROL PLANE                          -->
+  <!-- ===================================================================== -->
+  <!-- [01] CLIENTS -->
+  <rect x="34" y="108" width="260" height="76" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="34" y="108" width="260" height="22" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="44" y="123" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11.5" font-weight="700" fill="#090A0D" letter-spacing="0.5">[01] CLIENTS</text>
+  <rect x="224" y="111" width="62" height="16" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="255" y="121.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#4A505C" text-anchor="middle" letter-spacing="0.3">SPA / PWA</text>
+  <text x="44" y="145" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10" font-weight="700" fill="#090A0D">Browser SPA &amp; Mobile PWA</text>
+  <text x="44" y="160" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#4A505C">/ · /login · /invite · /admin</text>
+  <text x="44" y="175" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#616875">Dark &amp; Light · 320px+ · ETag</text>
+
+  <!-- Clients -> Cloudflare Edge -->
+  <polyline points="294,146 351.5,146" fill="none" stroke="#090A0D" stroke-width="1.75" />
+  <polygon points="356,146 350,142.7 350,149.3" fill="#090A0D" />
+  <text x="325" y="139" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#090A0D" text-anchor="middle">HTTPS</text>
+  <text x="325" y="158" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C" text-anchor="middle">TLS 1.3</text>
+
+  <!-- [02] CLOUDFLARE EDGE -->
+  <rect x="356" y="108" width="478" height="76" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="356" y="108" width="478" height="22" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <rect x="356" y="108" width="4" height="76" fill="#00738A" />
+  <text x="370" y="123" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11.5" font-weight="700" fill="#090A0D" letter-spacing="0.5">[02] CLOUDFLARE EDGE</text>
+  <rect x="712" y="111" width="114" height="16" fill="#DDF0F4" stroke="#00738A" stroke-width="1" />
+  <text x="769" y="121.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#00738A" text-anchor="middle" letter-spacing="0.3">EDGE PROXY &amp; WAF</text>
+  <text x="370" y="145" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#4A505C">DNS Proxy · 100 MB body cap (ZIP &lt;= 95 MB) · OpenTofu</text>
+
+  <!-- Cloudflare 3 sub-cells -->
+  <rect x="368" y="154" width="146" height="23" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="441" y="169" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D" text-anchor="middle">SSL Full (strict)</text>
+  <rect x="514" y="154" width="158" height="23" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="593" y="169" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D" text-anchor="middle">Bypass /api/* Cache</text>
+  <rect x="672" y="154" width="154" height="23" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="749" y="169" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D" text-anchor="middle">WAF Auth 15 req/m</text>
+
+  <!-- IAC // DELIVERY -->
+  <rect x="936" y="108" width="230" height="76" fill="#E0E2DC" stroke="#8F968D" stroke-width="1.25" stroke-dasharray="4 3" />
+  <line x1="936" y1="130" x2="1166" y2="130" stroke="#C6C9C2" stroke-width="1" />
+  <text x="946" y="123" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.4">IAC // DELIVERY</text>
+  <rect x="1066" y="111" width="92" height="16" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="1112" y="121.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#616875" text-anchor="middle" letter-spacing="0.3">CONTROL PLANE</text>
+  <text x="946" y="145" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#4A505C">OpenTofu (CF Edge &amp; R2)</text>
+  <text x="946" y="159" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#4A505C">Ansible + AES-256 Vault</text>
+  <text x="946" y="173" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#616875">GHCR · Lima + act UAT</text>
+
+  <!-- ===================================================================== -->
+  <!-- 5. UFW BOUNDARY & INGRESS / TUNNEL WIRES                             -->
+  <!-- ===================================================================== -->
+  <rect x="34" y="203" width="12" height="6" fill="url(#hazard)" stroke="#D91636" stroke-width="0.75" />
+  <line x1="46" y1="206" x2="822" y2="206" stroke="#D91636" stroke-width="1.25" stroke-dasharray="5 3" />
+  <rect x="822" y="203" width="12" height="6" fill="url(#hazard)" stroke="#D91636" stroke-width="0.75" />
+
+  <!-- Optional Local/Tailscale wire at x=154 -->
+  <rect x="150" y="201" width="8" height="10" fill="#EAEBE6" />
+  <polyline points="154,184 154,268.5" fill="none" stroke="#555C69" stroke-width="1.25" stroke-dasharray="4 3" />
+  <polygon points="154,273 150.7,267 157.3,267" fill="#555C69" />
+  <rect x="118" y="197" width="72" height="17" fill="#F3F4F0" stroke="#8F968D" stroke-width="1" />
+  <text x="154" y="208.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#616875" text-anchor="middle" letter-spacing="0.3">DEV / LAN</text>
+
+  <!-- UFW Deny Incoming Pill -->
+  <rect x="210" y="196" width="248" height="20" fill="#090A0D" stroke="#D91636" stroke-width="1" />
+  <text x="334" y="209.2" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.5">UFW DENY INCOMING · SSH ONLY</text>
+  <rect x="217" y="203" width="6" height="6" fill="#D91636" />
+
+  <!-- Outbound Tunnel wire at x=488 -->
+  <rect x="483" y="201" width="10" height="10" fill="#EAEBE6" />
+  <polyline points="488,188.5 488,268.5" fill="none" stroke="#00738A" stroke-width="1.75" />
+  <polygon points="488,184 484.7,190 491.3,190" fill="#00738A" />
+  <polygon points="488,273 484.7,267 491.3,267" fill="#00738A" />
+  <rect x="500" y="196" width="162" height="20" fill="#DDF0F4" stroke="#00738A" stroke-width="1" />
+  <text x="581" y="209" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#00738A" text-anchor="middle" letter-spacing="0.4">OUTBOUND QUIC / HTTP2</text>
+
+  <!-- ===================================================================== -->
+  <!-- 6. LEFT COLUMN — [03] SELF-HOSTED VPS · DOCKER COMPOSE               -->
+  <!-- ===================================================================== -->
+  <rect x="34" y="224" width="800" height="582" fill="#E0E2DC" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="34" y="224" width="800" height="26" fill="url(#chromeRail)" stroke="#090A0D" stroke-width="1.5" />
+
+  <!-- Bulkhead pass-through channels through the VPS chrome rail so wires never collide with chrome/Dymo -->
+  <rect x="147" y="223" width="14" height="28" fill="#EAEBE6" />
+  <line x1="147" y1="224" x2="147" y2="250" stroke="#090A0D" stroke-width="1" />
+  <line x1="161" y1="224" x2="161" y2="250" stroke="#090A0D" stroke-width="1" />
+  <polyline points="154,222 154,252" fill="none" stroke="#555C69" stroke-width="1.25" stroke-dasharray="4 3" />
+
+  <rect x="481" y="223" width="14" height="28" fill="#EAEBE6" />
+  <line x1="481" y1="224" x2="481" y2="250" stroke="#090A0D" stroke-width="1" />
+  <line x1="495" y1="224" x2="495" y2="250" stroke="#090A0D" stroke-width="1" />
+  <polyline points="488,222 488,252" fill="none" stroke="#00738A" stroke-width="1.75" />
+
+  <rect x="42" y="227" width="98" height="20" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="91" y="240.2" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.4">[03] VPS HOST</text>
+  <rect x="174" y="227" width="244" height="20" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="296" y="240.2" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.5">SELF-HOSTED · DOCKER COMPOSE</text>
+  <rect x="600" y="227" width="224" height="20" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="712" y="240.2" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.4">ZERO-.ENV (NO SECRETS IN ENV)</text>
+
+  <!-- Sub-row A1: Optional local loopback / Tailscale -->
+  <rect x="50" y="273" width="252" height="39" fill="#F3F4F0" stroke="#8F968D" stroke-width="1.25" stroke-dasharray="4 3" />
+  <text x="60" y="289" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10.5" font-weight="700" fill="#090A0D">127.0.0.1:3000</text>
+  <rect x="228" y="278" width="66" height="16" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="261" y="288.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#616875" text-anchor="middle" letter-spacing="0.3">DEV / OPT</text>
+  <text x="60" y="304" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">Local dev or Tailscale (no tunnel)</text>
+  <polyline points="154,312 154,345.5" fill="none" stroke="#555C69" stroke-width="1.25" stroke-dasharray="4 3" />
+  <polygon points="154,350 150.7,344 157.3,344" fill="#555C69" />
+
+  <!-- Sub-row A2: NET heimdall_edge + cloudflared -->
+  <rect x="320" y="259" width="276" height="60" fill="#E0E2DC" stroke="#00738A" stroke-width="1.25" stroke-dasharray="4 3" />
+  <text x="328" y="270" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#00738A" letter-spacing="0.3">NET: heimdall_edge</text>
+  <rect x="328" y="273" width="260" height="39" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.25" />
+  <rect x="328" y="273" width="3" height="39" fill="#00738A" />
+  <text x="338" y="289" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.3">cloudflared</text>
+  <rect x="538" y="277" width="42" height="16" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="559" y="288" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D" text-anchor="middle" letter-spacing="0.4">192m</text>
+  <text x="338" y="304" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">non-root · --no-autoupdate</text>
+
+  <polyline points="488,312 488,345.5" fill="none" stroke="#00738A" stroke-width="1.75" />
+  <polygon points="488,350 484.7,344 491.3,344" fill="#00738A" />
+  <rect x="450" y="325" width="76" height="17" fill="#F3F4F0" stroke="#00738A" stroke-width="1" />
+  <text x="488" y="336.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#00738A" text-anchor="middle" letter-spacing="0.3">HTTP :3000</text>
+
+  <!-- Sub-row A3: HOST systemd + CLIProxyAPI -->
+  <rect x="612" y="259" width="208" height="60" fill="#E0E2DC" stroke="#CC3D00" stroke-width="1.25" stroke-dasharray="4 3" />
+  <text x="620" y="270" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#CC3D00" letter-spacing="0.3">HOST: systemd</text>
+  <rect x="620" y="273" width="192" height="39" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.25" />
+  <rect x="620" y="273" width="3" height="39" fill="#CC3D00" />
+  <text x="630" y="289" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.3">CLIProxyAPI</text>
+  <rect x="758" y="277" width="46" height="16" fill="#FCE6DD" stroke="#CC3D00" stroke-width="1" />
+  <text x="781" y="288" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#CC3D00" text-anchor="middle" letter-spacing="0.4">:8317</text>
+  <text x="630" y="304" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">ufw allow 172.16/12</text>
+
+  <polyline points="716,316.5 716,345.5" fill="none" stroke="#CC3D00" stroke-width="1.5" />
+  <polygon points="716,312 712.7,318 719.3,318" fill="#CC3D00" />
+  <polygon points="716,350 712.7,344 719.3,344" fill="#CC3D00" />
+  <rect x="654" y="325" width="124" height="17" fill="#F3F4F0" stroke="#CC3D00" stroke-width="1" />
+  <text x="716" y="336.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#CC3D00" text-anchor="middle" letter-spacing="0.2">host.docker.internal</text>
+
+  <!-- Sub-row B: heimdall Container -->
+  <rect x="50" y="350" width="770" height="200" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="50" y="350" width="770" height="28" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="62" y="368" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="12.5" font-weight="700" fill="#F2F4F0" letter-spacing="0.6">heimdall</text>
+  <text x="132" y="368" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#AFB6C3">Next.js 15 · React 19 · Node 22 · non-root</text>
+  <rect x="622" y="355" width="122" height="18" fill="#090A0D" stroke="#090A0D" stroke-width="1" />
+  <text x="683" y="366.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#F2F4F0" text-anchor="middle" letter-spacing="0.3">no-new-privileges</text>
+  <rect x="752" y="355" width="58" height="18" fill="#C8FF00" stroke="#090A0D" stroke-width="1" />
+  <text x="781" y="367.2" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#090A0D" text-anchor="middle" letter-spacing="0.4">1024m</text>
+
+  <!-- Gate Strip (2 Contiguous Cells) -->
+  <rect x="60" y="386" width="302" height="50" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="70" y="400" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#090A0D" letter-spacing="0.4">AUTH &amp; TENANCY GATE</text>
+  <text x="70" y="414" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">middleware.ts (heimdall_session)</text>
+  <text x="70" y="428" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">scryptSync -&gt; runWithTenant (ALS)</text>
+
+  <rect x="362" y="386" width="448" height="50" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="372" y="400" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#090A0D" letter-spacing="0.4">17 API ROUTES · FAIL-CLOSED PER TENANT</text>
+  <text x="372" y="414" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">/state · /actions · /auth/* · /admin · /jobs/*</text>
+  <text x="372" y="428" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">/enrichment · /triptych · /media/* · /upload · /logs · /profile</text>
+
+  <!-- 3 Contiguous Domain Columns -->
+  <rect x="60" y="444" width="244" height="96" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <rect x="60" y="444" width="244" height="20" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="70" y="458" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#090A0D" letter-spacing="0.4">STYLING &amp; TASTE CORE</text>
+  <text x="70" y="477" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">100-pt perceptual OKLCH</text>
+  <text x="70" y="491" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Style packs: M / W / unisex</text>
+  <text x="70" y="505" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">5-day planner &amp; trip packer</text>
+  <text x="70" y="519" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">BT 4-lane calibrator + priors</text>
+  <text x="70" y="533" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">Caches keyed by tenant + rev</text>
+
+  <rect x="304" y="444" width="256" height="96" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <rect x="304" y="444" width="256" height="20" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="314" y="458" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#090A0D" letter-spacing="0.4">JOBS, RENDER &amp; VLM</text>
+  <text x="314" y="477" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">instrumentation.ts scheduler</text>
+  <text x="314" y="491" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">5 SQLite-leased worker pools</text>
+  <text x="314" y="505" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Triptych MMU baker + CAS</text>
+  <text x="314" y="519" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">lookbook-gen &amp; VLM tagger</text>
+  <text x="314" y="533" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">Prompt sanitizer &amp; nonces</text>
+
+  <rect x="560" y="444" width="250" height="96" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <rect x="560" y="444" width="250" height="20" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="570" y="458" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="700" fill="#090A0D" letter-spacing="0.4">MEDIASTORE &amp; LOGGER</text>
+  <text x="570" y="477" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">R2MediaStore / LocalDisk</text>
+  <text x="570" y="491" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">128 MB RAM LRU + disk tier</text>
+  <text x="570" y="505" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Path allowlist + magic bytes</text>
+  <text x="570" y="519" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">ETag · private · CSP: sandbox</text>
+  <text x="570" y="533" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">tr_* secret-scrubbed logger</text>
+
+  <!-- Sub-row C: Air-gapped CV Worker (NET: heimdall_internal) -->
+  <rect x="50" y="582" width="510" height="88" fill="#E0E2DC" stroke="#D91636" stroke-width="1.25" stroke-dasharray="4 3" />
+  <rect x="50" y="582" width="4" height="88" fill="#D91636" />
+  <text x="62" y="595" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#D91636" letter-spacing="0.3">NET: heimdall_internal (internal: true)</text>
+  <rect x="466" y="585" width="84" height="15" fill="#F7DFE3" stroke="#D91636" stroke-width="1" />
+  <text x="508" y="595.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#D91636" text-anchor="middle" letter-spacing="0.3">NO INTERNET</text>
+
+  <!-- Wire heimdall <-> enrichment-worker -->
+  <polyline points="412,554.5 412,596.5" fill="none" stroke="#090A0D" stroke-width="1.5" />
+  <polygon points="412,550 408.7,556 415.3,556" fill="#090A0D" />
+  <polygon points="412,601 408.7,595 415.3,595" fill="#090A0D" />
+  <rect x="374" y="559" width="76" height="17" fill="#F3F4F0" stroke="#090A0D" stroke-width="1" />
+  <text x="412" y="570.3" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#090A0D" text-anchor="middle" letter-spacing="0.3">HTTP :8090</text>
+
+  <!-- Inner enrichment-worker Card -->
+  <rect x="62" y="601" width="488" height="59" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.25" />
+  <text x="72" y="618" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11.5" font-weight="700" fill="#090A0D" letter-spacing="0.3">enrichment-worker</text>
+  <text x="202" y="618" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Py 3.11 · FastAPI · 1 worker</text>
+  <rect x="442" y="605" width="46" height="16" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="465" y="616" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D" text-anchor="middle" letter-spacing="0.4">:8090</text>
+  <rect x="494" y="605" width="48" height="16" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="518" y="616" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D" text-anchor="middle" letter-spacing="0.4">1792m</text>
+
+  <rect x="68" y="628" width="160" height="26" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="148" y="644" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#4A505C" text-anchor="middle">rembg ONNX (120s unload)</text>
+  <rect x="228" y="628" width="156" height="26" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="306" y="644" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#4A505C" text-anchor="middle">OKLab + 3-cluster OKLCH</text>
+  <rect x="384" y="628" width="160" height="26" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="464" y="644" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#4A505C" text-anchor="middle">EXIF 3x3 &amp; Triptych Slicer</text>
+
+  <!-- Wire heimdall <-> ./data bind mount -->
+  <polyline points="690,554.5 690,693.5" fill="none" stroke="#090A0D" stroke-width="1.75" />
+  <polygon points="690,550 686.7,556 693.3,556" fill="#090A0D" />
+  <polygon points="690,698 686.7,692 693.3,692" fill="#090A0D" />
+  <rect x="604" y="608" width="172" height="32" fill="#F3F4F0" stroke="#090A0D" stroke-width="1" />
+  <text x="690" y="621" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D" text-anchor="middle">./data:/app/data (rw)</text>
+  <text x="690" y="634" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="400" fill="#616875" text-anchor="middle">WAL DBs · config · cache · logs</text>
+
+  <!-- Wire enrichment-worker <- ./data (:ro mount) -->
+  <polyline points="147,664.5 147,698" fill="none" stroke="#555C69" stroke-width="1.5" />
+  <polygon points="147,660 143.7,666 150.3,666" fill="#555C69" />
+  <rect x="85" y="676" width="124" height="16" fill="#F3F4F0" stroke="#8F968D" stroke-width="1" />
+  <text x="147" y="686.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#4A505C" text-anchor="middle" letter-spacing="0.2">models/ · system:ro</text>
+
+  <!-- Sub-row D: ./data Bind Mount -->
+  <rect x="50" y="698" width="770" height="94" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="50" y="698" width="770" height="22" fill="#EAE8E1" stroke="#090A0D" stroke-width="1" />
+  <text x="60" y="713" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="10" font-weight="700" fill="#090A0D">./data</text>
+  <text x="106" y="713" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#4A505C" letter-spacing="0.4">BIND MOUNT — ZERO-.ENV PERSISTENCE</text>
+  <text x="810" y="713" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#616875" text-anchor="end" letter-spacing="0.4">NO .ENV FILES · SQLITE WAL</text>
+
+  <rect x="50" y="720" width="193" height="72" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="60" y="736" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D">models/ &amp; system/</text>
+  <text x="60" y="752" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">isnet-general-use.onnx</text>
+  <text x="60" y="766" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">global_config.json</text>
+  <text x="60" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">secrets.local.json (600)</text>
+
+  <rect x="243" y="720" width="193" height="72" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="253" y="736" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D">system/*.db (WAL)</text>
+  <text x="253" y="752" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">users.db (auth, CAS)</text>
+  <text x="253" y="766" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">jobs.db (leases, pools)</text>
+  <text x="253" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">cloudflared/ creds</text>
+
+  <rect x="436" y="720" width="192" height="72" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="446" y="736" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D">users/&lt;slug&gt;/</text>
+  <text x="446" y="752" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">wardrobe.db (LRU &lt;= 16)</text>
+  <text x="446" y="766" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">config.json · BYOK</text>
+  <text x="446" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">lookbooks &amp; state JSON</text>
+
+  <rect x="628" y="720" width="192" height="72" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="638" y="736" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D">cache/ &amp; logs/</text>
+  <text x="638" y="752" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">cache/media/ disk tier</text>
+  <text x="638" y="766" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">cache/{jobs,uploads}/</text>
+  <text x="638" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">logs/*.jsonl (14d)</text>
+
+  <!-- ===================================================================== -->
+  <!-- 7. RIGHT COLUMN — EXTERNAL, CLOUD & OPTIONAL COMPANIONS               -->
+  <!-- ===================================================================== -->
+  <!-- [04] GEMINI & AI API -->
+  <rect x="936" y="224" width="230" height="108" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="936" y="224" width="230" height="22" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <rect x="936" y="224" width="4" height="108" fill="#CC3D00" />
+  <text x="948" y="239" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.4">[04] GEMINI &amp; AI API</text>
+  <text x="948" y="260" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#090A0D">ImageGen &amp; VLM Upstream</text>
+  <text x="948" y="277" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Primary via CLIProxyAPI</text>
+  <text x="948" y="292" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Failover: Gemini Direct</text>
+  <text x="948" y="307" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Live toggle (no rebuild)</text>
+  <text x="948" y="322" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">Optional tenant BYOK</text>
+
+  <!-- [05] ANTIGRAVITY BRIDGE -->
+  <rect x="936" y="348" width="230" height="90" fill="#E0E2DC" stroke="#8F968D" stroke-width="1.25" stroke-dasharray="4 3" />
+  <line x1="936" y1="370" x2="1166" y2="370" stroke="#C6C9C2" stroke-width="1" />
+  <text x="946" y="363" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.4">[05] ANTIGRAVITY</text>
+  <rect x="1094" y="351" width="64" height="16" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="1126" y="361.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#616875" text-anchor="middle" letter-spacing="0.3">OPT · $0</text>
+  <text x="946" y="384" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#090A0D">Local Worker File-Drop</text>
+  <text x="946" y="399" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">ConversationService RPC</text>
+  <text x="946" y="414" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Zero-shell atomic drop</text>
+  <text x="946" y="429" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">save-baked-lookbook.mjs</text>
+
+  <!-- [06] OPEN-METEO API -->
+  <rect x="936" y="454" width="230" height="74" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="936" y="454" width="230" height="22" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <text x="946" y="469" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.4">[06] OPEN-METEO API</text>
+  <text x="946" y="490" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#090A0D">Hourly 5-Day Forecast</text>
+  <text x="946" y="505" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">3-slice commute window</text>
+  <text x="946" y="520" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">3.5s timeout + fallback</text>
+
+  <!-- [07] CLOUDFLARE R2 -->
+  <rect x="936" y="544" width="230" height="132" fill="#F3F4F0" stroke="#090A0D" stroke-width="1.5" />
+  <rect x="936" y="544" width="230" height="22" fill="#E0E2DC" stroke="#C6C9C2" stroke-width="1" />
+  <rect x="936" y="544" width="4" height="132" fill="#00738A" />
+  <text x="948" y="559" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.4">[07] CLOUDFLARE R2</text>
+  <rect x="1098" y="547" width="60" height="16" fill="#DDF0F4" stroke="#00738A" stroke-width="1" />
+  <text x="1128" y="557.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#00738A" text-anchor="middle" letter-spacing="0.3">PRIVATE</text>
+  <text x="948" y="584" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#090A0D">Bucket: r2:heimdall</text>
+  <text x="948" y="602" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">users/&lt;slug&gt;/media/</text>
+  <text x="948" y="620" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">S3 API · lazy LRU/disk</text>
+  <text x="948" y="638" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">live/ &amp; backups/daily/</text>
+  <text x="948" y="656" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">VACUUM INTO + rclone</text>
+
+  <!-- [08] OPENSEARCH 2.18 -->
+  <rect x="936" y="692" width="230" height="114" fill="#E0E2DC" stroke="#8F968D" stroke-width="1.25" stroke-dasharray="4 3" />
+  <line x1="936" y1="714" x2="1166" y2="714" stroke="#C6C9C2" stroke-width="1" />
+  <text x="946" y="707" font-family="&#39;Helvetica Neue&#39;, Arial, &#39;Liberation Sans&#39;, sans-serif" font-size="11" font-weight="700" fill="#090A0D" letter-spacing="0.4">[08] OPENSEARCH</text>
+  <rect x="1094" y="695" width="64" height="16" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
+  <text x="1126" y="705.8" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8" font-weight="700" fill="#616875" text-anchor="middle" letter-spacing="0.3">OPTIONAL</text>
+  <text x="946" y="731" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="700" fill="#090A0D">Logs &amp; Dashboards 2.18</text>
+  <text x="946" y="748" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Async _bulk (logger sink)</text>
+  <text x="946" y="764" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">500-doc ring + breaker</text>
+  <text x="946" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">Backfill: logs/*.jsonl</text>
+  <text x="946" y="796" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">Idempotent _id: eventId</text>
+
+  <!-- ===================================================================== -->
+  <!-- 8. GUTTER WIRES (STRICTLY DISJOINT Y-INTERVALS, ZERO CROSSINGS)       -->
+  <!-- ===================================================================== -->
+  <!-- A: CLIProxyAPI -> Gemini & AI API (PRIMARY) -->
+  <polyline points="812,288 931.5,288" fill="none" stroke="#CC3D00" stroke-width="1.5" />
+  <polygon points="936,288 930,284.7 930,291.3" fill="#CC3D00" />
+  <rect x="856" y="280" width="58" height="16" fill="#F3F4F0" stroke="#CC3D00" stroke-width="1" />
+  <text x="885" y="290.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#CC3D00" text-anchor="middle" letter-spacing="0.3">PRIMARY</text>
+
+  <!-- B: heimdall -> Gemini & AI API (FAILOVER) -->
+  <polyline points="820,384 850,384 850,314 931.5,314" fill="none" stroke="#CC3D00" stroke-width="1.5" stroke-dasharray="4 3" />
+  <polygon points="936,314 930,310.7 930,317.3" fill="#CC3D00" />
+  <rect x="862" y="306" width="60" height="16" fill="#F3F4F0" stroke="#CC3D00" stroke-width="1" />
+  <text x="892" y="316.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#CC3D00" text-anchor="middle" letter-spacing="0.2">FAILOVER</text>
+
+  <!-- C: heimdall <-> Antigravity Bridge (RPC / DROP) -->
+  <polyline points="824.5,410 931.5,410" fill="none" stroke="#555C69" stroke-width="1.25" stroke-dasharray="4 3" />
+  <polygon points="820,410 826,406.7 826,413.3" fill="#555C69" />
+  <polygon points="936,410 930,406.7 930,413.3" fill="#555C69" />
+  <rect x="850" y="402" width="70" height="16" fill="#F3F4F0" stroke="#8F968D" stroke-width="1" />
+  <text x="885" y="412.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#4A505C" text-anchor="middle" letter-spacing="0.2">RPC / DROP</text>
+
+  <!-- D: heimdall -> Open-Meteo API (HTTPS) -->
+  <polyline points="820,491 931.5,491" fill="none" stroke="#090A0D" stroke-width="1.5" />
+  <polygon points="936,491 930,487.7 930,494.3" fill="#090A0D" />
+  <rect x="860" y="483" width="50" height="16" fill="#F3F4F0" stroke="#090A0D" stroke-width="1" />
+  <text x="885" y="493.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#090A0D" text-anchor="middle" letter-spacing="0.3">HTTPS</text>
+
+  <!-- E: heimdall <-> Cloudflare R2 (S3 API) -->
+  <polyline points="824.5,534 850,534 850,586 931.5,586" fill="none" stroke="#00738A" stroke-width="1.75" />
+  <polygon points="820,534 826,530.7 826,537.3" fill="#00738A" />
+  <polygon points="936,586 930,582.7 930,589.3" fill="#00738A" />
+  <rect x="863" y="578" width="56" height="16" fill="#F3F4F0" stroke="#00738A" stroke-width="1" />
+  <text x="891" y="588.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#00738A" text-anchor="middle" letter-spacing="0.3">S3 API</text>
+
+  <!-- F: ./data -> Cloudflare R2 (rclone) -->
+  <polyline points="824.5,728 850,728 850,646 931.5,646" fill="none" stroke="#00738A" stroke-width="1.5" stroke-dasharray="4 3" />
+  <polygon points="820,728 826,724.7 826,731.3" fill="#00738A" />
+  <polygon points="936,646 930,642.7 930,649.3" fill="#00738A" />
+  <rect x="863" y="638" width="56" height="16" fill="#F3F4F0" stroke="#00738A" stroke-width="1" />
+  <text x="891" y="648.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#00738A" text-anchor="middle" letter-spacing="0.3">rclone</text>
+
+  <!-- G: ./data & logger -> OpenSearch 2.18 (LOGS / _bulk) -->
+  <polyline points="820,762 931.5,762" fill="none" stroke="#555C69" stroke-width="1.25" stroke-dasharray="4 3" />
+  <polygon points="936,762 930,758.7 930,765.3" fill="#555C69" />
+  <rect x="846" y="754" width="76" height="16" fill="#F3F4F0" stroke="#8F968D" stroke-width="1" />
+  <text x="884" y="764.6" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="7.5" font-weight="700" fill="#4A505C" text-anchor="middle" letter-spacing="0.2">LOGS / _bulk</text>
+
+  <!-- ===================================================================== -->
+  <!-- 9. BOTTOM LEGEND BAR                                                  -->
+  <!-- ===================================================================== -->
+  <rect x="16" y="824" width="1168" height="40" fill="#F3F4F0" stroke="#090A0D" stroke-width="1" />
+
+  <polyline points="30,844 53.5,844" fill="none" stroke="#090A0D" stroke-width="1.75" />
+  <polygon points="58,844 52,840.7 52,847.3" fill="#090A0D" />
+  <text x="66" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#4A505C">Core traffic / mount</text>
+
+  <polyline points="204,844 227.5,844" fill="none" stroke="#00738A" stroke-width="1.75" />
+  <polygon points="232,844 226,840.7 226,847.3" fill="#00738A" />
+  <text x="240" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#4A505C">Edge tunnel / R2</text>
+
+  <polyline points="354,844 377.5,844" fill="none" stroke="#CC3D00" stroke-width="1.5" />
+  <polygon points="382,844 376,840.7 376,847.3" fill="#CC3D00" />
+  <text x="390" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#4A505C">AI / VLM gateway</text>
+
+  <polyline points="504,844 527.5,844" fill="none" stroke="#555C69" stroke-width="1.5" stroke-dasharray="4 3" />
+  <polygon points="532,844 526,840.7 526,847.3" fill="#555C69" />
+  <text x="540" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#4A505C">Optional / failover / sync</text>
+
+  <rect x="712" y="839" width="10" height="10" fill="#D91636" />
+  <rect x="724" y="841" width="14" height="6" fill="url(#hazard)" stroke="#D91636" stroke-width="0.75" />
+  <text x="746" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#4A505C">UFW / air-gap</text>
+
+  <text x="1170" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#616875" text-anchor="end">GEN: scripts/generate-architecture-diagram.mjs</text>
+</svg>

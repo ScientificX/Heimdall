@@ -141,20 +141,27 @@ export function getUsersDb(): DatabaseSync {
   return db;
 }
 
+const SCRYPT_KEY_BYTES = 64;
+const SCRYPT_SALT_RE = /^[0-9a-f]{16,}$/i;
+const SCRYPT_DIGEST_RE = /^[0-9a-f]{128}$/i;
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  const derived = crypto.scryptSync(password, salt, SCRYPT_KEY_BYTES).toString("hex");
   return `scrypt$${salt}$${derived}`;
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
+  if (!password) return false;
   const parts = String(storedHash || "").split("$");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, salt, hexDigest] = parts;
   if (!salt || !hexDigest) return false;
+  if (!SCRYPT_SALT_RE.test(salt) || !SCRYPT_DIGEST_RE.test(hexDigest)) return false;
   try {
     const expected = Buffer.from(hexDigest, "hex");
-    const actual = crypto.scryptSync(password, salt, expected.length);
+    if (expected.length !== SCRYPT_KEY_BYTES) return false;
+    const actual = crypto.scryptSync(password, salt, SCRYPT_KEY_BYTES);
     return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
   } catch {
     return false;
@@ -213,6 +220,25 @@ export function listAllUsers(): Array<AuthUser & { createdAt: string }> {
   }));
 }
 
+function assertDisplayNameDoesNotShadowSlug(
+  db: DatabaseSync,
+  displayName: string,
+  excludeUserId?: string
+): void {
+  const lower = displayName.trim().toLowerCase();
+  if (!lower) return;
+  const conflict = excludeUserId
+    ? (db.prepare("SELECT id FROM users WHERE slug = ? AND id != ? LIMIT 1").get(lower, excludeUserId) as
+        | { id: string }
+        | undefined)
+    : (db.prepare("SELECT id FROM users WHERE slug = ? LIMIT 1").get(lower) as
+        | { id: string }
+        | undefined);
+  if (conflict) {
+    throw new Error(`Display name '${displayName.trim()}' conflicts with an existing username`);
+  }
+}
+
 export function createUser(opts: {
   id?: string;
   slug: string;
@@ -238,6 +264,9 @@ export function createUser(opts: {
   const quota = Number.isFinite(rawQuota) ? Math.max(0, Math.min(500, Math.round(rawQuota))) : 5;
   const now = new Date().toISOString();
   const passwordHash = hashPassword(opts.password);
+  if (displayName.toLowerCase() !== cleanSlug) {
+    assertDisplayNameDoesNotShadowSlug(db, displayName);
+  }
 
   db.prepare(
     `INSERT INTO users (id, slug, display_name, password_hash, role, daily_render_quota, status, created_at)
@@ -290,8 +319,10 @@ export function updateUserAdminFields(
     vals.push(patch.role);
   }
   if (patch.displayName !== undefined && patch.displayName.trim()) {
+    const nextDisplayName = patch.displayName.trim().slice(0, 64);
+    assertDisplayNameDoesNotShadowSlug(db, nextDisplayName, userId);
     sets.push("display_name = ?");
-    vals.push(patch.displayName.trim().slice(0, 64));
+    vals.push(nextDisplayName);
   }
   if (sets.length > 0) {
     vals.push(userId);
@@ -308,16 +339,35 @@ export function authenticateCredentials(slugOrName: string, password: string): A
   const clean = String(slugOrName || "").trim().toLowerCase();
   if (!clean || !password) return null;
   const db = getUsersDb();
-  const row = db
+  let row = db
     .prepare(
       `SELECT id, slug, display_name, password_hash, role, daily_render_quota, status
-       FROM users WHERE slug = ? OR lower(display_name) = ? LIMIT 1`
+       FROM users WHERE slug = ? LIMIT 1`
     )
-    .get(clean, clean) as Record<string, unknown> | undefined;
-  if (!row) return null;
+    .get(clean) as Record<string, unknown> | undefined;
+  if (!row) {
+    const matches = db
+      .prepare(
+        `SELECT id, slug, display_name, password_hash, role, daily_render_quota, status
+         FROM users WHERE lower(display_name) = ? LIMIT 2`
+      )
+      .all(clean) as Record<string, unknown>[];
+    if (matches.length !== 1) return null;
+    row = matches[0];
+  }
   if (row.status !== "active") return null;
   if (!verifyPassword(password, String(row.password_hash))) return null;
   return rowToAuthUser(row);
+}
+
+export function verifyUserPasswordById(userId: string, password: string): boolean {
+  if (!isMultiUserInitialized() || !userId || !password) return false;
+  const db = getUsersDb();
+  const row = db
+    .prepare("SELECT password_hash, status FROM users WHERE id = ?")
+    .get(userId) as { password_hash: string; status: string } | undefined;
+  if (!row || row.status !== "active") return false;
+  return verifyPassword(password, String(row.password_hash));
 }
 
 export function createSession(
@@ -686,6 +736,9 @@ export function redeemInviteCode(opts: {
   byokGeminiKey?: string;
   byokCliProxyKey?: string;
 }): AuthUser {
+  if (!isMultiUserInitialized()) {
+    throw new Error("Multi-user authentication is not initialized yet.");
+  }
   const cleanSlug = validateUserSlug(opts.slug);
   if (RESERVED_SLUGS.has(cleanSlug)) {
     throw new Error(`Username '${cleanSlug}' is reserved`);
@@ -724,6 +777,9 @@ export function redeemInviteCode(opts: {
       .get(cleanSlug) as { id: string } | undefined;
     if (existingUser) {
       throw new Error(`Username '${cleanSlug}' is already taken`);
+    }
+    if (displayName.toLowerCase() !== cleanSlug) {
+      assertDisplayNameDoesNotShadowSlug(db, displayName);
     }
 
     assignedQuota = Number(inv.daily_render_quota ?? 5);
@@ -797,11 +853,10 @@ export function redeemInviteCode(opts: {
     cleanSlug
   );
 
-  if (opts.byokGeminiKey?.trim()) {
+  // Invited accounts are always created with role 'member': only persist an official
+  // Gemini BYOK key when instance policy allows BYOK, and never persist a CLIProxyAPI key.
+  if (globalCfg.policies.allowUserByok && opts.byokGeminiKey?.trim()) {
     saveUserSecretField("geminiApiKey", opts.byokGeminiKey.trim(), cleanSlug);
-  }
-  if (opts.byokCliProxyKey?.trim()) {
-    saveUserSecretField("cliProxyApiKey", opts.byokCliProxyKey.trim(), cleanSlug);
   }
 
   return {

@@ -341,7 +341,9 @@ export async function POST(req: NextRequest) {
             };
             if (typeof reqImg.model === "string" && reqImg.model.trim()) {
               const requestedModel = reqImg.model.trim();
-              const hasByok = Boolean(readUserSecretField("geminiApiKey", auth.user.slug));
+              const byokAllowed = !globalCfg || globalCfg.policies.allowUserByok;
+              const hasByok =
+                byokAllowed && Boolean(readUserSecretField("geminiApiKey", auth.user.slug));
               const allowedByPolicy =
                 !globalCfg ||
                 (globalCfg.policies.allowUserModelSelection &&

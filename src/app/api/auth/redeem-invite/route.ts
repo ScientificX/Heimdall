@@ -25,6 +25,12 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    if (!isMultiUserInitialized()) {
+      return NextResponse.json(
+        { ok: false, error: "Multi-user authentication is not initialized yet." },
+        { status: 400 }
+      );
+    }
     const body = await req.json();
     const rawCode = String(body?.code || "").trim();
     const slug = String(body?.slug || "").trim().toLowerCase();
@@ -51,7 +57,6 @@ export async function POST(req: NextRequest) {
       stylePack,
       location: loc,
       byokGeminiKey: typeof body?.byokGeminiKey === "string" ? body.byokGeminiKey : undefined,
-      byokCliProxyKey: typeof body?.byokCliProxyKey === "string" ? body.byokCliProxyKey : undefined,
     });
 
     const { token, maxAgeSec } = createSession(user.id, req.headers.get("user-agent") || "");

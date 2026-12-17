@@ -858,7 +858,7 @@ export function getEffectiveGeminiApiKey(tenantSlug?: string): {
   key: string | null;
   source: "byok" | "shared" | "none";
 } {
-  if (tenantSlug || getCurrentTenant()) {
+  if (loadGlobalConfig().policies.allowUserByok && (tenantSlug || getCurrentTenant())) {
     const byok = readUserSecretField("geminiApiKey", tenantSlug);
     if (byok) return { key: byok, source: "byok" };
   }
@@ -871,8 +871,15 @@ export function getEffectiveCliProxyApiKey(tenantSlug?: string): {
   key: string | null;
   source: "byok" | "shared" | "none";
 } {
-  if (tenantSlug || getCurrentTenant()) {
-    const byok = readUserSecretField("cliProxyApiKey", tenantSlug);
+  const activeTenant = getCurrentTenant();
+  const targetSlug = tenantSlug || activeTenant?.slug;
+  const isActiveNonAdmin = Boolean(
+    activeTenant &&
+      (!tenantSlug || tenantSlug === activeTenant.slug) &&
+      activeTenant.role !== "admin"
+  );
+  if (loadGlobalConfig().policies.allowUserByok && targetSlug && !isActiveNonAdmin) {
+    const byok = readUserSecretField("cliProxyApiKey", targetSlug);
     if (byok) return { key: byok, source: "byok" };
   }
   const shared = readSystemSecretField("cliProxyApiKey");

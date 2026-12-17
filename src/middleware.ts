@@ -26,9 +26,11 @@ export function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // Edge middleware in Next.js 15.1 cannot read data/system/global_config.json via fs,
+  // so fail closed on unverified cf-access-authenticated-user-email headers rather than
+  // bypassing /login when trustCloudflareAccess is false. Authoritative auth is enforced in src/lib/auth.ts.
   const hasSessionCookie = Boolean(req.cookies.get(SESSION_COOKIE_NAME)?.value);
-  const hasCfAccessHeader = Boolean(req.headers.get("cf-access-authenticated-user-email"));
-  if (!hasSessionCookie && !hasCfAccessHeader) {
+  if (!hasSessionCookie) {
     const loginUrl = req.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.search = "";

@@ -256,15 +256,17 @@ export function resolveVlmSettings(
         apiKey: byokGemini,
       };
     }
-    const byokProxy = readUserSecretField("cliProxyApiKey", slug);
-    if (byokProxy) {
-      return {
-        provider: "cli_proxy_api",
-        baseUrl: globalCfg.integrations.imageGen.baseUrl,
-        protocol: globalCfg.integrations.imageGen.protocol,
-        model: defaultModel,
-        apiKey: byokProxy,
-      };
+    if (tenant?.role === "admin") {
+      const byokProxy = readUserSecretField("cliProxyApiKey", slug);
+      if (byokProxy) {
+        return {
+          provider: "cli_proxy_api",
+          baseUrl: globalCfg.integrations.imageGen.baseUrl,
+          protocol: globalCfg.integrations.imageGen.protocol,
+          model: defaultModel,
+          apiKey: byokProxy,
+        };
+      }
     }
   }
 

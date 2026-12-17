@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  authenticateCredentials,
+  buildSessionCookieHeader,
+  createSession,
+  deleteAllSessionsForUser,
+  parseCookieHeader,
   requireAuthUser,
+  SESSION_COOKIE_NAME,
   updateUserPassword,
+  verifyUserPasswordById,
 } from "@/lib/auth";
 import { isMultiUserInitialized } from "@/lib/config";
 import { logInfo } from "@/lib/logger";
@@ -31,21 +36,33 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const verified = authenticateCredentials(auth.user.slug, currentPassword);
-      if (!verified) {
+      if (!verifyUserPasswordById(auth.user.id, currentPassword)) {
         return NextResponse.json(
           { ok: false, error: "Current password is incorrect." },
           { status: 403 }
         );
       }
 
+      const hadSessionCookie = Boolean(
+        parseCookieHeader(req.headers.get("cookie"), SESSION_COOKIE_NAME)
+      );
       updateUserPassword(auth.user.id, newPassword);
+      deleteAllSessionsForUser(auth.user.id);
       logInfo({
         category: "auth.security",
         event: "password.changed",
         ok: true,
       });
-      return NextResponse.json({ ok: true });
+
+      const res = NextResponse.json({ ok: true });
+      if (hadSessionCookie) {
+        const { token, maxAgeSec } = createSession(
+          auth.user.id,
+          req.headers.get("user-agent") || ""
+        );
+        res.headers.set("Set-Cookie", buildSessionCookieHeader(token, req, maxAgeSec));
+      }
+      return res;
     } catch (err) {
       return NextResponse.json(
         { ok: false, error: err instanceof Error ? err.message : "Password change failed" },

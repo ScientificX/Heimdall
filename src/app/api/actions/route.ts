@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
@@ -28,11 +29,12 @@ import {
 } from "@/lib/config";
 import {
   adjustPairwiseAffinity,
-  appendLookbookToSeedCatalog,
   archiveCombination,
   clearAllCalibrationData,
   clearArchivedCombinations,
   clearCalibrationDataForLane,
+  commitLookbooksAndDequeueBatch,
+  deleteLookbook,
   getAllArchivedCombinations,
   getAllGarments,
   getAllLookbooks,
@@ -45,7 +47,6 @@ import {
   recordTasteCalibrationSession,
   recordThermalFeedback,
   restoreArchivedCombination,
-  saveLookbookEntry,
   transitionLaundryBatch,
   updateArchivedCombinationReason,
   updateGarmentFields,
@@ -85,11 +86,35 @@ import type {
   OutfitStyleFeatures,
   StyleLaneId,
   TasteDuelChoice,
+  TriptychTripletRecord,
 } from "@/lib/types";
-import { canUseLiveGateway, generateLiveLookbookIfEnabled, probeImageGateway } from "@/lib/lookbook-gen";
-import { createTraceId, logDebug, logError, logInfo, logWarn } from "@/lib/logger";
-import { detectImageMagic, getMediaStore, inferContentType } from "@/lib/media-store";
+import {
+  canUseLiveGateway,
+  cleanupSupersededLookbookMedia,
+  probeImageGateway,
+  resolveEffectiveRenderSettings,
+} from "@/lib/lookbook-gen";
+import { evaluateBakeQueuePackEligibility, planBakeQueuePacking } from "@/lib/triptych-baker";
+import { createTraceId, logDebug, logError, logInfo, logWarn, sanitizeTraceId } from "@/lib/logger";
+import {
+  detectImageMagic,
+  getMediaStore,
+  inferContentType,
+  parseImageDimensions,
+} from "@/lib/media-store";
 import { isValidSignatureHash, MAX_BAKE_IMAGE_BYTES } from "@/lib/antigravity-security";
+import { formatOutfitPlusTitle } from "@/lib/style-packs";
+import { registerDefaultJobHandlers } from "@/lib/job-handlers";
+import {
+  enqueueJob,
+  ensureJobSchedulerStarted,
+  JobConflictError,
+  JobQueueBackpressureError,
+  JobWaitTimeoutError,
+  resumeJob,
+  toPublicJobSummary,
+  waitForJob,
+} from "@/lib/job-queue";
 import { runWithTenant } from "@/lib/tenant-context";
 import { getFiveDayCommuteForecast } from "@/lib/weather";
 
@@ -137,52 +162,151 @@ function resolveImgenEngine(
   };
 }
 
-function reconstructSlotsFromBakeItem(
-  item: BakeQueueItem,
-  byId: Map<string, Garment>
-): OutfitSlots | null {
-  const pieces = item.garmentIds.map((id) => byId.get(id)).filter(Boolean) as Garment[];
-  const trousers = pieces.find((g) => g.category === "trousers" || g.category === "skirt") || null;
-  const footwear = pieces.find((g) => g.category === "footwear");
-  const blazer = pieces.find((g) => g.category === "blazer_suit" && g.subcategory !== "waistcoat");
-  const outerwear = pieces.find(
-    (g) => g.category === "outerwear" || g.subcategory === "overshirt"
-  );
-  const uppers = pieces.filter(
-    (g) =>
-      g.id !== trousers?.id &&
-      g.id !== footwear?.id &&
-      g.id !== blazer?.id &&
-      g.id !== outerwear?.id
-  );
-  const baseTop =
-    uppers.find(
-      (u) =>
-        u.category === "dress_jumpsuit" ||
-        u.category === "shirt" ||
-        u.category === "polo_tee"
-    ) || uppers[0];
-  const midLayer = uppers.find((u) => u.id !== baseTop?.id) || null;
-  const isOnePiece = baseTop?.category === "dress_jumpsuit";
-
-  if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
-    return null;
-  }
-  return {
-    baseTop,
-    midLayer,
-    blazer: blazer || null,
-    outerwear: outerwear || null,
-    trousers: isOnePiece ? null : trousers,
-    footwear,
-  };
-}
-
 function jsonTraced(data: unknown, traceId: string, status = 200) {
   return NextResponse.json(data, {
     status,
     headers: { "X-Heimdall-Trace-Id": traceId },
   });
+}
+
+function collectPriorBackdropIds(signatureHash: string, garmentIds: string[]): string[] {
+  const sortedSet = Array.from(new Set(garmentIds.map((id) => id.trim()).filter(Boolean)))
+    .sort()
+    .join(",");
+  const ids = new Set<string>();
+  for (const lb of getAllLookbooks()) {
+    const hashMatches = Boolean(lb.signatureHash && lb.signatureHash === signatureHash);
+    const legacySetMatches =
+      !lb.signatureHash &&
+      sortedSet.length > 0 &&
+      Array.from(new Set((lb.garmentIds || []).map((id) => id.trim()).filter(Boolean)))
+        .sort()
+        .join(",") === sortedSet;
+    if ((hashMatches || legacySetMatches) && lb.renderMeta?.backdropId) {
+      ids.add(lb.renderMeta.backdropId);
+    }
+  }
+  return Array.from(ids);
+}
+
+async function enqueueLiveLookbookRender(opts: {
+  user: Parameters<typeof runWithTenant>[0];
+  slots: OutfitSlots;
+  dayMode: DayMode;
+  traceId: string;
+  asyncMode: boolean;
+  regenerate?: boolean;
+  rotationSalt?: string;
+  excludeBackdropIds?: string[];
+}) {
+  registerDefaultJobHandlers();
+  ensureJobSchedulerStarted();
+
+  const signatureHash = computeOutfitHash(opts.slots);
+  const slotIds = {
+    baseTop: opts.slots.baseTop.id,
+    midLayer: opts.slots.midLayer?.id || null,
+    blazer: opts.slots.blazer?.id || null,
+    outerwear: opts.slots.outerwear?.id || null,
+    trousers: opts.slots.trousers?.id || null,
+    footwear: opts.slots.footwear.id,
+  };
+
+  try {
+    const { job, deduplicated } = enqueueJob({
+      user: opts.user,
+      type: "lookbook.render",
+      pool: "imgen_gateway",
+      stage: "render",
+      priority: 90,
+      maxAttempts: 1,
+      idempotencyKey: `render:${signatureHash}`,
+      payload: {
+        signatureHash,
+        dayMode: opts.dayMode,
+        slotIds,
+        ...(opts.regenerate ? { regenerate: true } : {}),
+        ...(opts.rotationSalt ? { rotationSalt: opts.rotationSalt } : {}),
+        ...(opts.excludeBackdropIds && opts.excludeBackdropIds.length > 0
+          ? { excludeBackdropIds: opts.excludeBackdropIds }
+          : {}),
+      },
+      progressTotal: 1,
+      progressLabel: `Rendering ${formatOutfitPlusTitle(opts.slots)}`,
+      traceId: opts.traceId,
+    });
+
+    if (opts.asyncMode) {
+      return jsonTraced(
+        {
+          ok: true,
+          async: true,
+          deduplicated,
+          engine: "live_gateway",
+          job: toPublicJobSummary(job),
+          bakeQueue: getBakeQueue(),
+          traceId: opts.traceId,
+        },
+        opts.traceId,
+        202
+      );
+    }
+
+    const settings = resolveEffectiveRenderSettings(loadConfig(), opts.user);
+    const waitTimeoutMs = Math.max(120_000, (settings.timeoutMs || 90_000) + 60_000);
+    const done = await waitForJob(job.id, { timeoutMs: waitTimeoutMs });
+    const resObj = (done.result || {}) as {
+      filePath?: string;
+      provider?: string;
+      model?: string;
+    };
+
+    if (done.status === "completed") {
+      return jsonTraced(
+        {
+          ok: true,
+          filePath: resObj.filePath,
+          provider: resObj.provider,
+          model: resObj.model,
+          engine: "live_gateway",
+          jobId: done.id,
+          bakeQueue: getBakeQueue(),
+          traceId: opts.traceId,
+        },
+        opts.traceId
+      );
+    }
+
+    return jsonTraced(
+      {
+        ok: false,
+        provider: resObj.provider,
+        model: resObj.model,
+        reason: done.errorMessage || "Lookbook render failed.",
+        engine: "live_gateway",
+        jobId: done.id,
+        bakeQueue: getBakeQueue(),
+        traceId: opts.traceId,
+      },
+      opts.traceId
+    );
+  } catch (err) {
+    if (err instanceof JobQueueBackpressureError) {
+      return jsonTraced(
+        { ok: false, error: err.message, reason: err.message, traceId: opts.traceId },
+        opts.traceId,
+        429
+      );
+    }
+    if (err instanceof JobWaitTimeoutError) {
+      return jsonTraced(
+        { ok: false, error: err.message, reason: err.message, traceId: opts.traceId },
+        opts.traceId,
+        504
+      );
+    }
+    throw err;
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -191,7 +315,7 @@ export async function POST(req: NextRequest) {
 
   return runWithTenant(auth.user, async () => {
     const started = Date.now();
-    const traceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
+    const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id"));
     const clientSource = getClientIp(req);
     let action = "unknown";
 
@@ -728,18 +852,20 @@ export async function POST(req: NextRequest) {
       if (!baseTop || (!isOnePiece && !trousers) || !footwear) {
         return jsonTraced({ ok: false, reason: "Missing required garment slots.", traceId }, traceId, 400);
       }
-      const res = await generateLiveLookbookIfEnabled(
-        {
+      return enqueueLiveLookbookRender({
+        user: auth.user,
+        slots: {
           baseTop,
-          midLayer: ids.midLayer ? byId.get(ids.midLayer) : null,
-          blazer: ids.blazer ? byId.get(ids.blazer) : null,
-          outerwear: ids.outerwear ? byId.get(ids.outerwear) : null,
+          midLayer: ids.midLayer ? byId.get(ids.midLayer) || null : null,
+          blazer: ids.blazer ? byId.get(ids.blazer) || null : null,
+          outerwear: ids.outerwear ? byId.get(ids.outerwear) || null : null,
           trousers: isOnePiece ? null : trousers,
           footwear,
         },
-        traceId
-      );
-      return jsonTraced({ ...res, traceId }, traceId);
+        dayMode: (body.dayMode || "office_smart") as DayMode,
+        traceId,
+        asyncMode: body.async === true,
+      });
     }
 
     if (action === "flush_bake_queue_to_antigravity") {
@@ -852,89 +978,126 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const byId = new Map(getAllGarments().map((g) => [g.id, g]));
-      const batch = targetItems.slice(0, 10);
-      const rendered: Array<{
-        signatureHash: string;
-        filePath?: string;
-        provider?: string;
-        model?: string;
-      }> = [];
-      const failed: Array<{ signatureHash: string; title: string; reason: string }> = [];
-      let fatal = false;
-      let stoppedReason: string | undefined;
+      registerDefaultJobHandlers();
+      ensureJobSchedulerStarted();
 
-      for (const item of batch) {
-        const slots = reconstructSlotsFromBakeItem(item, byId);
-        if (!slots) {
-          failed.push({
-            signatureHash: item.signatureHash,
-            title: item.title,
-            reason: "Missing required garment slots.",
-          });
-          continue;
-        }
-        const res = await generateLiveLookbookIfEnabled(slots, traceId);
-        if (res.ok) {
-          rendered.push({
-            signatureHash: item.signatureHash,
-            filePath: res.filePath,
-            provider: res.provider,
-            model: res.model,
-          });
-        } else {
-          const reason = res.reason || "Render failed";
-          failed.push({
-            signatureHash: item.signatureHash,
-            title: item.title,
-            reason,
-          });
-          if (
-            /limit reached|disabled|No Gemini API key|No CLIProxyAPI|Tenant context required/i.test(
-              reason
-            )
-          ) {
-            fatal = true;
-            stoppedReason = reason;
-            break;
-          }
-        }
-      }
-
-      logInfo({
-        traceId,
-        category: "imgen.gateway",
-        event: "flush.complete",
-        ok: rendered.length > 0,
-        meta: {
-          requestedCount: batch.length,
-          renderedCount: rendered.length,
-          failedCount: failed.length,
-          fatal,
-          stoppedReason,
-        },
+      const signatureHashes = targetItems.map((item) => item.signatureHash);
+      const packMode: "auto" | "singles" = body.packMode === "singles" ? "singles" : "auto";
+      const useProfileRef = body.useProfileRef !== false;
+      const cfg = loadConfig();
+      const eligibility = await evaluateBakeQueuePackEligibility({
+        user: auth.user,
+        cfg,
+        targetItems,
+        packMode,
+        useProfileRef,
       });
 
-      return jsonTraced(
-        {
-          ok: rendered.length > 0,
-          engine: "live_gateway",
-          fatal,
-          renderedCount: rendered.length,
-          requestedCount: batch.length,
-          failedCount: failed.length,
-          stoppedReason,
-          rendered,
-          failed,
-          reason:
-            rendered.length === 0
-              ? stoppedReason || failed[0]?.reason || "No queued looks rendered."
-              : undefined,
-          bakeQueue: getBakeQueue(),
+      let plannedTriplets: TriptychTripletRecord[] = [];
+      let remainingSingleHashes = [...signatureHashes];
+      if (eligibility.eligible) {
+        const byId = new Map(getAllGarments().map((g) => [g.id, g]));
+        const packed = planBakeQueuePacking(targetItems, byId);
+        plannedTriplets = packed.triplets;
+        remainingSingleHashes = packed.singles.map((s) => s.signatureHash);
+      }
+
+      const packSummary = {
+        mode: plannedTriplets.length > 0 ? ("packed" as const) : ("singles" as const),
+        tripletCount: plannedTriplets.length,
+        singleCount: remainingSingleHashes.length,
+        estimatedCredits: plannedTriplets.length + remainingSingleHashes.length,
+        totalLooks: signatureHashes.length,
+        ...(eligibility.eligible ? {} : { fallbackReason: eligibility.reason }),
+      };
+
+      const firstActiveHash =
+        plannedTriplets[0]?.panels[0]?.signatureHash || remainingSingleHashes[0] || null;
+      const flushCheckpoint = {
+        remainingTriplets: plannedTriplets,
+        remainingHashes: remainingSingleHashes,
+        rendered: [],
+        failed: [],
+        activeHash: firstActiveHash,
+        requestedTotal: signatureHashes.length,
+        useProfileRef,
+        packSummary,
+      };
+      const progressLabel =
+        plannedTriplets.length > 0
+          ? `Queued ${signatureHashes.length} look(s) -> ${plannedTriplets.length} triptych(s)${
+              remainingSingleHashes.length > 0 ? ` + ${remainingSingleHashes.length} single(s)` : ""
+            }`
+          : `Queued ${signatureHashes.length} look(s) for gateway flush`;
+
+      try {
+        let { job, deduplicated } = enqueueJob({
+          user: auth.user,
+          type: "bake_queue.flush",
+          pool: "imgen_gateway",
+          stage: "flush",
+          priority: 50,
+          maxAttempts: 1,
+          idempotencyKey: "bake:flush",
+          payload: { signatureHashes, packMode, useProfileRef, packSummary },
+          checkpoint: flushCheckpoint,
+          progressTotal: signatureHashes.length,
+          progressLabel,
           traceId,
-        },
-        traceId
-      );
+        });
+
+        if (deduplicated && job.status === "paused") {
+          const resumed = resumeJob(job.id, {
+            userSlug: auth.user.slug,
+            stage: "flush",
+            pool: "imgen_gateway",
+            priority: 50,
+            maxAttempts: 1,
+            checkpoint: {
+              ...flushCheckpoint,
+              fatal: false,
+            },
+            result: null,
+            progressDone: 0,
+            progressTotal: signatureHashes.length,
+            progressLabel: `Resuming flush (${signatureHashes.length} look(s))`,
+          });
+          if (resumed) {
+            job = resumed.job;
+            deduplicated = false;
+          }
+        }
+
+        return jsonTraced(
+          {
+            ok: true,
+            engine: "live_gateway",
+            deduplicated,
+            packSummary,
+            job: toPublicJobSummary(job),
+            bakeQueue: getBakeQueue(),
+            traceId,
+          },
+          traceId,
+          202
+        );
+      } catch (err) {
+        if (err instanceof JobQueueBackpressureError) {
+          return jsonTraced(
+            { ok: false, error: err.message, reason: err.message, traceId },
+            traceId,
+            429
+          );
+        }
+        if (err instanceof JobConflictError) {
+          return jsonTraced(
+            { ok: false, error: err.message, reason: err.message, traceId },
+            traceId,
+            409
+          );
+        }
+        throw err;
+      }
     }
 
     if (action === "direct_render_outfit") {
@@ -965,42 +1128,126 @@ export async function POST(req: NextRequest) {
         );
       }
       const { targetEngine, requestedMode, gatewayCheck } = resolved;
+      const regenerate = body.regenerate === true;
+      const signatureHash = computeOutfitHash(slots);
+      const slotGarmentIds = [
+        slots.outerwear?.id,
+        slots.blazer?.id,
+        slots.midLayer?.id,
+        slots.baseTop.id,
+        slots.trousers?.id,
+        slots.footwear.id,
+      ].filter((id): id is string => Boolean(id));
+      const rawSalt =
+        typeof body.rotationSalt === "string"
+          ? body.rotationSalt.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32)
+          : "";
+      const rotationSalt = regenerate
+        ? rawSalt || crypto.randomBytes(4).toString("hex")
+        : undefined;
+      const excludeBackdropIds = regenerate
+        ? collectPriorBackdropIds(signatureHash, slotGarmentIds)
+        : undefined;
 
       logInfo({
         traceId,
         category: "imgen.gateway",
         event: "direct_render.routed",
-        signatureHash: computeOutfitHash(slots),
+        signatureHash,
         meta: {
           requestedMode,
           resolvedEngine: targetEngine,
           gatewayReady: gatewayCheck.ready,
           gatewayNote: gatewayCheck.reason,
+          regenerate,
           clientSource,
         },
       });
 
       if (targetEngine === "live_gateway") {
-        const res = await generateLiveLookbookIfEnabled(slots, traceId);
-        return jsonTraced(
-          {
-            ...res,
-            engine: "live_gateway",
-            bakeQueue: getBakeQueue(),
-            traceId,
-          },
-          traceId
-        );
+        return enqueueLiveLookbookRender({
+          user: auth.user,
+          slots,
+          dayMode: (body.dayMode || "office_smart") as DayMode,
+          traceId,
+          asyncMode: body.async === true,
+          regenerate,
+          rotationSalt,
+          excludeBackdropIds,
+        });
       }
 
       const dayMode = (body.dayMode || "office_smart") as DayMode;
-      const transientItem = await buildBakeQueueItem(slots, dayMode);
-      const dispatch = await dispatchBakeToAntigravity([transientItem], "direct_single", traceId);
+      const transientItem = await buildBakeQueueItem(slots, dayMode, {
+        rotationSalt,
+        excludeBackdropIds,
+      });
+      const dispatch = await dispatchBakeToAntigravity([transientItem], "direct_single", traceId, {
+        replaceExisting: regenerate,
+        rotationSalt,
+      });
       return jsonTraced(
         {
           ...dispatch,
           engine: "antigravity_direct",
           antigravityJobs: loadAntigravityJobs(),
+          traceId,
+        },
+        traceId
+      );
+    }
+
+    if (action === "delete_lookbook") {
+      const lookbookId =
+        body.lookbookId !== undefined && body.lookbookId !== null
+          ? String(body.lookbookId).trim()
+          : "";
+      const signatureHash =
+        body.signatureHash !== undefined && body.signatureHash !== null
+          ? String(body.signatureHash).trim()
+          : "";
+
+      if (lookbookId && !/^[a-zA-Z0-9_-]{2,96}$/.test(lookbookId)) {
+        return jsonTraced({ ok: false, reason: "Invalid lookbookId.", traceId }, traceId, 400);
+      }
+      if (signatureHash && !isValidSignatureHash(signatureHash)) {
+        return jsonTraced({ ok: false, reason: "Invalid signatureHash.", traceId }, traceId, 400);
+      }
+      if (!lookbookId && !signatureHash) {
+        return jsonTraced(
+          { ok: false, reason: "lookbookId or signatureHash is required.", traceId },
+          traceId,
+          400
+        );
+      }
+
+      const { deletedIds, deletedFilePaths } = deleteLookbook({
+        id: lookbookId || undefined,
+        signatureHash: signatureHash || undefined,
+      });
+      if (deletedIds.length === 0) {
+        return jsonTraced({ ok: false, reason: "Lookbook not found.", traceId }, traceId, 404);
+      }
+
+      await cleanupSupersededLookbookMedia(auth.user.slug, deletedFilePaths, traceId);
+
+      logInfo({
+        traceId,
+        category: "imgen.gateway",
+        event: "lookbook.deleted",
+        ok: true,
+        signatureHash: signatureHash || undefined,
+        meta: {
+          deletedIds,
+          deletedFilesCount: deletedFilePaths.length,
+        },
+      });
+
+      return jsonTraced(
+        {
+          ok: true,
+          deletedIds,
+          lookbooksCount: getAllLookbooks().length,
           traceId,
         },
         traceId
@@ -1132,6 +1379,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const dims = parseImageDimensions(fileBuf);
       const entry = {
         id: `bake_${signatureHash}`,
         signatureHash,
@@ -1139,11 +1387,20 @@ export async function POST(req: NextRequest) {
         filePath: `/api/media/lookbooks/${fileName}`,
         title,
         garmentIds,
+        createdAt: new Date().toISOString(),
+        renderMeta: {
+          source: "antigravity" as const,
+          ...(dims ? { rawWidth: dims.width, rawHeight: dims.height } : {}),
+          degraded: false,
+        },
       };
 
-      saveLookbookEntry(entry);
-      appendLookbookToSeedCatalog(entry);
-      removeBakeQueueItem(signatureHash);
+      const { supersededFilePaths } = commitLookbooksAndDequeueBatch([entry], [signatureHash], {
+        replaceMatching: true,
+      });
+      if (supersededFilePaths.length > 0) {
+        await cleanupSupersededLookbookMedia(auth.user.slug, supersededFilePaths, traceId);
+      }
       markHashCompletedInJobs(signatureHash, traceId);
 
       logInfo({

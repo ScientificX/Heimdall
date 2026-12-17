@@ -6,7 +6,7 @@ import {
   releaseReservedRenderCredit,
   tryReserveRenderCredit,
 } from "./auth";
-import { getBakeQueue, removeBakeQueueItem } from "./bake-queue";
+import { getBakeQueue } from "./bake-queue";
 import {
   getDataDir,
   isMultiUserInitialized,
@@ -14,13 +14,13 @@ import {
   resolveUserProfileRefRelPath,
 } from "./config";
 import {
-  appendLookbookToSeedCatalog,
+  commitLookbooksAndDequeueBatch,
   getAllGarments,
   getAllLookbooks,
   getArchivedCombinationFilter,
+  getDbRevision,
   getPairwiseAffinityMap,
   type LookbookEntry,
-  saveLookbookEntry,
 } from "./db";
 import {
   buildSemanticKey,
@@ -32,12 +32,42 @@ import {
   composeTriptychRecipeWithWorker,
   sliceTriptychWithWorker,
 } from "./enrichment-client";
-import { logInfo, logWarn } from "./logger";
 import {
+  assertSpoolBudget,
+  enqueueJob,
+  FatalJobError,
+  getJob,
+  getJobSpoolDir,
+  JobConflictError,
+  type JobHandlerContext,
+  type JobStageOutcome,
+  listJobs,
+  PauseJobError,
+  resolveSpoolRelPath,
+  resumeJob,
+  RetryableJobError,
+  toSpoolRelPath,
+  waitForJob,
+} from "./job-queue";
+import { logError, logInfo, logWarn } from "./logger";
+import {
+  cleanupSupersededLookbookMedia,
   dispatchMultimodalImageRender,
+  type EffectiveRenderSettings,
+  evaluateRenderDegradation,
   resolveEffectiveRenderSettings,
 } from "./lookbook-gen";
-import { getMediaStore, normalizeMediaRelPath } from "./media-store";
+import {
+  buildTriptychLookbookPrompt,
+  type TriptychPromptPanelInput,
+} from "./lookbook-prompts";
+import {
+  detectImageMagic,
+  getMediaStore,
+  inferContentType,
+  normalizeMediaRelPath,
+  parseImageDimensions,
+} from "./media-store";
 import {
   formatOutfitPlusTitle,
   isBlazerGarment,
@@ -50,71 +80,66 @@ import {
 import { resolveStyleLane, STYLE_LANE_IDS } from "./taste-lanes";
 import { getCurrentTenant, runWithTenant } from "./tenant-context";
 import type {
+  AppConfig,
   AuthUser,
+  BakeQueueItem,
   DailyForecastSummary,
   DayMode,
   Garment,
+  ImageGenProvider,
+  JobRecord,
+  LookbookRenderMeta,
   OutfitSlots,
   OutfitStyleFeatures,
   ScoredOutfit,
   StyleLaneId,
+  StylePackId,
   TriptychJobRecord,
+  TriptychJobStatus,
   TriptychPanelOutfitSummary,
   TriptychPreviewSummary,
   TriptychTripletRecord,
 } from "./types";
+import { peekCachedTodayForecast } from "./weather";
 
-const TRIPTYCH_JOBS_FILE = "triptych_jobs.json";
 const MAX_STORED_TRIPTYCH_JOBS = 12;
+const TRIPTYCH_PREVIEW_CACHE_GLOBAL = "__heimdallTriptychPreviewCache";
+const MAX_TRIPTYCH_PREVIEW_CACHE = 32;
+
+function getTriptychPreviewCache(): Map<string, TriptychPreviewSummary> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, TriptychPreviewSummary> | undefined
+  >;
+  if (!g[TRIPTYCH_PREVIEW_CACHE_GLOBAL]) {
+    g[TRIPTYCH_PREVIEW_CACHE_GLOBAL] = new Map();
+  }
+  return g[TRIPTYCH_PREVIEW_CACHE_GLOBAL]!;
+}
+
+function buildStarterTriptychPreviewCacheKey(
+  tenantKey: string,
+  rev: number,
+  tripletTarget: number,
+  cfg: ReturnType<typeof loadConfig>,
+  archivedCount: number
+): string {
+  const tp = cfg.tasteProfile;
+  const lanesKey = STYLE_LANE_IDS.map((k) => {
+    const l = tp.lanes?.[k];
+    return l
+      ? `${k}:${l.calibrated ? 1 : 0}:${l.formalityBias}:${l.colorBoldness}:${l.contrastPreference}:${l.patternAppetite}`
+      : `${k}:0`;
+  }).join("|");
+  const tasteKey = `${tp.calibrated ? 1 : 0}:${tp.cohesionCalibrated ? 1 : 0}:${tp.includeArchiveSignals ? 1 : 0}:${tp.formalityBias}:${tp.formalityCohesion}:${tp.colorBoldness}:${tp.contrastPreference}:${tp.patternAppetite}:${lanesKey}`;
+  return `${tenantKey}|${rev}|${tripletTarget}|${cfg.userProfile.stylePack}|${cfg.features.includeIncomingOrders ? 1 : 0}|${cfg.features.liveLookbookGeneration ? 1 : 0}|${cfg.location.thermalOffsetC}|${cfg.location.officeTempC}|${tasteKey}|${archivedCount}`;
+}
 
 interface CandidateWithMeta {
   outfit: ScoredOutfit;
   features: OutfitStyleFeatures;
   eligibleLanes: StyleLaneId[];
   heroIds: string[];
-}
-
-function getTriptychJobsPath(): string {
-  return path.join(getDataDir(), TRIPTYCH_JOBS_FILE);
-}
-
-export function listTriptychJobs(): TriptychJobRecord[] {
-  const p = getTriptychJobsPath();
-  try {
-    if (!fs.existsSync(p)) return [];
-    const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
-    return Array.isArray(parsed) ? (parsed as TriptychJobRecord[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveTriptychJobs(jobs: TriptychJobRecord[]): void {
-  const p = getTriptychJobsPath();
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const trimmed = jobs.slice(0, MAX_STORED_TRIPTYCH_JOBS);
-  const tmp = `${p}.tmp.${crypto.randomBytes(4).toString("hex")}`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2), "utf8");
-    fs.renameSync(tmp, p);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-}
-
-function upsertTriptychJob(job: TriptychJobRecord): TriptychJobRecord {
-  job.updatedAt = new Date().toISOString();
-  const list = listTriptychJobs();
-  const idx = list.findIndex((j) => j.jobId === job.jobId);
-  if (idx >= 0) list[idx] = job;
-  else list.unshift(job);
-  saveTriptychJobs(list);
-  return job;
 }
 
 export async function hasTenantProfileRef(userSlug: string): Promise<boolean> {
@@ -254,10 +279,27 @@ export function buildStarterTriptychPreview(
 ): TriptychPreviewSummary {
   const cfg = loadConfig();
   const tripletTarget = Math.max(1, Math.min(6, Math.round(requestedTriplets)));
+  const rev = getDbRevision();
+  const archivedFilter = getArchivedCombinationFilter();
+  const tenantKey = path.resolve(getDataDir());
+  const previewCache = getTriptychPreviewCache();
+  const cacheKey = buildStarterTriptychPreviewCacheKey(
+    tenantKey,
+    rev,
+    tripletTarget,
+    cfg,
+    archivedFilter.hashes.size
+  );
+  const cached = previewCache.get(cacheKey);
+  if (cached) {
+    previewCache.delete(cacheKey);
+    previewCache.set(cacheKey, cached);
+    return structuredClone(cached);
+  }
+
   const rawGarments = getAllGarments();
   const lookbooks = getAllLookbooks();
   const affinity = getPairwiseAffinityMap();
-  const archivedFilter = getArchivedCombinationFilter();
 
   const activeWearable = rawGarments.filter(
     (g) =>
@@ -470,7 +512,7 @@ export function buildStarterTriptychPreview(
   const lanesReadyAfter = STYLE_LANE_IDS.filter((l) => (simLaneCounts.get(l) || 0) >= 2);
   const totalActive = activeWearable.length;
 
-  return {
+  const result: TriptychPreviewSummary = {
     tripletCount: triplets.length,
     outfitCount: triplets.length * 3,
     uniqueGarmentsCovered: allCoveredIds.size,
@@ -481,9 +523,17 @@ export function buildStarterTriptychPreview(
     lanesReadyAfter,
     triplets,
   };
+  if (previewCache.size >= MAX_TRIPTYCH_PREVIEW_CACHE) {
+    const oldestKey = previewCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      previewCache.delete(oldestKey);
+    }
+  }
+  previewCache.set(cacheKey, structuredClone(result));
+  return result;
 }
 
-function reconstructSlotsFromGarmentIds(
+export function reconstructSlotsFromGarmentIds(
   garmentIds: string[],
   byId: Map<string, Garment>
 ): OutfitSlots | null {
@@ -524,27 +574,13 @@ function reconstructSlotsFromGarmentIds(
   return { baseTop, midLayer, blazer, outerwear, trousers, footwear };
 }
 
-export function buildBakeQueueTripletRecord(): TriptychTripletRecord | null {
-  const queue = getBakeQueue();
-  const garments = getAllGarments();
-  const byId = new Map(garments.map((g) => [g.id, g]));
-
-  const valid: Array<{ slots: OutfitSlots; dayMode: DayMode; features: OutfitStyleFeatures }> = [];
-  for (const q of queue) {
-    if (valid.length >= 3) break;
-    const slots = reconstructSlotsFromGarmentIds(q.garmentIds, byId);
-    if (!slots) continue;
-    const pieces = q.garmentIds.map((id) => byId.get(id)).filter(Boolean) as Garment[];
-    valid.push({
-      slots,
-      dayMode: q.dayMode || "office_smart",
-      features: extractOutfitStyleFeatures(pieces),
-    });
-  }
-  if (valid.length < 3) return null;
-
+function buildTripletRecordFromResolved(
+  entries: Array<{ slots: OutfitSlots; dayMode: DayMode; features: OutfitStyleFeatures }>,
+  tripletIndex = 0,
+  explicitTheme?: "evening_city" | "daylight_tailoring"
+): TriptychTripletRecord {
   const positions: Array<"left" | "center" | "right"> = ["left", "center", "right"];
-  const panels = valid.map((v, idx) => {
+  const panels = entries.slice(0, 3).map((v, idx) => {
     const hash = computeOutfitHash(v.slots);
     const garmentIds = [
       v.slots.outerwear?.id,
@@ -573,53 +609,451 @@ export function buildBakeQueueTripletRecord(): TriptychTripletRecord | null {
     TriptychPanelOutfitSummary,
   ];
 
-  const eveCount = valid.filter((v) => v.dayMode === "evening_drinks").length;
+  const eveCount = entries.slice(0, 3).filter((v) => v.dayMode === "evening_drinks").length;
   return {
-    tripletIndex: 0,
-    lightingTheme: eveCount >= 2 ? "evening_city" : "daylight_tailoring",
+    tripletIndex,
+    lightingTheme: explicitTheme ?? (eveCount >= 2 ? "evening_city" : "daylight_tailoring"),
     status: "planned",
     panels,
   };
 }
 
-async function loadGarmentCutoutBase64(
+export function isSettingsTriptychPackCapable(settings: EffectiveRenderSettings): boolean {
+  if (settings.blockedReason) return false;
+  if (settings.provider === "gemini_direct" && !settings.apiKey) return false;
+  if (!/gemini-3/i.test(settings.model || "")) return false;
+  // BYOK gemini_direct ignores globalImg.protocol
+  if (settings.provider !== "gemini_direct" && settings.protocol === "openai_chat") return false;
+  return true;
+}
+
+export async function evaluateBakeQueuePackEligibility(opts: {
+  user: AuthUser;
+  cfg: AppConfig;
+  targetItems: BakeQueueItem[];
+  packMode?: "auto" | "singles";
+  useProfileRef?: boolean;
+  workerHealthy?: boolean;
+  hasProfileRef?: boolean;
+}): Promise<{ eligible: boolean; reason?: string; settings: EffectiveRenderSettings }> {
+  const settings = resolveEffectiveRenderSettings(opts.cfg, opts.user);
+  if (opts.packMode === "singles") {
+    return { eligible: false, reason: "pack_mode_singles", settings };
+  }
+  if (opts.targetItems.length < 3) {
+    return { eligible: false, reason: "fewer_than_3_items", settings };
+  }
+  if (!opts.cfg.features.liveLookbookGeneration) {
+    return { eligible: false, reason: "live_gen_disabled", settings };
+  }
+  if (settings.blockedReason) {
+    return { eligible: false, reason: "gateway_blocked", settings };
+  }
+  if (settings.provider === "gemini_direct" && !settings.apiKey) {
+    return { eligible: false, reason: "missing_api_key", settings };
+  }
+  if (!/gemini-3/i.test(settings.model || "")) {
+    return { eligible: false, reason: "model_no_2k", settings };
+  }
+  if (settings.provider !== "gemini_direct" && settings.protocol === "openai_chat") {
+    return { eligible: false, reason: "openai_chat_protocol", settings };
+  }
+  if (opts.useProfileRef !== false) {
+    const hasRef = opts.hasProfileRef ?? (await hasTenantProfileRef(opts.user.slug));
+    if (!hasRef) {
+      return { eligible: false, reason: "missing_profile_ref", settings };
+    }
+  }
+  const workerOk = opts.workerHealthy ?? (await checkEnrichmentWorkerHealth()).ok;
+  if (!workerOk) {
+    return { eligible: false, reason: "worker_unhealthy", settings };
+  }
+  return { eligible: true, settings };
+}
+
+interface ResolvedBakePackItem {
+  origIdx: number;
+  item: BakeQueueItem;
+  slots: OutfitSlots;
+  dayMode: DayMode;
+  features: OutfitStyleFeatures;
+  garmentIdSet: Set<string>;
+}
+
+function countUnionSize(a: Set<string>, b: Set<string>, c?: Set<string>): number {
+  const union = new Set<string>(a);
+  for (const id of b) union.add(id);
+  if (c) {
+    for (const id of c) union.add(id);
+  }
+  return union.size;
+}
+
+function unionTier(unionSize: number): number {
+  if (unionSize <= 9) return 0; // <= 10 refs including profile photo
+  if (unionSize <= 13) return 1; // <= 14 direct_cards cap
+  return 2;
+}
+
+function packResolvedPartition(
+  items: ResolvedBakePackItem[]
+): { groups: ResolvedBakePackItem[][]; leftover: ResolvedBakePackItem[] } {
+  const pool = [...items];
+  const groups: ResolvedBakePackItem[][] = [];
+
+  while (pool.length >= 3) {
+    let pickIndices: [number, number, number] = [0, 1, 2];
+
+    if (pool.length <= 24) {
+      let bestTier = Infinity;
+      let bestUnion = Infinity;
+      for (let i = 0; i < pool.length - 2; i++) {
+        for (let j = i + 1; j < pool.length - 1; j++) {
+          for (let k = j + 1; k < pool.length; k++) {
+            const uSize = countUnionSize(
+              pool[i].garmentIdSet,
+              pool[j].garmentIdSet,
+              pool[k].garmentIdSet
+            );
+            const tier = unionTier(uSize);
+            if (tier < bestTier || (tier === bestTier && uSize < bestUnion)) {
+              bestTier = tier;
+              bestUnion = uSize;
+              pickIndices = [i, j, k];
+            }
+          }
+        }
+      }
+    } else {
+      let bestJ = 1;
+      let bestPairUnion = Infinity;
+      for (let j = 1; j < pool.length; j++) {
+        const uSize = countUnionSize(pool[0].garmentIdSet, pool[j].garmentIdSet);
+        if (uSize < bestPairUnion) {
+          bestPairUnion = uSize;
+          bestJ = j;
+        }
+      }
+      let bestK = bestJ === 1 ? 2 : 1;
+      let bestTier = Infinity;
+      let bestTripleUnion = Infinity;
+      for (let k = 1; k < pool.length; k++) {
+        if (k === bestJ) continue;
+        const uSize = countUnionSize(
+          pool[0].garmentIdSet,
+          pool[bestJ].garmentIdSet,
+          pool[k].garmentIdSet
+        );
+        const tier = unionTier(uSize);
+        if (tier < bestTier || (tier === bestTier && uSize < bestTripleUnion)) {
+          bestTier = tier;
+          bestTripleUnion = uSize;
+          bestK = k;
+        }
+      }
+      const sorted = [0, bestJ, bestK].sort((a, b) => a - b);
+      pickIndices = [sorted[0], sorted[1], sorted[2]];
+    }
+
+    const [i, j, k] = pickIndices;
+    const chosen = [pool[i], pool[j], pool[k]];
+    pool.splice(k, 1);
+    pool.splice(j, 1);
+    pool.splice(i, 1);
+    groups.push(chosen);
+  }
+
+  return { groups, leftover: pool };
+}
+
+export function planBakeQueuePacking(
+  items: BakeQueueItem[],
+  garmentsById: Map<string, Garment>
+): { triplets: TriptychTripletRecord[]; singles: BakeQueueItem[] } {
+  const daylightPool: ResolvedBakePackItem[] = [];
+  const eveningPool: ResolvedBakePackItem[] = [];
+  const invalidSingles: Array<{ origIdx: number; item: BakeQueueItem }> = [];
+
+  for (let origIdx = 0; origIdx < items.length; origIdx++) {
+    const item = items[origIdx];
+    const slots = reconstructSlotsFromGarmentIds(item.garmentIds, garmentsById);
+    if (!slots) {
+      invalidSingles.push({ origIdx, item });
+      continue;
+    }
+    const pieces = item.garmentIds.map((id) => garmentsById.get(id)).filter(Boolean) as Garment[];
+    const dayMode: DayMode = item.dayMode || "office_smart";
+    const resolved: ResolvedBakePackItem = {
+      origIdx,
+      item,
+      slots,
+      dayMode,
+      features: extractOutfitStyleFeatures(pieces),
+      garmentIdSet: new Set(item.garmentIds),
+    };
+    if (dayMode === "evening_drinks") {
+      eveningPool.push(resolved);
+    } else {
+      daylightPool.push(resolved);
+    }
+  }
+
+  const daylightPacked = packResolvedPartition(daylightPool);
+  const eveningPacked = packResolvedPartition(eveningPool);
+
+  const triplets: TriptychTripletRecord[] = [];
+  let tIdx = 0;
+  for (const grp of daylightPacked.groups) {
+    triplets.push(buildTripletRecordFromResolved(grp, tIdx++, "daylight_tailoring"));
+  }
+  for (const grp of eveningPacked.groups) {
+    triplets.push(buildTripletRecordFromResolved(grp, tIdx++, "evening_city"));
+  }
+
+  const singlesWithOrder: Array<{ origIdx: number; item: BakeQueueItem }> = [
+    ...invalidSingles,
+    ...daylightPacked.leftover.map((r) => ({ origIdx: r.origIdx, item: r.item })),
+    ...eveningPacked.leftover.map((r) => ({ origIdx: r.origIdx, item: r.item })),
+  ].sort((a, b) => a.origIdx - b.origIdx);
+
+  return {
+    triplets,
+    singles: singlesWithOrder.map((s) => s.item),
+  };
+}
+
+export function buildBakeQueueTripletRecord(): TriptychTripletRecord | null {
+  const queue = getBakeQueue();
+  const garments = getAllGarments();
+  const byId = new Map(garments.map((g) => [g.id, g]));
+
+  const valid: Array<{ slots: OutfitSlots; dayMode: DayMode; features: OutfitStyleFeatures }> = [];
+  for (const q of queue) {
+    if (valid.length >= 3) break;
+    const slots = reconstructSlotsFromGarmentIds(q.garmentIds, byId);
+    if (!slots) continue;
+    const pieces = q.garmentIds.map((id) => byId.get(id)).filter(Boolean) as Garment[];
+    valid.push({
+      slots,
+      dayMode: q.dayMode || "office_smart",
+      features: extractOutfitStyleFeatures(pieces),
+    });
+  }
+  if (valid.length < 3) return null;
+
+  return buildTripletRecordFromResolved(valid, 0);
+}
+
+async function loadGarmentReferenceImage(
   userSlug: string,
   garment: Garment
-): Promise<string | null> {
+): Promise<{ mimeType: string; data: string } | null> {
   const store = getMediaStore();
-  const urls = [garment.cutoutImage, garment.cardImage].filter(Boolean);
+  const urls = [garment.cardImage, garment.cutoutImage].filter(Boolean);
   for (const apiUrl of urls) {
     if (apiUrl.startsWith("/api/media/")) {
       const rel = normalizeMediaRelPath(apiUrl.slice("/api/media/".length));
       const obj = await store.getObject(userSlug, rel);
       if (obj && obj.buffer.length > 0) {
-        return obj.buffer.toString("base64");
+        const magic = detectImageMagic(obj.buffer);
+        return {
+          mimeType: magic?.mime || obj.contentType || inferContentType(rel),
+          data: obj.buffer.toString("base64"),
+        };
       }
     } else if (apiUrl.startsWith("/placeholders/")) {
       const placeholdersRoot = path.resolve(process.cwd(), "public", "placeholders");
       const pubPath = path.resolve(process.cwd(), "public", apiUrl.slice(1));
       if (pubPath.startsWith(placeholdersRoot + path.sep) && fs.existsSync(pubPath)) {
-        return fs.readFileSync(pubPath).toString("base64");
+        const buf = fs.readFileSync(pubPath);
+        if (buf.length > 0) {
+          const magic = detectImageMagic(buf);
+          return {
+            mimeType: magic?.mime || inferContentType(pubPath),
+            data: buf.toString("base64"),
+          };
+        }
       }
     }
   }
   return null;
 }
 
-function describeSlotsForPrompt(slots: OutfitSlots): string {
-  const isOnePiece = slots.baseTop.category === "dress_jumpsuit";
-  return [
-    slots.outerwear ? `Outerwear: ${slots.outerwear.name} (${slots.outerwear.primaryColor})` : null,
-    slots.blazer ? `Blazer: ${slots.blazer.name} (${slots.blazer.primaryColor})` : null,
-    slots.midLayer ? `Mid-layer: ${slots.midLayer.name} (${slots.midLayer.primaryColor})` : null,
-    `${isOnePiece ? "One-piece" : "Top"}: ${slots.baseTop.name} (${slots.baseTop.primaryColor})`,
-    slots.trousers
-      ? `${slots.trousers.category === "skirt" ? "Skirt" : "Trousers"}: ${slots.trousers.name} (${slots.trousers.primaryColor})`
-      : null,
-    `Footwear: ${slots.footwear.name} (${slots.footwear.primaryColor})`,
-  ]
-    .filter(Boolean)
-    .join("; ");
+function resolveMaxDirectTriptychRefs(model: string): number {
+  return /gemini-2\.5/i.test(model) ? 4 : 14;
+}
+
+function getOrderedPanelGarments(
+  slots: OutfitSlots
+): Array<{ role: string; garment: Garment }> {
+  const raw: Array<{ role: string; garment: Garment | null | undefined }> = [
+    { role: "OUTER", garment: slots.outerwear },
+    { role: "BLAZER", garment: slots.blazer },
+    { role: "KNIT", garment: slots.midLayer },
+    {
+      role: slots.baseTop.category === "dress_jumpsuit" ? "ONE-PIECE" : "TOP",
+      garment: slots.baseTop,
+    },
+    {
+      role: slots.trousers?.category === "skirt" ? "SKIRT" : "BOTTOM",
+      garment: slots.trousers,
+    },
+    { role: "SHOES", garment: slots.footwear },
+  ];
+  return raw.filter(
+    (entry): entry is { role: string; garment: Garment } => Boolean(entry.garment)
+  );
+}
+
+interface TriptychJobPayload {
+  stylePack: StylePackId;
+  source: "starter_mmu" | "bake_queue";
+  useProfileRef: boolean;
+  totalTriplets: number;
+}
+
+interface TriptychJobCheckpoint {
+  triplets: TriptychTripletRecord[];
+  completedTriplets: number;
+  generatedLookbooksCount: number;
+  creditsCharged: number;
+  unlockedCalibrationLanes: StyleLaneId[];
+  activeTripletIndex: number | null;
+  reservedCreditDate?: string;
+  creditSource?: "shared" | "byok";
+  refMode?: "direct_cards" | "panel_boards";
+  panelBoardSpoolPaths?: string[];
+  usedBackdropIds?: string[];
+  panelBackdropIds?: string[];
+  renderProvider?: ImageGenProvider;
+  renderProtocol?: string;
+  renderModel?: string;
+  fellBackFromImageSize?: boolean;
+  fellBackFromAspectRatio?: boolean;
+  rawWidth?: number;
+  rawHeight?: number;
+  recipeSpoolPath?: string;
+  rawSpoolPath?: string;
+  rawMimeType?: string;
+  lastError?: string;
+}
+
+function clearActiveTripletTransientFields(cp: TriptychJobCheckpoint): void {
+  delete cp.refMode;
+  delete cp.panelBoardSpoolPaths;
+  delete cp.recipeSpoolPath;
+  delete cp.rawSpoolPath;
+  delete cp.rawMimeType;
+  delete cp.panelBackdropIds;
+  delete cp.renderProvider;
+  delete cp.renderProtocol;
+  delete cp.renderModel;
+  delete cp.fellBackFromImageSize;
+  delete cp.fellBackFromAspectRatio;
+  delete cp.rawWidth;
+  delete cp.rawHeight;
+}
+
+function writeSpoolFileAtomic(absPath: string, data: Buffer): void {
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  const tmp = `${absPath}.tmp.${crypto.randomBytes(4).toString("hex")}`;
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, absPath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function unlinkSafe(absPath: string | null | undefined): void {
+  if (!absPath) return;
+  try {
+    fs.unlinkSync(absPath);
+  } catch {
+    // ignore missing file
+  }
+}
+
+function refundCheckpointCreditIfToday(userId: string, cp: TriptychJobCheckpoint): void {
+  if (!cp.reservedCreditDate) return;
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (cp.reservedCreditDate === todayUtc && isMultiUserInitialized()) {
+    const source: "shared" | "byok" = cp.creditSource === "byok" ? "byok" : "shared";
+    releaseReservedRenderCredit(userId, source, cp.reservedCreditDate);
+  }
+  delete cp.reservedCreditDate;
+  delete cp.creditSource;
+}
+
+export function jobRecordToTriptychJob(job: JobRecord): TriptychJobRecord {
+  const payload = (job.payload || {}) as Partial<TriptychJobPayload>;
+  const cp = (job.checkpoint || {}) as Partial<TriptychJobCheckpoint>;
+  const triplets = Array.isArray(cp.triplets) ? cp.triplets : [];
+  const completedTriplets =
+    typeof cp.completedTriplets === "number"
+      ? cp.completedTriplets
+      : triplets.filter((t) => t.status === "done").length;
+  const generatedLookbooksCount =
+    typeof cp.generatedLookbooksCount === "number"
+      ? cp.generatedLookbooksCount
+      : completedTriplets * 3;
+  const creditsCharged =
+    typeof cp.creditsCharged === "number" ? cp.creditsCharged : completedTriplets;
+  const unlockedCalibrationLanes = Array.isArray(cp.unlockedCalibrationLanes)
+    ? cp.unlockedCalibrationLanes
+    : [];
+
+  const mappedStatus: TriptychJobStatus =
+    job.status === "paused"
+      ? "quota_paused"
+      : job.status === "failed" || job.status === "cancelled"
+        ? "failed"
+        : job.status === "completed"
+          ? "completed"
+          : job.status === "running"
+            ? "running"
+            : "queued";
+
+  const error =
+    mappedStatus === "failed" || mappedStatus === "quota_paused"
+      ? job.errorMessage || cp.lastError || undefined
+      : undefined;
+
+  return {
+    jobId: job.id,
+    userSlug: job.userSlug,
+    stylePack: payload.stylePack || "menswear",
+    source: payload.source === "bake_queue" ? "bake_queue" : "starter_mmu",
+    useProfileRef: payload.useProfileRef !== false,
+    status: mappedStatus,
+    totalTriplets:
+      typeof payload.totalTriplets === "number" ? payload.totalTriplets : triplets.length,
+    completedTriplets,
+    generatedLookbooksCount,
+    creditsCharged,
+    unlockedCalibrationLanes,
+    triplets,
+    ...(error ? { error } : {}),
+    createdAt: new Date(job.createdAtMs).toISOString(),
+    updatedAt: new Date(job.updatedAtMs).toISOString(),
+  };
+}
+
+export function listTriptychJobs(): TriptychJobRecord[] {
+  const tenant = getCurrentTenant();
+  if (!tenant) {
+    throw new Error("Tenant context required");
+  }
+  return listJobs({
+    userSlug: tenant.slug,
+    type: "triptych.run",
+    limit: MAX_STORED_TRIPTYCH_JOBS,
+  }).map(jobRecordToTriptychJob);
 }
 
 export function createTriptychJob(opts: {
@@ -627,332 +1061,1154 @@ export function createTriptychJob(opts: {
   source: "starter_mmu" | "bake_queue";
   triplets: TriptychTripletRecord[];
   useProfileRef: boolean;
+  traceId?: string;
 }): TriptychJobRecord {
-  const cfg = loadConfig();
-  const nowIso = new Date().toISOString();
-  const job: TriptychJobRecord = {
-    jobId: `tripjob_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
-    userSlug: opts.user.slug,
+  const cfg = loadConfig(opts.user.slug);
+  const triplets = structuredClone(opts.triplets);
+  const payload: TriptychJobPayload = {
     stylePack: cfg.userProfile.stylePack,
     source: opts.source,
     useProfileRef: opts.useProfileRef,
-    status: "queued",
-    totalTriplets: opts.triplets.length,
+    totalTriplets: triplets.length,
+  };
+  const checkpoint: TriptychJobCheckpoint = {
+    triplets,
     completedTriplets: 0,
     generatedLookbooksCount: 0,
     creditsCharged: 0,
     unlockedCalibrationLanes: [],
-    triplets: opts.triplets,
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    activeTripletIndex: null,
   };
-  return upsertTriptychJob(job);
+  const { job } = enqueueJob({
+    user: opts.user,
+    type: "triptych.run",
+    pool: "cv_sidecar",
+    stage: "compose",
+    priority: 80,
+    maxAttempts: 1,
+    idempotencyKey: null,
+    payload: payload as unknown as Record<string, unknown>,
+    checkpoint: checkpoint as unknown as Record<string, unknown>,
+    progressTotal: triplets.length,
+    progressLabel: `Queued ${triplets.length} triptych(s)`,
+    traceId: opts.traceId,
+  });
+  return jobRecordToTriptychJob(job);
 }
 
-export async function executeTriptychJob(
+export function prepareTriptychJobForResume(
   user: AuthUser,
-  jobId: string,
-  traceId?: string
-): Promise<TriptychJobRecord> {
-  return runWithTenant(user, async () => {
-    const jobs = listTriptychJobs();
-    const job = jobs.find((j) => j.jobId === jobId);
-    if (!job) {
-      throw new Error(`Triptych job '${jobId}' not found`);
+  jobId: string
+): TriptychJobRecord | null {
+  return runWithTenant(user, () => {
+    const existing = getJob(jobId);
+    if (!existing || existing.userSlug !== user.slug || existing.type !== "triptych.run") {
+      return null;
+    }
+    if (
+      existing.status === "queued" ||
+      existing.status === "running" ||
+      existing.status === "completed" ||
+      existing.status === "waiting_external"
+    ) {
+      return jobRecordToTriptychJob(existing);
+    }
+    if (existing.status === "cancelled") {
+      throw new JobConflictError("Cancelled triptych jobs cannot be resumed.");
     }
 
-    const cfg = loadConfig();
+    const cp = structuredClone(existing.checkpoint) as unknown as TriptychJobCheckpoint;
+    const triplets = Array.isArray(cp.triplets) ? cp.triplets : [];
+    for (const triplet of triplets) {
+      if (triplet.status !== "done") {
+        triplet.status = "planned";
+        delete triplet.error;
+      }
+    }
+    cp.triplets = triplets;
+    cp.activeTripletIndex = null;
+    clearActiveTripletTransientFields(cp);
+    delete cp.lastError;
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    if (cp.reservedCreditDate && cp.reservedCreditDate !== todayUtc) {
+      delete cp.reservedCreditDate;
+      delete cp.creditSource;
+    }
+    try {
+      fs.rmSync(getJobSpoolDir(jobId), { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+
+    const res = resumeJob(jobId, {
+      userSlug: user.slug,
+      stage: "compose",
+      pool: "cv_sidecar",
+      priority: 80,
+      maxAttempts: 1,
+      checkpoint: cp as unknown as Record<string, unknown>,
+      progressLabel: `Resuming (${cp.completedTriplets || 0}/${triplets.length})`,
+    });
+    return res ? jobRecordToTriptychJob(res.job) : null;
+  });
+}
+
+export async function waitForTriptychJob(
+  user: AuthUser,
+  jobId: string,
+  timeoutMs = 240_000
+): Promise<TriptychJobRecord> {
+  const existing = getJob(jobId);
+  if (!existing || existing.userSlug !== user.slug || existing.type !== "triptych.run") {
+    throw new Error(`Triptych job '${jobId}' not found`);
+  }
+  const done = await waitForJob(jobId, { timeoutMs });
+  return jobRecordToTriptychJob(done);
+}
+
+export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStageOutcome> {
+  const { job, user } = ctx;
+  const payload = (job.payload || {}) as unknown as TriptychJobPayload;
+  const cp = structuredClone(job.checkpoint || {}) as unknown as TriptychJobCheckpoint;
+  const triplets = Array.isArray(cp.triplets) ? cp.triplets : [];
+  cp.triplets = triplets;
+  if (typeof cp.completedTriplets !== "number") {
+    cp.completedTriplets = triplets.filter((t) => t.status === "done").length;
+  }
+  if (typeof cp.generatedLookbooksCount !== "number") {
+    cp.generatedLookbooksCount = cp.completedTriplets * 3;
+  }
+  if (typeof cp.creditsCharged !== "number") {
+    cp.creditsCharged = cp.completedTriplets;
+  }
+  if (!Array.isArray(cp.unlockedCalibrationLanes)) {
+    cp.unlockedCalibrationLanes = [];
+  }
+
+  const cfg = loadConfig(user.slug);
+  const traceId = job.traceId;
+  const useProfileRef = payload.useProfileRef !== false;
+
+  if (job.stage === "compose") {
+    const triplet = triplets.find((t) => t.status !== "done");
+    if (!triplet) {
+      return {
+        outcome: "completed",
+        checkpoint: cp as unknown as Record<string, unknown>,
+        result: {
+          completedTriplets: cp.completedTriplets,
+          generatedLookbooksCount: cp.generatedLookbooksCount,
+          creditsCharged: cp.creditsCharged,
+          unlockedCalibrationLanes: cp.unlockedCalibrationLanes,
+        },
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+        progressLabel: `Baked ${cp.generatedLookbooksCount} lookbooks`,
+      };
+    }
+
+    const failPreflight = (msg: string, code: string): never => {
+      triplet.status = "failed";
+      triplet.error = msg;
+      cp.lastError = msg;
+      cp.activeTripletIndex = null;
+      throw new FatalJobError(msg, {
+        code,
+        checkpoint: cp as unknown as Record<string, unknown>,
+      });
+    };
+
     if (!cfg.features.liveLookbookGeneration) {
-      job.status = "failed";
-      job.error = "Live lookbook generation is disabled in your Settings.";
-      return upsertTriptychJob(job);
+      failPreflight("Live lookbook generation is disabled in your Settings.", "LIVE_GEN_DISABLED");
     }
 
     const workerHealth = await checkEnrichmentWorkerHealth();
     if (!workerHealth.ok) {
-      job.status = "failed";
-      job.error = `Enrichment CV worker is offline (${workerHealth.error || "unreachable"}). Zero credits charged.`;
-      return upsertTriptychJob(job);
+      failPreflight(
+        `Enrichment CV worker is offline (${workerHealth.error || "unreachable"}). Zero credits charged.`,
+        "CV_WORKER_OFFLINE"
+      );
     }
 
     const settings = resolveEffectiveRenderSettings(cfg, user);
     if (settings.blockedReason) {
-      job.status = "failed";
-      job.error = settings.blockedReason;
-      return upsertTriptychJob(job);
+      failPreflight(settings.blockedReason, "POLICY_BLOCKED");
     }
     if (settings.provider === "gemini_direct" && !settings.apiKey) {
-      job.status = "failed";
-      job.error = "No Gemini API key configured (add a shared key in Admin or personal BYOK key in Settings).";
-      return upsertTriptychJob(job);
+      failPreflight(
+        "No Gemini API key configured (add a shared key in Admin or personal BYOK key in Settings).",
+        "MISSING_API_KEY"
+      );
     }
 
-    let profileRefImg: { mimeType: string; data: string } | null = null;
-    if (job.useProfileRef) {
-      profileRefImg = await readProfileRefImage(user.slug);
-      if (!profileRefImg) {
-        job.status = "failed";
-        job.error =
-          "No likeness reference photo uploaded yet. Upload your reference photo or enable anonymous editorial mannequin mode.";
-        return upsertTriptychJob(job);
+    if (useProfileRef) {
+      const hasRef = await hasTenantProfileRef(user.slug);
+      if (!hasRef) {
+        failPreflight(
+          "No likeness reference photo uploaded yet. Upload your reference photo or enable anonymous editorial mannequin mode.",
+          "MISSING_PROFILE_REF"
+        );
       }
     }
 
-    job.status = "running";
-    job.error = undefined;
-    upsertTriptychJob(job);
-
-    const garments = getAllGarments();
-    const byId = new Map(garments.map((g) => [g.id, g]));
-    const store = getMediaStore();
     const creditSource: "shared" | "byok" = settings.keySource === "byok" ? "byok" : "shared";
     const effectiveCap = isMultiUserInitialized()
       ? user.dailyRenderQuota
       : cfg.integrations.dailyAutoRenderCap;
 
-    for (const triplet of job.triplets) {
-      if (triplet.status === "done") continue;
-
-      // 1. Atomic SQLite CAS credit reservation (1 credit per 3-up 16:9 triptych call)
-      let reservedDate: string | null = null;
-      if (isMultiUserInitialized()) {
-        const resv = tryReserveRenderCredit(user.id, creditSource, effectiveCap);
-        if (!resv.reserved) {
-          triplet.status = "quota_paused";
-          triplet.error = `Daily shared render quota reached (${resv.usedAfter}/${effectiveCap}). Resume tomorrow or add a personal Gemini BYOK key.`;
-          job.status = "quota_paused";
-          job.error = triplet.error;
-          upsertTriptychJob(job);
-          return job;
-        }
-        reservedDate = resv.usageDate;
+    if (!cp.reservedCreditDate && isMultiUserInitialized()) {
+      const resv = tryReserveRenderCredit(user.id, creditSource, effectiveCap);
+      if (!resv.reserved) {
+        const msg = `Daily shared render quota reached (${resv.usedAfter}/${effectiveCap}). Resume tomorrow or add a personal Gemini BYOK key.`;
+        triplet.status = "quota_paused";
+        triplet.error = msg;
+        cp.lastError = msg;
+        cp.activeTripletIndex = null;
+        throw new PauseJobError(msg, {
+          code: "QUOTA_PAUSED",
+          checkpoint: cp as unknown as Record<string, unknown>,
+        });
       }
+      cp.reservedCreditDate = resv.usageDate;
+      cp.creditSource = creditSource;
+    }
 
-      try {
-        // 2. Compose 1920x1080 3-Column Visual Recipe Sheet via Python CV worker
-        triplet.status = "compositing";
-        triplet.error = undefined;
-        upsertTriptychJob(job);
+    cp.activeTripletIndex = triplet.tripletIndex;
+    triplet.status = "compositing";
+    delete triplet.error;
+    ctx.updateProgress({
+      done: cp.completedTriplets,
+      total: triplets.length,
+      label: `Triplet ${triplet.tripletIndex + 1}/${triplets.length}: Preparing references`,
+      checkpoint: cp as unknown as Record<string, unknown>,
+    });
 
-        const panelSlotsList: OutfitSlots[] = [];
-        const recipePanels: Array<{
-          label: string;
-          subtitle?: string;
-          items: Array<{ role: string; name: string; imageBase64: string }>;
-        }> = [];
+    const boardAbsPaths: string[] = [];
+    try {
+      const garments = getAllGarments();
+      const byId = new Map(garments.map((g) => [g.id, g]));
+      const uniqueRefs = new Map<string, { mimeType: string; data: string }>();
+      const recipePanels: Array<{
+        label: string;
+        subtitle?: string;
+        items: Array<{ role: string; name: string; imageBase64: string }>;
+      }> = [];
 
-        for (let pIdx = 0; pIdx < 3; pIdx++) {
-          const panel = triplet.panels[pIdx];
-          const slots = reconstructSlotsFromGarmentIds(panel.garmentIds, byId);
-          if (!slots) {
-            throw new Error(`Missing garments in closet for panel ${pIdx + 1} (${panel.title})`);
-          }
-          panelSlotsList.push(slots);
+      for (let pIdx = 0; pIdx < 3; pIdx++) {
+        const panel = triplet.panels[pIdx];
+        const slots = reconstructSlotsFromGarmentIds(panel.garmentIds, byId);
+        if (!slots) {
+          throw new Error(`Missing garments in closet for panel ${pIdx + 1} (${panel.title})`);
+        }
 
-          const orderedPieces: Array<{ role: string; garment: Garment | null | undefined }> = [
-            { role: "OUTER", garment: slots.outerwear },
-            { role: "BLAZER", garment: slots.blazer },
-            { role: "KNIT", garment: slots.midLayer },
-            {
-              role: slots.baseTop.category === "dress_jumpsuit" ? "ONE-PIECE" : "TOP",
-              garment: slots.baseTop,
-            },
-            {
-              role: slots.trousers?.category === "skirt" ? "SKIRT" : "BOTTOM",
-              garment: slots.trousers,
-            },
-            { role: "SHOES", garment: slots.footwear },
-          ];
-
-          const recipeItems: Array<{ role: string; name: string; imageBase64: string }> = [];
-          for (const entry of orderedPieces) {
-            if (!entry.garment) continue;
-            const b64 = await loadGarmentCutoutBase64(user.slug, entry.garment);
-            if (b64) {
-              recipeItems.push({
-                role: entry.role,
-                name: entry.garment.name,
-                imageBase64: b64,
-              });
+        const orderedPieces = getOrderedPanelGarments(slots);
+        const recipeItems: Array<{ role: string; name: string; imageBase64: string }> = [];
+        for (const entry of orderedPieces) {
+          let loaded = uniqueRefs.get(entry.garment.id);
+          if (!loaded) {
+            const fetched = await loadGarmentReferenceImage(user.slug, entry.garment);
+            if (fetched) {
+              loaded = fetched;
+              uniqueRefs.set(entry.garment.id, fetched);
             }
           }
-          if (recipeItems.length === 0) {
+          if (loaded) {
+            recipeItems.push({
+              role: entry.role,
+              name: entry.garment.name,
+              imageBase64: loaded.data,
+            });
+          }
+        }
+        if (recipeItems.length === 0) {
+          throw new Error(`Could not load garment cutouts for panel ${pIdx + 1}`);
+        }
+        recipePanels.push({
+          label: `PANEL ${pIdx + 1}`,
+          subtitle: panel.dayMode.replace(/_/g, " ").toUpperCase(),
+          items: recipeItems,
+        });
+      }
+
+      const maxDirectRefs = resolveMaxDirectTriptychRefs(settings.model);
+      const totalDirectRefs = (useProfileRef ? 1 : 0) + uniqueRefs.size;
+
+      if (totalDirectRefs <= maxDirectRefs) {
+        cp.refMode = "direct_cards";
+        delete cp.panelBoardSpoolPaths;
+        delete cp.recipeSpoolPath;
+        delete cp.lastError;
+      } else {
+        const spoolRelPaths: string[] = [];
+        for (let pIdx = 0; pIdx < 3; pIdx++) {
+          const board = await composeTriptychRecipeWithWorker({
+            panels: [recipePanels[pIdx]],
+            canvasWidth: 1080,
+            canvasHeight: 1280,
+          });
+          const boardBuf = Buffer.from(board.webpBase64, "base64");
+          assertSpoolBudget(boardBuf.byteLength);
+          const boardAbs = path.join(ctx.spoolDir, `t${triplet.tripletIndex}_panel${pIdx}.webp`);
+          writeSpoolFileAtomic(boardAbs, boardBuf);
+          boardAbsPaths.push(boardAbs);
+          spoolRelPaths.push(toSpoolRelPath(boardAbs));
+        }
+        cp.refMode = "panel_boards";
+        cp.panelBoardSpoolPaths = spoolRelPaths;
+        delete cp.recipeSpoolPath;
+        delete cp.lastError;
+      }
+
+      return {
+        outcome: "requeue",
+        stage: "generate",
+        pool: "imgen_gateway",
+        priority: 80,
+        maxAttempts: 1,
+        checkpoint: cp as unknown as Record<string, unknown>,
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+        progressLabel: `Triplet ${triplet.tripletIndex + 1}/${triplets.length}: Rendering 16:9`,
+      };
+    } catch (err) {
+      refundCheckpointCreditIfToday(user.id, cp);
+      for (const p of boardAbsPaths) unlinkSafe(p);
+      clearActiveTripletTransientFields(cp);
+      cp.activeTripletIndex = null;
+      const msg = err instanceof Error ? err.message : "Triptych recipe composition failed";
+      triplet.status = "failed";
+      triplet.error = msg;
+      cp.lastError = msg;
+      logWarn({
+        traceId,
+        jobId: job.id,
+        category: "imgen.gateway",
+        event: "triptych.triplet_failed",
+        ok: false,
+        error: msg,
+        meta: { jobId: job.id, tripletIndex: triplet.tripletIndex, stage: "compose" },
+      });
+      throw new FatalJobError(msg, {
+        code: "COMPOSE_FAILED",
+        checkpoint: cp as unknown as Record<string, unknown>,
+      });
+    }
+  }
+
+  if (job.stage === "generate") {
+    const triplet =
+      (cp.activeTripletIndex !== null
+        ? triplets.find((t) => t.tripletIndex === cp.activeTripletIndex)
+        : undefined) || triplets.find((t) => t.status !== "done");
+    if (!triplet) {
+      return {
+        outcome: "completed",
+        checkpoint: cp as unknown as Record<string, unknown>,
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+      };
+    }
+
+    if (isMultiUserInitialized() && !cp.reservedCreditDate) {
+      triplet.status = "planned";
+      delete triplet.error;
+      clearActiveTripletTransientFields(cp);
+      cp.activeTripletIndex = null;
+      return {
+        outcome: "requeue",
+        stage: "compose",
+        pool: "cv_sidecar",
+        priority: 80,
+        maxAttempts: 1,
+        checkpoint: cp as unknown as Record<string, unknown>,
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+      };
+    }
+
+    const refMode = cp.refMode;
+    const boardAbsPaths: string[] = [];
+    let spoolInvalid = false;
+
+    if (refMode === "panel_boards") {
+      const relPaths = Array.isArray(cp.panelBoardSpoolPaths) ? cp.panelBoardSpoolPaths : [];
+      if (relPaths.length !== 3) {
+        spoolInvalid = true;
+      } else {
+        for (const rel of relPaths) {
+          try {
+            const abs = resolveSpoolRelPath(rel);
+            if (!fs.existsSync(abs)) {
+              spoolInvalid = true;
+              break;
+            }
+            boardAbsPaths.push(abs);
+          } catch {
+            spoolInvalid = true;
+            break;
+          }
+        }
+      }
+    } else if (refMode !== "direct_cards") {
+      spoolInvalid = true;
+    }
+
+    if (spoolInvalid) {
+      refundCheckpointCreditIfToday(user.id, cp);
+      for (const p of boardAbsPaths) unlinkSafe(p);
+      if (cp.recipeSpoolPath) {
+        try {
+          unlinkSafe(resolveSpoolRelPath(cp.recipeSpoolPath));
+        } catch {
+          // ignore
+        }
+      }
+      clearActiveTripletTransientFields(cp);
+      cp.activeTripletIndex = null;
+      const msg = "Recipe sheet spool file missing; credit refunded.";
+      triplet.status = "failed";
+      triplet.error = msg;
+      cp.lastError = msg;
+      throw new FatalJobError(msg, {
+        code: "SPOOL_MISSING",
+        checkpoint: cp as unknown as Record<string, unknown>,
+      });
+    }
+
+    triplet.status = "generating";
+    delete triplet.error;
+    ctx.updateProgress({
+      done: cp.completedTriplets,
+      total: triplets.length,
+      label: `Triplet ${triplet.tripletIndex + 1}/${triplets.length}: Rendering 16:9`,
+      checkpoint: cp as unknown as Record<string, unknown>,
+    });
+
+    const rawAbsPath = path.join(ctx.spoolDir, `t${triplet.tripletIndex}_raw.bin`);
+    try {
+      const settings = resolveEffectiveRenderSettings(cfg, user);
+      if (settings.blockedReason) {
+        throw new Error(settings.blockedReason);
+      }
+      if (settings.provider === "gemini_direct" && !settings.apiKey) {
+        throw new Error(
+          "No Gemini API key configured (add a shared key in Admin or personal BYOK key in Settings)."
+        );
+      }
+
+      let profileRefImg: { mimeType: string; data: string } | null = null;
+      if (useProfileRef) {
+        profileRefImg = await readProfileRefImage(user.slug);
+        if (!profileRefImg) {
+          throw new Error(
+            "No likeness reference photo uploaded yet. Upload your reference photo or enable anonymous editorial mannequin mode."
+          );
+        }
+      }
+
+      const garments = getAllGarments();
+      const byId = new Map(garments.map((g) => [g.id, g]));
+      const panelSlotsList: OutfitSlots[] = [];
+      for (let pIdx = 0; pIdx < 3; pIdx++) {
+        const panel = triplet.panels[pIdx];
+        const slots = reconstructSlotsFromGarmentIds(panel.garmentIds, byId);
+        if (!slots) {
+          throw new Error(`Missing garments in closet for panel ${pIdx + 1} (${panel.title})`);
+        }
+        panelSlotsList.push(slots);
+      }
+
+      const refImages: Array<{ mimeType: string; data: string }> = [];
+      if (profileRefImg) {
+        refImages.push(profileRefImg);
+      }
+      let nextRefNum = profileRefImg ? 2 : 1;
+
+      const promptPanels: TriptychPromptPanelInput[] = [];
+      if (refMode === "direct_cards") {
+        const garmentRefLabels = new Map<string, string>();
+        for (let pIdx = 0; pIdx < 3; pIdx++) {
+          const orderedPieces = getOrderedPanelGarments(panelSlotsList[pIdx]);
+          let panelLoadedCount = 0;
+          for (const entry of orderedPieces) {
+            if (!garmentRefLabels.has(entry.garment.id)) {
+              const loaded = await loadGarmentReferenceImage(user.slug, entry.garment);
+              if (loaded) {
+                garmentRefLabels.set(entry.garment.id, `Image ${nextRefNum++}`);
+                refImages.push(loaded);
+                panelLoadedCount += 1;
+              }
+            } else {
+              panelLoadedCount += 1;
+            }
+          }
+          if (panelLoadedCount === 0) {
             throw new Error(`Could not load garment cutouts for panel ${pIdx + 1}`);
           }
-          recipePanels.push({
-            label: `PANEL ${pIdx + 1}`,
-            subtitle: panel.dayMode.replace(/_/g, " ").toUpperCase(),
-            items: recipeItems,
+          const panel = triplet.panels[pIdx];
+          promptPanels.push({
+            position: panel.position,
+            dayMode: panel.dayMode,
+            signatureHash: panel.signatureHash,
+            slots: panelSlotsList[pIdx],
+            garmentRefLabels,
           });
         }
-
-        const recipeSheet = await composeTriptychRecipeWithWorker({
-          panels: recipePanels,
-          canvasWidth: 1920,
-          canvasHeight: 1080,
-        });
-
-        // 3. Dispatch 2-image multimodal 16:9 generation
-        triplet.status = "generating";
-        upsertTriptychJob(job);
-
-        const refImages: Array<{ mimeType: string; data: string }> = [];
-        if (profileRefImg) {
-          refImages.push(profileRefImg);
-        }
-        refImages.push({
-          mimeType: "image/webp",
-          data: recipeSheet.webpBase64,
-        });
-
-        const profile = cfg.userProfile;
-        const stylePackPhrase =
-          profile.stylePack === "unisex" ? "tailored contemporary fashion" : profile.stylePack;
-        const lightingDesc =
-          triplet.lightingTheme === "evening_city"
-            ? "warm architectural evening street lighting"
-            : "soft natural daylight";
-        const subjectClause = profileRefImg
-          ? `${profile.subjectDescription} (${profile.appearanceNotes}, matching Reference Image 1)`
-          : `an editorial ${stylePackPhrase} fashion model (${profile.buildSummary || "balanced tailored proportions"})`;
-        const recipeRefLabel = profileRefImg ? "Reference Image 2" : "Reference Image 1";
-
-        const promptText = [
-          `Generate a photorealistic 16:9 horizontal three-panel full-body ${profile.backdropSetting} ${stylePackPhrase} lookbook triptych in ${lightingDesc}.`,
-          `CRITICAL LAYOUT GEOMETRY: Divide the 16:9 frame into THREE equal-width side-by-side vertical 9:16 portrait panels separated by two crisp solid pure-white (#FFFFFF, 12px wide) vertical divider bars at exact 1/3 and 2/3 width, matching the 3-column structure of ${recipeRefLabel}.`,
-          `In all three panels, show ${subjectClause} standing full-body head-to-shoe with complete head and complete footwear visible inside each panel (never crop forehead or shoes) and zero text/labels/watermarks:`,
-          `- LEFT PANEL (PANEL 1): wearing ONLY the PANEL 1 garments from ${recipeRefLabel} — ${describeSlotsForPrompt(panelSlotsList[0])}.`,
-          `- CENTER PANEL (PANEL 2): wearing ONLY the PANEL 2 garments from ${recipeRefLabel} — ${describeSlotsForPrompt(panelSlotsList[1])}.`,
-          `- RIGHT PANEL (PANEL 3): wearing ONLY the PANEL 3 garments from ${recipeRefLabel} — ${describeSlotsForPrompt(panelSlotsList[2])}.`,
-        ].join("\n");
-
-        const renderRes = await dispatchMultimodalImageRender({
-          settings,
-          aspectRatio: "16:9",
-          refImages,
-          promptText,
-          traceId,
-          signatureHash: triplet.panels.map((p) => p.signatureHash).join("+"),
-        });
-
-        if (!renderRes.ok || !renderRes.data) {
-          if (reservedDate) {
-            releaseReservedRenderCredit(user.id, creditSource, reservedDate);
-            reservedDate = null;
-          }
-          triplet.status = "failed";
-          triplet.error = renderRes.reason || "Upstream image gateway failed";
-          job.status = "failed";
-          job.error = triplet.error;
-          upsertTriptychJob(job);
-          return job;
-        }
-
-        // 4. Slice 16:9 triptych via 3-Tier CV Seam Detector + Head-to-Shoe Saliency Framing
-        triplet.status = "slicing";
-        upsertTriptychJob(job);
-
-        const rawTriptychBuf = Buffer.from(renderRes.data, "base64");
-        const sliced = await sliceTriptychWithWorker({
-          imageBuffer: rawTriptychBuf,
-          targetWidth: 720,
-          targetHeight: 1280,
-        });
-
-        if (sliced.panels.length !== 3 || sliced.allPanelsGeometryValid === false) {
-          if (reservedDate) {
-            releaseReservedRenderCredit(user.id, creditSource, reservedDate);
-            reservedDate = null;
-          }
-          triplet.status = "failed";
-          triplet.error = "Sliced triptych failed panel geometry validation; credit refunded.";
-          job.status = "failed";
-          job.error = triplet.error;
-          upsertTriptychJob(job);
-          return job;
-        }
-
-        // 5. Persist all 3 9:16 portrait WebPs directly to R2MediaStore + wardrobe.db
+      } else {
         for (let pIdx = 0; pIdx < 3; pIdx++) {
-          const panelMeta = triplet.panels[pIdx];
-          const slicedPanel = sliced.panels[pIdx];
-          const panelBuf = Buffer.from(slicedPanel.webpBase64, "base64");
-          const outName = `trip_${panelMeta.signatureHash}.webp`;
-          await store.putObject(user.slug, `lookbooks/${outName}`, panelBuf, "image/webp");
-
-          const apiUrl = `/api/media/lookbooks/${outName}`;
-          const lbEntry: LookbookEntry = {
-            id: `trip_${panelMeta.signatureHash}`,
-            signatureHash: panelMeta.signatureHash,
-            semanticKey: panelMeta.semanticKey,
-            filePath: apiUrl,
-            title: panelMeta.title,
-            garmentIds: panelMeta.garmentIds,
-          };
-          saveLookbookEntry(lbEntry);
-          appendLookbookToSeedCatalog(lbEntry);
-          removeBakeQueueItem(panelMeta.signatureHash);
-
-          panelMeta.lookbookUrl = apiUrl;
-          panelMeta.framingMode = slicedPanel.framingMode;
-          panelMeta.qaPassed = slicedPanel.qaPassed;
+          const boardWebpBase64 = fs.readFileSync(boardAbsPaths[pIdx]).toString("base64");
+          refImages.push({
+            mimeType: "image/webp",
+            data: boardWebpBase64,
+          });
+          const panel = triplet.panels[pIdx];
+          promptPanels.push({
+            position: panel.position,
+            dayMode: panel.dayMode,
+            signatureHash: panel.signatureHash,
+            slots: panelSlotsList[pIdx],
+            boardRefLabel: `Image ${nextRefNum++}`,
+          });
         }
+      }
 
-        triplet.status = "done";
-        triplet.creditSource = creditSource;
-        triplet.seamConfidence = sliced.seamConfidence;
-        triplet.completedAt = new Date().toISOString();
+      const { prompt: promptText, backdrops } = buildTriptychLookbookPrompt({
+        panels: promptPanels as [
+          TriptychPromptPanelInput,
+          TriptychPromptPanelInput,
+          TriptychPromptPanelInput,
+        ],
+        profile: cfg.userProfile,
+        lightingTheme: triplet.lightingTheme,
+        hasProfileRef: Boolean(profileRefImg),
+        excludeBackdropIds: cp.usedBackdropIds,
+        cachedToday: peekCachedTodayForecast(cfg),
+      });
 
-        job.completedTriplets = job.triplets.filter((t) => t.status === "done").length;
-        job.generatedLookbooksCount = job.completedTriplets * 3;
-        job.creditsCharged += 1;
+      const signatureHash = triplet.panels.map((p) => p.signatureHash).join("+");
+      const refPayloadKb = Math.round(
+        refImages.reduce((acc, im) => acc + Math.round(im.data.length * 0.75), 0) / 1024
+      );
+      logInfo({
+        traceId,
+        jobId: job.id,
+        category: "imgen.gateway",
+        event: "triptych.render_start",
+        signatureHash,
+        meta: {
+          jobId: job.id,
+          tripletIndex: triplet.tripletIndex,
+          provider: settings.provider,
+          model: settings.model,
+          protocol: settings.protocol,
+          aspectRatio: "16:9",
+          imageSize: "2K",
+          refMode,
+          backdropIds: backdrops.map((b) => b.id),
+          timeoutMs: settings.timeoutMs,
+          refCount: refImages.length,
+          refPayloadKb,
+        },
+      });
 
-        const updatedLaneCounts = computeLaneLookbookCounts(getAllGarments(), getAllLookbooks());
-        job.unlockedCalibrationLanes = STYLE_LANE_IDS.filter(
-          (l) => (updatedLaneCounts.get(l) || 0) >= 2
+      const renderRes = await dispatchMultimodalImageRender({
+        settings,
+        aspectRatio: "16:9",
+        imageSize: "2K",
+        refImages,
+        promptText,
+        traceId,
+        signatureHash,
+      });
+
+      if (!renderRes.ok || !renderRes.data) {
+        throw new Error(renderRes.reason || "Upstream image gateway failed");
+      }
+
+      const rawTriptychBuf = Buffer.from(renderRes.data, "base64");
+      const magic = detectImageMagic(rawTriptychBuf);
+      if (!magic) {
+        throw new Error("Upstream image gateway returned an invalid image payload.");
+      }
+
+      assertSpoolBudget(rawTriptychBuf.byteLength);
+      writeSpoolFileAtomic(rawAbsPath, rawTriptychBuf);
+      for (const p of boardAbsPaths) unlinkSafe(p);
+      const rawDims = parseImageDimensions(rawTriptychBuf);
+      delete cp.panelBoardSpoolPaths;
+      delete cp.recipeSpoolPath;
+      cp.panelBackdropIds = backdrops.map((b) => b.id);
+      cp.usedBackdropIds = [...(cp.usedBackdropIds || []), ...cp.panelBackdropIds];
+      cp.renderProvider = renderRes.provider;
+      cp.renderProtocol = renderRes.protocol || settings.protocol;
+      cp.renderModel = renderRes.model;
+      cp.fellBackFromImageSize = Boolean(renderRes.fellBackFromImageSize);
+      cp.fellBackFromAspectRatio = Boolean(renderRes.fellBackFromAspectRatio);
+      if (rawDims) {
+        cp.rawWidth = rawDims.width;
+        cp.rawHeight = rawDims.height;
+      } else {
+        delete cp.rawWidth;
+        delete cp.rawHeight;
+      }
+      cp.rawSpoolPath = toSpoolRelPath(rawAbsPath);
+      cp.rawMimeType = magic.mime;
+      delete cp.lastError;
+
+      return {
+        outcome: "requeue",
+        stage: "slice",
+        pool: "cv_sidecar",
+        priority: 100,
+        maxAttempts: 2,
+        checkpoint: cp as unknown as Record<string, unknown>,
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+        progressLabel: `Triplet ${triplet.tripletIndex + 1}/${triplets.length}: Slicing & saving`,
+      };
+    } catch (err) {
+      refundCheckpointCreditIfToday(user.id, cp);
+      for (const p of boardAbsPaths) unlinkSafe(p);
+      unlinkSafe(rawAbsPath);
+      clearActiveTripletTransientFields(cp);
+      cp.activeTripletIndex = null;
+      const msg = err instanceof Error ? err.message : "Upstream image gateway failed";
+      triplet.status = "failed";
+      triplet.error = msg;
+      cp.lastError = msg;
+      logWarn({
+        traceId,
+        jobId: job.id,
+        category: "imgen.gateway",
+        event: "triptych.triplet_failed",
+        ok: false,
+        error: msg,
+        meta: { jobId: job.id, tripletIndex: triplet.tripletIndex, stage: "generate" },
+      });
+      throw new FatalJobError(msg, {
+        code: "GENERATE_FAILED",
+        checkpoint: cp as unknown as Record<string, unknown>,
+      });
+    }
+  }
+
+  if (job.stage === "slice") {
+    const triplet =
+      (cp.activeTripletIndex !== null
+        ? triplets.find((t) => t.tripletIndex === cp.activeTripletIndex)
+        : undefined) || triplets.find((t) => t.status !== "done");
+    if (!triplet) {
+      return {
+        outcome: "completed",
+        checkpoint: cp as unknown as Record<string, unknown>,
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+      };
+    }
+
+    if (isMultiUserInitialized() && !cp.reservedCreditDate) {
+      triplet.status = "planned";
+      delete triplet.error;
+      clearActiveTripletTransientFields(cp);
+      cp.activeTripletIndex = null;
+      return {
+        outcome: "requeue",
+        stage: "compose",
+        pool: "cv_sidecar",
+        priority: 80,
+        maxAttempts: 1,
+        checkpoint: cp as unknown as Record<string, unknown>,
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+      };
+    }
+
+    let rawAbsPath: string | null = null;
+    if (cp.rawSpoolPath) {
+      try {
+        rawAbsPath = resolveSpoolRelPath(cp.rawSpoolPath);
+      } catch {
+        rawAbsPath = null;
+      }
+    }
+    if (!rawAbsPath || !fs.existsSync(rawAbsPath)) {
+      refundCheckpointCreditIfToday(user.id, cp);
+      clearActiveTripletTransientFields(cp);
+      cp.activeTripletIndex = null;
+      const msg = "Generated triptych spool file missing; credit refunded.";
+      triplet.status = "failed";
+      triplet.error = msg;
+      cp.lastError = msg;
+      throw new FatalJobError(msg, {
+        code: "SPOOL_MISSING",
+        checkpoint: cp as unknown as Record<string, unknown>,
+      });
+    }
+
+    triplet.status = "slicing";
+    delete triplet.error;
+    ctx.updateProgress({
+      done: cp.completedTriplets,
+      total: triplets.length,
+      label: `Triplet ${triplet.tripletIndex + 1}/${triplets.length}: Slicing & saving`,
+      checkpoint: cp as unknown as Record<string, unknown>,
+    });
+
+    let dbCommitted = false;
+    try {
+      const rawTriptychBuf = fs.readFileSync(rawAbsPath);
+      const sliced = await sliceTriptychWithWorker({
+        imageBuffer: rawTriptychBuf,
+        targetWidth: 720,
+        targetHeight: 1280,
+      });
+
+      if (sliced.panels.length !== 3 || sliced.allPanelsGeometryValid === false) {
+        throw new FatalJobError(
+          "Sliced triptych failed panel geometry validation; credit refunded.",
+          { code: "SLICE_GEOMETRY_INVALID" }
         );
-        upsertTriptychJob(job);
+      }
 
-        logInfo({
-          traceId,
-          category: "imgen.gateway",
-          event: "triptych.triplet_complete",
-          ok: true,
-          meta: {
-            jobId: job.jobId,
-            tripletIndex: triplet.tripletIndex,
-            creditSource,
-            seamConfidence: sliced.seamConfidence,
-            dividers: sliced.dividers,
-            lookbooksSaved: 3,
-          },
-        });
-      } catch (err) {
-        if (reservedDate) {
-          releaseReservedRenderCredit(user.id, creditSource, reservedDate);
-          reservedDate = null;
+      const validatedPanels: Array<{
+        outName: string;
+        apiUrl: string;
+        panelBuf: Buffer;
+        panelMeta: TriptychPanelOutfitSummary;
+        slicedPanel: (typeof sliced.panels)[number];
+      }> = [];
+
+      for (let pIdx = 0; pIdx < 3; pIdx++) {
+        const panelMeta = triplet.panels[pIdx];
+        const slicedPanel = sliced.panels[pIdx];
+        const panelBuf = Buffer.from(slicedPanel.webpBase64, "base64");
+        const magic = detectImageMagic(panelBuf);
+        if (!magic || magic.ext !== "webp") {
+          throw new FatalJobError(
+            `Sliced panel ${pIdx + 1} failed WebP validation; credit refunded.`,
+            { code: "SLICE_INVALID_IMAGE" }
+          );
         }
-        const msg = err instanceof Error ? err.message : "Triptych triplet execution failed";
-        triplet.status = "failed";
-        triplet.error = msg;
-        job.status = "failed";
-        job.error = msg;
+        const outName = `trip_${panelMeta.signatureHash}.webp`;
+        validatedPanels.push({
+          outName,
+          apiUrl: `/api/media/lookbooks/${outName}`,
+          panelBuf,
+          panelMeta,
+          slicedPanel,
+        });
+      }
+
+      const store = getMediaStore();
+      for (const vp of validatedPanels) {
+        await store.putObject(user.slug, `lookbooks/${vp.outName}`, vp.panelBuf, "image/webp");
+      }
+
+      const parsedRawDims =
+        typeof cp.rawWidth === "number" && typeof cp.rawHeight === "number"
+          ? { width: cp.rawWidth, height: cp.rawHeight }
+          : parseImageDimensions(rawTriptychBuf);
+      const createdAtIso = new Date().toISOString();
+
+      const lbEntries: LookbookEntry[] = validatedPanels.map((vp, pIdx) => {
+        const box = vp.slicedPanel.sourceBox;
+        const panelRawWidth =
+          Array.isArray(box) && box.length === 4 ? Math.max(0, box[2] - box[0]) : undefined;
+        const panelRawHeight =
+          Array.isArray(box) && box.length === 4 ? Math.max(0, box[3] - box[1]) : undefined;
+        const baseMeta: LookbookRenderMeta = {
+          source: "triptych",
+          provider: cp.renderProvider,
+          protocol: cp.renderProtocol,
+          model: cp.renderModel,
+          refMode: cp.refMode,
+          requestedImageSize: "2K",
+          fellBackFromImageSize: Boolean(cp.fellBackFromImageSize),
+          fellBackFromAspectRatio: Boolean(cp.fellBackFromAspectRatio),
+          ...(parsedRawDims ? { rawWidth: parsedRawDims.width, rawHeight: parsedRawDims.height } : {}),
+          ...(panelRawWidth ? { panelRawWidth } : {}),
+          ...(panelRawHeight ? { panelRawHeight } : {}),
+          ...(cp.panelBackdropIds?.[pIdx] ? { backdropId: cp.panelBackdropIds[pIdx] } : {}),
+        };
+        const renderMeta: LookbookRenderMeta = {
+          ...baseMeta,
+          ...evaluateRenderDegradation(baseMeta),
+        };
+        return {
+          id: `trip_${vp.panelMeta.signatureHash}`,
+          signatureHash: vp.panelMeta.signatureHash,
+          semanticKey: vp.panelMeta.semanticKey,
+          filePath: vp.apiUrl,
+          title: vp.panelMeta.title,
+          garmentIds: vp.panelMeta.garmentIds,
+          createdAt: createdAtIso,
+          renderMeta,
+        };
+      });
+      const dequeueHashes = validatedPanels.map((vp) => vp.panelMeta.signatureHash);
+      const { supersededFilePaths } = commitLookbooksAndDequeueBatch(lbEntries, dequeueHashes, {
+        replaceMatching: true,
+      });
+      dbCommitted = true;
+      const usedCreditSource: "shared" | "byok" = cp.creditSource === "byok" ? "byok" : "shared";
+      delete cp.reservedCreditDate;
+      delete cp.creditSource;
+      if (supersededFilePaths.length > 0) {
+        await cleanupSupersededLookbookMedia(user.slug, supersededFilePaths, traceId);
+      }
+
+      for (const vp of validatedPanels) {
+        vp.panelMeta.lookbookUrl = vp.apiUrl;
+        vp.panelMeta.framingMode = vp.slicedPanel.framingMode;
+        vp.panelMeta.qaPassed = vp.slicedPanel.qaPassed;
+      }
+
+      triplet.status = "done";
+      triplet.creditSource = usedCreditSource;
+      triplet.seamConfidence = sliced.seamConfidence;
+      triplet.completedAt = new Date().toISOString();
+
+      clearActiveTripletTransientFields(cp);
+      delete cp.lastError;
+      cp.activeTripletIndex = null;
+      unlinkSafe(rawAbsPath);
+
+      cp.completedTriplets = triplets.filter((t) => t.status === "done").length;
+      cp.generatedLookbooksCount = cp.completedTriplets * 3;
+      cp.creditsCharged += 1;
+
+      const updatedLaneCounts = computeLaneLookbookCounts(getAllGarments(), getAllLookbooks());
+      cp.unlockedCalibrationLanes = STYLE_LANE_IDS.filter(
+        (l) => (updatedLaneCounts.get(l) || 0) >= 2
+      );
+
+      logInfo({
+        traceId,
+        jobId: job.id,
+        category: "imgen.gateway",
+        event: "triptych.triplet_complete",
+        ok: true,
+        meta: {
+          jobId: job.id,
+          tripletIndex: triplet.tripletIndex,
+          creditSource: usedCreditSource,
+          seamConfidence: sliced.seamConfidence,
+          dividers: sliced.dividers,
+          lookbooksSaved: 3,
+        },
+      });
+
+      const hasMore = triplets.some((t) => t.status !== "done");
+      if (hasMore) {
+        return {
+          outcome: "requeue",
+          stage: "compose",
+          pool: "cv_sidecar",
+          priority: 80,
+          maxAttempts: 1,
+          checkpoint: cp as unknown as Record<string, unknown>,
+          progressDone: cp.completedTriplets,
+          progressTotal: triplets.length,
+          progressLabel: `Triplet ${cp.completedTriplets}/${triplets.length} saved`,
+        };
+      }
+
+      return {
+        outcome: "completed",
+        checkpoint: cp as unknown as Record<string, unknown>,
+        result: {
+          completedTriplets: cp.completedTriplets,
+          generatedLookbooksCount: cp.generatedLookbooksCount,
+          creditsCharged: cp.creditsCharged,
+          unlockedCalibrationLanes: cp.unlockedCalibrationLanes,
+        },
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+        progressLabel: `Baked ${cp.generatedLookbooksCount} lookbooks`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Triptych slice failed";
+      if (!dbCommitted && !(err instanceof FatalJobError) && ctx.job.attempts < ctx.job.maxAttempts) {
+        cp.lastError = msg;
         logWarn({
           traceId,
+          jobId: job.id,
+          category: "imgen.gateway",
+          event: "triptych.slice_retry",
+          ok: false,
+          error: msg,
+          meta: { jobId: job.id, tripletIndex: triplet.tripletIndex, attempts: ctx.job.attempts },
+        });
+        throw new RetryableJobError(msg, {
+          code: "SLICE_RETRY",
+          checkpoint: cp as unknown as Record<string, unknown>,
+        });
+      }
+
+      if (!dbCommitted) {
+        refundCheckpointCreditIfToday(user.id, cp);
+        unlinkSafe(rawAbsPath);
+        clearActiveTripletTransientFields(cp);
+        cp.activeTripletIndex = null;
+        triplet.status = "failed";
+        triplet.error = msg;
+        cp.lastError = msg;
+        logWarn({
+          traceId,
+          jobId: job.id,
           category: "imgen.gateway",
           event: "triptych.triplet_failed",
           ok: false,
           error: msg,
-          meta: { jobId: job.jobId, tripletIndex: triplet.tripletIndex },
+          meta: { jobId: job.id, tripletIndex: triplet.tripletIndex, stage: "slice" },
         });
-        upsertTriptychJob(job);
-        return job;
+      }
+
+      throw new FatalJobError(msg, {
+        code: err instanceof FatalJobError ? err.code : "SLICE_FAILED",
+        checkpoint: cp as unknown as Record<string, unknown>,
+      });
+    }
+  }
+
+  throw new FatalJobError(`Unknown triptych stage '${job.stage}'`, {
+    code: "UNKNOWN_STAGE",
+  });
+}
+
+const FATAL_TRIPTYCH_PREFLIGHT_CODES = new Set([
+  "LIVE_GEN_DISABLED",
+  "POLICY_BLOCKED",
+  "MISSING_API_KEY",
+  "MISSING_PROFILE_REF",
+  "CANCELLED",
+]);
+
+export async function runSingleTriptychTriplet(opts: {
+  ctx: JobHandlerContext;
+  triplet: TriptychTripletRecord;
+  useProfileRef: boolean;
+  usedBackdropIds?: string[];
+  progressDone: number;
+  progressTotal: number;
+  tripletLabel: string;
+  onProgress?: (patch: {
+    label: string;
+    reservedCreditDate?: string;
+    creditSource?: "shared" | "byok";
+  }) => void;
+}): Promise<
+  | {
+      ok: true;
+      rendered: Array<{
+        signatureHash: string;
+        filePath?: string;
+        provider?: string;
+        model?: string;
+      }>;
+      usedBackdropIds: string[];
+    }
+  | {
+      ok: false;
+      quotaPaused?: boolean;
+      code?: string;
+      reason: string;
+      fatal?: boolean;
+    }
+> {
+  const cfg = loadConfig(opts.ctx.user.slug);
+  const tripletCopy = structuredClone(opts.triplet);
+  tripletCopy.status = "planned";
+  delete tripletCopy.error;
+
+  const initialCp: TriptychJobCheckpoint = {
+    triplets: [tripletCopy],
+    completedTriplets: 0,
+    generatedLookbooksCount: 0,
+    creditsCharged: 0,
+    unlockedCalibrationLanes: [],
+    activeTripletIndex: null,
+    usedBackdropIds: [...(opts.usedBackdropIds || [])],
+  };
+
+  const syntheticJob: JobRecord = {
+    ...opts.ctx.job,
+    type: "triptych.run",
+    pool: "cv_sidecar",
+    stage: "compose",
+    attempts: 1,
+    maxAttempts: 1,
+    payload: {
+      stylePack: cfg.userProfile.stylePack,
+      source: "bake_queue",
+      useProfileRef: opts.useProfileRef,
+      totalTriplets: 1,
+    },
+    checkpoint: initialCp as unknown as Record<string, unknown>,
+  };
+
+  let latestCp: TriptychJobCheckpoint = initialCp;
+  let lastRenderProvider: ImageGenProvider | undefined;
+  let lastRenderModel: string | undefined;
+
+  const captureFromCp = (cpObj: Record<string, unknown> | undefined) => {
+    if (!cpObj) return;
+    latestCp = cpObj as unknown as TriptychJobCheckpoint;
+    if (latestCp.renderProvider) lastRenderProvider = latestCp.renderProvider;
+    if (latestCp.renderModel) lastRenderModel = latestCp.renderModel;
+  };
+
+  const emitProgress = (rawLabel?: string) => {
+    const cleanLabel = rawLabel ? `${opts.tripletLabel}: ${rawLabel}` : opts.tripletLabel;
+    if (opts.onProgress) {
+      opts.onProgress({
+        label: cleanLabel,
+        reservedCreditDate: latestCp.reservedCreditDate,
+        creditSource: latestCp.creditSource,
+      });
+    } else {
+      opts.ctx.updateProgress({
+        done: opts.progressDone,
+        total: opts.progressTotal,
+        label: cleanLabel,
+      });
+    }
+  };
+
+  const syntheticCtx: JobHandlerContext = {
+    job: syntheticJob,
+    user: opts.ctx.user,
+    spoolDir: opts.ctx.spoolDir,
+    updateProgress: (patch) => {
+      if (patch.checkpoint) {
+        syntheticJob.checkpoint = patch.checkpoint;
+        captureFromCp(patch.checkpoint);
+      }
+      emitProgress(patch.label);
+    },
+    updateCheckpoint: (cp) => {
+      syntheticJob.checkpoint = cp;
+      captureFromCp(cp);
+      emitProgress();
+    },
+    isCancelRequested: opts.ctx.isCancelRequested,
+  };
+
+  try {
+    while (true) {
+      if (opts.ctx.isCancelRequested()) {
+        refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+        emitProgress("Cancelled");
+        return {
+          ok: false,
+          code: "CANCELLED",
+          reason: "Cancelled by user",
+          fatal: true,
+        };
+      }
+
+      try {
+        const outcome = await handleTriptychJob(syntheticCtx);
+        if (outcome.checkpoint) {
+          syntheticJob.checkpoint = outcome.checkpoint;
+          captureFromCp(outcome.checkpoint);
+        }
+        if (outcome.outcome === "requeue") {
+          syntheticJob.stage = outcome.stage;
+          syntheticJob.attempts = 1;
+          syntheticJob.maxAttempts = outcome.maxAttempts ?? 1;
+          emitProgress(outcome.progressLabel);
+          continue;
+        }
+        emitProgress(outcome.progressLabel);
+        const doneTriplet = latestCp.triplets?.[0];
+        return {
+          ok: true,
+          rendered: (doneTriplet?.panels || []).map((p) => ({
+            signatureHash: p.signatureHash,
+            ...(p.lookbookUrl ? { filePath: p.lookbookUrl } : {}),
+            ...(lastRenderProvider ? { provider: lastRenderProvider } : {}),
+            ...(lastRenderModel ? { model: lastRenderModel } : {}),
+          })),
+          usedBackdropIds: Array.isArray(latestCp.usedBackdropIds)
+            ? latestCp.usedBackdropIds
+            : [],
+        };
+      } catch (err) {
+        if (err instanceof RetryableJobError) {
+          if (err.checkpoint) {
+            syntheticJob.checkpoint = err.checkpoint;
+            captureFromCp(err.checkpoint);
+          }
+          if (syntheticJob.attempts < syntheticJob.maxAttempts) {
+            syntheticJob.attempts += 1;
+            continue;
+          }
+          refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+          emitProgress(err.message);
+          return {
+            ok: false,
+            code: err.code,
+            reason: err.message,
+            fatal: false,
+          };
+        }
+        if (err instanceof PauseJobError) {
+          if (err.checkpoint) {
+            syntheticJob.checkpoint = err.checkpoint;
+            captureFromCp(err.checkpoint);
+          }
+          return {
+            ok: false,
+            quotaPaused: true,
+            code: err.code,
+            reason: err.message,
+          };
+        }
+        if (err instanceof FatalJobError) {
+          if (err.checkpoint) {
+            syntheticJob.checkpoint = err.checkpoint;
+            captureFromCp(err.checkpoint);
+          }
+          refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+          emitProgress(err.message);
+          return {
+            ok: false,
+            code: err.code,
+            reason: err.message,
+            fatal: FATAL_TRIPTYCH_PREFLIGHT_CODES.has(err.code),
+          };
+        }
+        refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+        const msg = err instanceof Error ? err.message : "Triptych packing execution failed";
+        emitProgress(msg);
+        return {
+          ok: false,
+          code: "TRIPTYCH_ERROR",
+          reason: msg,
+          fatal: false,
+        };
       }
     }
-
-    job.status = "completed";
-    return upsertTriptychJob(job);
-  });
+  } finally {
+    // Best-effort cleanup of any leftover spool files from a failed triplet
+    if (Array.isArray(latestCp.panelBoardSpoolPaths)) {
+      for (const rel of latestCp.panelBoardSpoolPaths) {
+        try {
+          unlinkSafe(resolveSpoolRelPath(rel));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (latestCp.rawSpoolPath) {
+      try {
+        unlinkSafe(resolveSpoolRelPath(latestCp.rawSpoolPath));
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export function getTriptychQuotaSummary(user: AuthUser): {

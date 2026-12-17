@@ -176,9 +176,14 @@ vacuum_and_verify() {
   rm -f "${dst_db}-wal" "${dst_db}-shm"
 }
 
-echo "[1/6] Staging system/users.db and global_config.json..."
+echo "[1/6] Staging system/users.db, system/jobs.db (if present), and global_config.json..."
 mkdir -p "${STAGING_DIR}/system" "${STAGING_DIR}/users"
 vacuum_and_verify "$USERS_DB" "${STAGING_DIR}/system/users.db"
+
+JOBS_DB="${DATA_DIR}/system/jobs.db"
+if [[ -f "$JOBS_DB" ]]; then
+  vacuum_and_verify "$JOBS_DB" "${STAGING_DIR}/system/jobs.db"
+fi
 
 if [[ -f "${DATA_DIR}/system/global_config.json" ]]; then
   cp -p "${DATA_DIR}/system/global_config.json" "${STAGING_DIR}/system/global_config.json"

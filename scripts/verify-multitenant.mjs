@@ -160,7 +160,20 @@ async function main() {
     }
 
     // Copy real ./data cleanly (excluding cache & logs) so live data is completely untouched
-    copyDirRecursive(REAL_DATA_DIR, tmpDataDir, new Set(["cache", "logs"]));
+    copyDirRecursive(
+      REAL_DATA_DIR,
+      tmpDataDir,
+      new Set([
+        "cache",
+        "logs",
+        "wardrobe.db-wal",
+        "wardrobe.db-shm",
+        "users.db-wal",
+        "users.db-shm",
+        "jobs.db-wal",
+        "jobs.db-shm",
+      ])
+    );
 
     // Run migrate-to-multiuser twice on temp data to verify both migration & idempotency
     const migrateEnv = { ...process.env, TMPDIR: tmpRoot };

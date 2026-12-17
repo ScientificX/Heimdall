@@ -225,6 +225,14 @@ if [[ "$USERS_INTEGRITY" != "ok" ]]; then
   exit 1
 fi
 
+if [[ -f "${STAGING_DIR}/system/jobs.db" ]]; then
+  JOBS_INTEGRITY="$(sqlite3 "${STAGING_DIR}/system/jobs.db" "PRAGMA integrity_check;")"
+  if [[ "$JOBS_INTEGRITY" != "ok" ]]; then
+    echo "Error: Downloaded system/jobs.db failed integrity_check: ${JOBS_INTEGRITY}" >&2
+    exit 1
+  fi
+fi
+
 TENANT_SLUGS=()
 if [[ -d "${STAGING_DIR}/users" ]]; then
   for tdir in "${STAGING_DIR}/users"/*; do
@@ -269,6 +277,11 @@ chmod 700 "${DATA_DIR}/system"
 
 rm -f "${DATA_DIR}/system/users.db" "${DATA_DIR}/system/users.db-wal" "${DATA_DIR}/system/users.db-shm"
 cp -p "${STAGING_DIR}/system/users.db" "${DATA_DIR}/system/users.db"
+
+rm -f "${DATA_DIR}/system/jobs.db" "${DATA_DIR}/system/jobs.db-wal" "${DATA_DIR}/system/jobs.db-shm"
+if [[ -f "${STAGING_DIR}/system/jobs.db" ]]; then
+  cp -p "${STAGING_DIR}/system/jobs.db" "${DATA_DIR}/system/jobs.db"
+fi
 
 if [[ -f "${STAGING_DIR}/system/global_config.json" ]]; then
   if [[ ! -f "${DATA_DIR}/system/global_config.json" || "$OVERWRITE_GLOBAL_CONFIG" -eq 1 ]]; then
@@ -315,6 +328,15 @@ FINAL_USERS_INT="$(sqlite3 "${DATA_DIR}/system/users.db" "PRAGMA integrity_check
 if [[ "$FINAL_USERS_INT" != "ok" ]]; then
   echo "Error: Hydrated system/users.db failed integrity_check: ${FINAL_USERS_INT}" >&2
   exit 1
+fi
+
+if [[ -f "${DATA_DIR}/system/jobs.db" ]]; then
+  sqlite3 "${DATA_DIR}/system/jobs.db" "PRAGMA journal_mode=WAL;" >/dev/null
+  FINAL_JOBS_INT="$(sqlite3 "${DATA_DIR}/system/jobs.db" "PRAGMA integrity_check;")"
+  if [[ "$FINAL_JOBS_INT" != "ok" ]]; then
+    echo "Error: Hydrated system/jobs.db failed integrity_check: ${FINAL_JOBS_INT}" >&2
+    exit 1
+  fi
 fi
 
 for slug in "${TENANT_SLUGS[@]}"; do

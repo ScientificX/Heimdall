@@ -120,7 +120,11 @@ async function main() {
   let logs = "";
 
   try {
-    copyDirRecursive(REAL_DATA_DIR, tmpDataDir, new Set(["cache", "logs"]));
+    copyDirRecursive(
+      REAL_DATA_DIR,
+      tmpDataDir,
+      new Set(["cache", "logs", "jobs.db-wal", "jobs.db-shm"])
+    );
     execFileSync(
       "node",
       [

@@ -159,7 +159,16 @@ async function main() {
   copyDirRecursive(
     REAL_DATA_DIR,
     tempData,
-    new Set(["cache", "logs", "wardrobe.db-wal", "wardrobe.db-shm", "users.db-wal", "users.db-shm"])
+    new Set([
+      "cache",
+      "logs",
+      "wardrobe.db-wal",
+      "wardrobe.db-shm",
+      "users.db-wal",
+      "users.db-shm",
+      "jobs.db-wal",
+      "jobs.db-shm",
+    ])
   );
 
   const testAdminPw = "MagioTriptychTest!2026";
@@ -199,10 +208,12 @@ async function main() {
       const inlineImages = parts.filter((p) => p.inlineData);
       const textPart = parts.find((p) => typeof p.text === "string")?.text || "";
       const aspectRatio = parsed?.generationConfig?.imageConfig?.aspectRatio;
+      const imageSize = parsed?.generationConfig?.imageConfig?.imageSize;
       seenRequests.push({
         url: req.url,
         imageCount: inlineImages.length,
         aspectRatio,
+        imageSize,
         promptLength: textPart.length,
       });
 
@@ -465,14 +476,10 @@ async function main() {
       `Expected exactly two 200s and one 429 under parallel burst with quota=2, got ${statuses.join(",")}`
     );
 
-    // Verify 2-image Visual Recipe multimodal payload ([profile_ref, 1920x1080_recipe_sheet]) & 16:9 aspectRatio
+    // Verify Visual Recipe multimodal payload & 16:9 / 2K config
     const lastReq = seenRequests[seenRequests.length - 1];
     assert.equal(lastReq.aspectRatio, "16:9", "Triptych gateway call must request 16:9 aspectRatio");
-    assert.equal(
-      lastReq.imageCount,
-      2,
-      "Multimodal triptych call must send exactly 2 images (profile_ref + 3-column recipe sheet)"
-    );
+    assert.equal(lastReq.imageSize, "2K", "Triptych gateway call must request 2K output");
 
     const postBurstState = await (
       await fetch(`${baseUrl}/api/triptych?triplets=2`, { headers: { Cookie: aliceCookie } })
@@ -483,6 +490,14 @@ async function main() {
     const completedJob = postBurstState.jobs.find((j) => j.status === "completed");
     assert.ok(completedJob, "Completed triptych job must be recorded");
     assert.equal(completedJob.generatedLookbooksCount, 3, "1 triptych credit must yield 3 lookbooks");
+    const uniqueStarterIds = new Set(
+      completedJob.triplets[0].panels.flatMap((p) => p.garmentIds)
+    );
+    assert.equal(
+      lastReq.imageCount,
+      1 + uniqueStarterIds.size,
+      "Multimodal triptych call must send profile_ref plus deduplicated garment card images"
+    );
     const sampleLookbookUrl = completedJob.triplets[0].panels[0].lookbookUrl;
     assert.ok(sampleLookbookUrl.startsWith("/api/media/lookbooks/trip_"));
 
@@ -536,12 +551,13 @@ async function main() {
     const qBakeJson = await qBakeRes.json();
     assert.equal(qBakeJson.job.generatedLookbooksCount, 3);
 
-    // Anonymous mannequin mode (useProfileRef: false) sends only 1 image (the 3-column recipe sheet!)
+    // Anonymous mannequin mode (useProfileRef: false) sends the 6 unique garment card images with no selfie
     assert.equal(
       seenRequests[seenRequests.length - 1].imageCount,
-      1,
-      "Anonymous mannequin mode must attach only the 1920x1080 Visual Recipe Sheet (no selfie)"
+      6,
+      "Anonymous mannequin mode must attach only the 6 unique garment card images (no selfie)"
     );
+    assert.equal(seenRequests[seenRequests.length - 1].imageSize, "2K");
 
     const aliceFinal = await (
       await fetch(`${baseUrl}/api/state?mode=sharp_tailoring&includeWeek=0`, {

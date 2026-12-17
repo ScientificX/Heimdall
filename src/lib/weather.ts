@@ -1,6 +1,6 @@
 import { loadConfig } from "./config";
 import { logInfo, logWarn } from "./logger";
-import type { DailyForecastSummary, WeatherSlice } from "./types";
+import type { AppConfig, DailyForecastSummary, WeatherSlice } from "./types";
 
 const WEATHER_CACHE_GLOBAL = "__heimdallWeatherCacheMap";
 const MAX_WEATHER_CACHE_ENTRIES = 64;
@@ -8,10 +8,17 @@ const MAX_WEATHER_CACHE_ENTRIES = 64;
 const LIVE_WEATHER_TTL_MS = 15 * 60 * 1000;
 const FALLBACK_WEATHER_TTL_MS = 60 * 1000;
 
-function getWeatherCache(): Map<string, { ts: number; ttlMs: number; days: DailyForecastSummary[] }> {
+interface CachedWeatherEntry {
+  ts: number;
+  ttlMs: number;
+  isLive: boolean;
+  days: DailyForecastSummary[];
+}
+
+function getWeatherCache(): Map<string, CachedWeatherEntry> {
   const g = globalThis as unknown as Record<
     string,
-    Map<string, { ts: number; ttlMs: number; days: DailyForecastSummary[] }> | undefined
+    Map<string, CachedWeatherEntry> | undefined
   >;
   if (!g[WEATHER_CACHE_GLOBAL]) {
     g[WEATHER_CACHE_GLOBAL] = new Map();
@@ -19,13 +26,34 @@ function getWeatherCache(): Map<string, { ts: number; ttlMs: number; days: Daily
   return g[WEATHER_CACHE_GLOBAL]!;
 }
 
-function setWeatherCache(key: string, days: DailyForecastSummary[], ttlMs = LIVE_WEATHER_TTL_MS): void {
+function buildWeatherCacheKey(cfg: AppConfig): string {
+  return `${cfg.location.lat.toFixed(2)},${cfg.location.lon.toFixed(2)},${cfg.location.timezone},${cfg.location.officeTempC},${cfg.commuteWindows.morningStartHour}-${cfg.commuteWindows.morningEndHour},${cfg.commuteWindows.eveningStartHour}-${cfg.commuteWindows.eveningEndHour}`;
+}
+
+function setWeatherCache(
+  key: string,
+  days: DailyForecastSummary[],
+  ttlMs = LIVE_WEATHER_TTL_MS,
+  isLive = true
+): void {
   const cache = getWeatherCache();
   if (cache.size >= MAX_WEATHER_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest) cache.delete(oldest);
   }
-  cache.set(key, { ts: Date.now(), ttlMs, days });
+  cache.set(key, { ts: Date.now(), ttlMs, isLive, days });
+}
+
+export function peekCachedTodayForecast(cfg?: AppConfig): DailyForecastSummary | null {
+  const resolvedCfg = cfg ?? loadConfig();
+  const hit = getWeatherCache().get(buildWeatherCacheKey(resolvedCfg));
+  if (!hit || !hit.isLive || hit.days.length === 0) {
+    return null;
+  }
+  if (Date.now() - hit.ts >= hit.ttlMs) {
+    return null;
+  }
+  return hit.days[0];
 }
 
 function summarizeSlice(
@@ -91,7 +119,7 @@ function buildFallbackForecast(officeTempC: number): DailyForecastSummary[] {
 
 export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[]> {
   const cfg = loadConfig();
-  const cacheKey = `${cfg.location.lat.toFixed(2)},${cfg.location.lon.toFixed(2)},${cfg.location.timezone},${cfg.location.officeTempC},${cfg.commuteWindows.morningStartHour}-${cfg.commuteWindows.morningEndHour},${cfg.commuteWindows.eveningStartHour}-${cfg.commuteWindows.eveningEndHour}`;
+  const cacheKey = buildWeatherCacheKey(cfg);
   const cache = getWeatherCache();
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.ts < hit.ttlMs) {
@@ -199,7 +227,7 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
       dayIdx++;
     }
 
-    setWeatherCache(cacheKey, days, LIVE_WEATHER_TTL_MS);
+    setWeatherCache(cacheKey, days, LIVE_WEATHER_TTL_MS, true);
     logInfo({
       category: "weather.sync",
       event: "forecast.live_fetched",
@@ -214,7 +242,7 @@ export async function getFiveDayCommuteForecast(): Promise<DailyForecastSummary[
     return days;
   } catch (err) {
     const fb = buildFallbackForecast(cfg.location.officeTempC);
-    setWeatherCache(cacheKey, fb, FALLBACK_WEATHER_TTL_MS);
+    setWeatherCache(cacheKey, fb, FALLBACK_WEATHER_TTL_MS, false);
     logWarn({
       category: "weather.sync",
       event: "forecast.fallback_used",

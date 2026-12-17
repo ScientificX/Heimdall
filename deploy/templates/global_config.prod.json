@@ -70,7 +70,7 @@
       "stripControlChars": true,
       "stripPunctuationChars": "`$\\<>{}|",
       "maxTitleLength": 160,
-      "maxPromptLength": 900,
+      "maxPromptLength": 3000,
       "enableInjectionGuard": true,
       "injectionAction": "strip_matches",
       "injectionPatterns": [

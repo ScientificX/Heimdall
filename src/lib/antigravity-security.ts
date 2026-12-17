@@ -176,7 +176,7 @@ export function buildSlotFallbackPrompt(
   const backdrop = cleanPhrase(profile.backdropSetting, "soft daylight street-style");
   const subject = cleanPhrase(profile.subjectDescription, "the reference person");
   const buildSummary = cleanPhrase(profile.buildSummary, "natural build");
-  return `Photorealistic 9:16 vertical full-body ${backdrop} portrait of ${subject} (${buildSummary}) in soft daylight wearing: ${pieces || "tailored outfit"}. No text overlays or watermarks.`;
+  return `Photorealistic 9:16 vertical full-body ${backdrop} portrait of ${subject} (${buildSummary}) in soft, neutral natural daylight wearing: ${pieces || "tailored outfit"}. Uncluttered softly blurred background, sharp head-to-shoe framing with full footwear visible, zero text overlays, zero watermarks.`;
 }
 
 export function wrapUntrustedManifestBlock(payload: unknown): {

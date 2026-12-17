@@ -414,7 +414,7 @@ export const DEFAULT_ANTIGRAVITY_SECURITY: AntigravityPromptSecurityConfig = {
   stripControlChars: true,
   stripPunctuationChars: "`$\\<>{}|",
   maxTitleLength: 160,
-  maxPromptLength: 900,
+  maxPromptLength: 3000,
   enableInjectionGuard: true,
   injectionAction: "strip_matches",
   injectionPatterns: [...DEFAULT_ANTIGRAVITY_INJECTION_PATTERNS],
@@ -425,7 +425,7 @@ const AntigravityPromptSecuritySchema = z.object({
   stripControlChars: z.boolean().default(true),
   stripPunctuationChars: z.string().max(64).default("`$\\<>{}|"),
   maxTitleLength: z.number().int().min(32).max(500).default(160),
-  maxPromptLength: z.number().int().min(120).max(4000).default(900),
+  maxPromptLength: z.number().int().min(120).max(4000).default(3000),
   enableInjectionGuard: z.boolean().default(true),
   injectionAction: z.enum(["strip_matches", "fallback_slots", "reject"]).default("strip_matches"),
   injectionPatterns: z

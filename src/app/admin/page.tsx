@@ -144,7 +144,7 @@ export default function AdminPage() {
   const [agSecStripCtrl, setAgSecStripCtrl] = useState(true);
   const [agSecStripPunct, setAgSecStripPunct] = useState("`$\\<>{}|");
   const [agSecMaxTitle, setAgSecMaxTitle] = useState("160");
-  const [agSecMaxPrompt, setAgSecMaxPrompt] = useState("900");
+  const [agSecMaxPrompt, setAgSecMaxPrompt] = useState("3000");
   const [agSecGuardEnabled, setAgSecGuardEnabled] = useState(true);
   const [agSecGuardAction, setAgSecGuardAction] =
     useState<AntigravityInjectionAction>("strip_matches");
@@ -212,7 +212,7 @@ export default function AdminPage() {
         setAgSecStripCtrl(Boolean(agSec.stripControlChars));
         setAgSecStripPunct(agSec.stripPunctuationChars ?? "`$\\<>{}|");
         setAgSecMaxTitle(String(agSec.maxTitleLength ?? 160));
-        setAgSecMaxPrompt(String(agSec.maxPromptLength ?? 900));
+        setAgSecMaxPrompt(String(agSec.maxPromptLength ?? 3000));
         setAgSecGuardEnabled(Boolean(agSec.enableInjectionGuard));
         setAgSecGuardAction(agSec.injectionAction || "strip_matches");
         setAgSecPatternsText((agSec.injectionPatterns || []).join("\n"));

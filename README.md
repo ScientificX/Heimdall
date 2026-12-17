@@ -24,7 +24,7 @@
   <img src="docs/assets/hero-dark.png" alt="Heimdall Spotlight Deck Full-Body Lookbook View" width="100%" />
 </picture>
 
-<sub>Adaptive Graphic Realism UI — Obsidian Dark and Clinical Polymer Light modes featuring full-body 1:1 lookbooks and perceptual OKLCH telemetry.</sub>
+<sub>Tactile Graphic Realism UI — Anodized Chassis &amp; Liquid Gunmetal (Dark) and Archival Xerox &amp; Silver Mylar (Light), featuring stamped chrome rails, contact-sheet full-body lookbooks, and Tyvek cutout dossiers.</sub>
 
 </div>
 
@@ -38,9 +38,9 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
 
 <div align="center">
 
-<img src="docs/assets/demo.gif" alt="Heimdall Interactive Walkthrough — Spotlight Deck, Mode Switching, 5-Day Planner, Closet & Light Theme" width="100%" />
+<img src="docs/assets/demo.gif" alt="Heimdall Interactive Walkthrough — Cold Boot Sequence, Spotlight Deck, Mode Switching, 5-Day Planner, Closet & Light Theme" width="100%" />
 
-<sub>Full-body lookbook deck cycling, Sharp Tailoring mode re-ranking, 5-Day Weather Matrix, ONNX Studio Cutout Closet, and instant Light Mode toggle.</sub>
+<sub>Cold-boot hardware sequence (<code>STAGE 02 → 04</code>) snapping into Look #1, full-body deck cycling, Sharp Tailoring mode re-ranking, 5-Day Weather Matrix, Tyvek Studio Cutout Closet, and instant Light Mode toggle.</sub>
 
 </div>
 
@@ -48,20 +48,30 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
 
 <table>
   <tr>
-    <td width="38%" valign="top">
+    <td width="50%" valign="top">
+      <a href="docs/assets/boot-loader.gif"><img src="docs/assets/boot-loader.gif" alt="Heimdall Cold-Boot Hardware Chassis Animation" width="100%" /></a>
+      <br />
+      <sub><strong>Cold-Boot Hardware Chassis</strong> — Tier 1 <a href="src/components/HeimdallLoader.tsx"><code>HeimdallBootChassis</code></a> (<a href="src/app/loading.tsx"><code>loading.tsx</code></a>) with stepped Acid Volt scanline, cyan sprocket rail, Tyvek row indexer, and live <code>02 → 04</code> telemetry stages.</sub>
+    </td>
+    <td width="50%" valign="top">
       <a href="docs/assets/view-planner.png"><img src="docs/assets/view-planner.png" alt="5-Day Weather Matrix" width="100%" /></a>
       <br />
-      <sub><strong>5-Day Weather Matrix &amp; Trip Packer</strong> — Non-repeating daily full-body lookbooks &amp; flat-lay matrices scored against commute weather.</sub>
+      <sub><strong>5-Day Weather Matrix &amp; Trip Packer</strong> — Non-repeating daily full-body lookbooks &amp; Tyvek flat-lay matrices scored against commute weather.</sub>
     </td>
-    <td width="38%" valign="top">
-      <a href="docs/assets/view-closet.png"><img src="docs/assets/view-closet.png" alt="Studio Wardrobe Cutout Catalog" width="100%" /></a>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="68%" valign="top">
+      <a href="docs/assets/view-closet.png"><img src="docs/assets/view-closet.png" alt="Tyvek Studio Wardrobe Cutout Catalog" width="100%" /></a>
       <br />
-      <sub><strong>Studio Cutout Closet &amp; Enrichment</strong> — Transparent ONNX cutouts, OKLCH swatches, Vision Re-Tag Queue, and purchase simulator.</sub>
+      <sub><strong>Tyvek Studio Cutout Closet &amp; Enrichment</strong> — Transparent ONNX cutouts, OKLCH swatches, Vision Re-Tag Queue, and purchase unlock simulator.</sub>
     </td>
-    <td width="24%" valign="top">
-      <a href="docs/assets/view-mobile.png"><img src="docs/assets/view-mobile.png" alt="Mobile Portrait PWA" width="100%" /></a>
+    <td width="32%" valign="top">
+      <a href="docs/assets/view-mobile.png"><img src="docs/assets/view-mobile.png" alt="Mobile Portrait PWA (Archival Xerox Light)" width="100%" /></a>
       <br />
-      <sub><strong>Mobile PWA</strong> — Standalone portrait layout optimized down to 320px viewports.</sub>
+      <sub><strong>Mobile PWA (Archival Xerox Light)</strong> — Standalone portrait layout optimized down to 320px viewports.</sub>
     </td>
   </tr>
 </table>
@@ -77,7 +87,8 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
 | **CPU-Only Photo Enrichment Sidecar** | FastAPI CV worker ([`services/enrichment-worker/`](services/enrichment-worker/app.py)) converts bulk ZIPs or single uploads into EXIF-normalized `3×3` contact sheets, generates `800×960` transparent WebP studio cutouts via `rembg` (`isnet-general-use` ONNX with automatic idle model unload + OKLab border matte fallback), extracts 3-cluster OKLCH swatches, feeds the VLM tagger + **Vision Re-Tag Queue**, and presents an interactive Review Grid before SQLite commit. |
 | **Starter Triptych Baker & Dual-Engine Lookbooks** | New closets unlock full-body lookbooks in batches of 3 via Submodular MMU selection, `1920×1080` 3-Column Visual Recipe sheets, and a 3-tier CV seam slicer (`720×1280` WebP) governed by an atomic SQLite CAS quota ledger (`1` credit = `3` lookbooks, auto-refunded on failure). Renders route via **`CLIProxyAPI`**, live **`gemini_direct`** failover, personal **BYOK** keys, or the zero-cost **Antigravity Bridge** file-drop pipeline. |
 | **5-Day Planner, Trip Packer & Laundry Hub** | Builds non-repeating 5-day weather rotations, compiles minimal carry-on trip capsules, diagnoses "orphan" wardrobe bottlenecks, tracks realized/projected Cost-Per-Wear (`CPW`), previews prospective purchases, and automates timed `airing_rest` / `hang_drying` transitions from per-category care budgets. |
-| **Multi-Tenant Security, R2 `MediaStore` & Telemetry** | Invite-only auth (`/login`, `/invite/[code]`, `/admin`) with `scryptSync` credentials, `HttpOnly`/`Secure` session cookies behind Cloudflare Tunnel, `CF-Connecting-IP` rate limiting, directory-per-user SQLite WAL pools, private Cloudflare R2 [`R2MediaStore`](src/lib/media-store.ts) (`128 MB` RAM LRU + local disk cache), correlated `tr_*` trace IDs, scrubbed daily JSONL logs, and optional single-node OpenSearch shipping. |
+| **Tactile Graphic Realism UI & 4-Tier Loader** | Designed around [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md): `0px` orthogonal corners, `0ms` mechanical state snaps, Archival Xerox Light default + Anodized Dark mode, stamped chrome cap rails, Tyvek cutouts, and a 4-tier loader system ([`HeimdallLoader.tsx`](src/components/HeimdallLoader.tsx): `HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallModuleLoader`, `HeimdallFrameScanner`, and bottom-right `CompletionTicket` dock). |
+| **Multi-Tenant Security, R2 `MediaStore` & Telemetry** | Fail-closed `runWithTenant` isolation (`__legacy__` fallback removed), invite-only auth (`/login`, `/invite/[code]`, `/admin`) with `scryptSync`, `HttpOnly`/`Secure` cookies, strict `/api/media` allowlist & magic-byte validation, non-root container + default-deny `.dockerignore`, prompt-hardened zero-shell Antigravity ingestion ([`antigravity-security.ts`](src/lib/antigravity-security.ts), [`save-baked-lookbook.mjs`](scripts/save-baked-lookbook.mjs)), private R2 [`R2MediaStore`](src/lib/media-store.ts) (`128 MB` RAM LRU + disk cache), `tr_*` trace IDs, scrubbed daily JSONL, and optional OpenSearch shipping. |
 
 ---
 
@@ -187,6 +198,7 @@ Common operations are wrapped in [`Makefile`](Makefile):
 | `make rollback TAG=sha-XXXXXXX` | Roll back container release and optionally restore dated daily state from R2 (`FROM_DAILY=YYYY-MM-DD`) |
 | `make r2-sync` / `make r2-list-daily` | Snapshot multi-tenant SQLite WAL DBs and state to `r2:heimdall/live/` and `backups/daily/` |
 | `make uat-up` / `make uat` / `make uat-fast` | Run full local GitHub Actions parity via `nektos/act` against a Lima Ubuntu VM + local `:5050` registry |
+| `make uat-hook-install` | Install opt-in `main`-only pre-push git hook ([`scripts/git-hooks/pre-push`](scripts/git-hooks/pre-push)) running `make uat` |
 
 See the full runbook in [`docs/VPS_DEPLOYMENT.md`](docs/VPS_DEPLOYMENT.md).
 
@@ -206,36 +218,41 @@ Runtime behavior and credentials are stored in structured JSON and SQLite files 
 
 ```text
 heimdall/
+├── AGENTS.md                       # Engineering invariants, UI rules & verification commands
+├── findings.md                     # Codebase audit & prioritized hardening backlog
 ├── Dockerfile                      # Multi-stage Node 22 Bookworm Slim standalone image
+├── .dockerignore                   # Default-deny Docker build context allowlist
 ├── docker-compose.yml              # Self-hosted web + internal enrichment-worker stack
 ├── docker-compose.prod.yml         # 4 GB VPS memory caps + cloudflared edge overlay
 ├── Makefile                        # OpenTofu, Ansible Vault, R2 sync & Lima UAT targets
 ├── package.json                    # Next.js 15.1.6 scripts (NODE_OPTIONS='--no-warnings')
 ├── public/                         # PWA manifest, icons, and studio placeholder cutouts
 ├── deploy/templates/               # Production global_config, secrets & cloudflared templates
-├── docs/                           # Architecture, LLD, enrichment/tenancy, VPS runbook & assets
+├── docs/                           # Architecture, Design System, LLD, enrichment, VPS runbook & assets
 ├── services/
-│   └── enrichment-worker/          # CPU-only FastAPI + ONNX rembg + OKLab + triptych slicer
+│   └── enrichment-worker/          # CPU-only FastAPI + ONNX rembg + OKLab + triptych slicer (.dockerignore)
 ├── infra/
 │   ├── terraform/                  # Cloudflare Tunnel, DNS, Cache/WAF rulesets & R2 lifecycle
 │   ├── ansible/                    # AES-256 Vault playbooks (site, deploy, rollback)
 │   ├── uat/                        # Lima Ubuntu VM + local OCI registry + act CI parity
 │   └── opensearch/                 # Standalone OpenSearch 2.18.0 + Dashboards Compose stack
-├── scripts/                        # R2 backup/hydrate/sync, multi-user migration & verify gates
+├── scripts/                        # R2 backup/hydrate/sync, migration, save-baked-lookbook.mjs,
+│                                   # git-hooks/pre-push & verify-*.mjs gates
 └── src/
     ├── middleware.ts               # Session & Cloudflare Access edge gate
     ├── app/
-    │   ├── layout.tsx              # PWA metadata, Google Fonts <link>, dark/light theme init
-    │   ├── tokens.css              # Graphic Realism CSS tokens (Obsidian Dark & Clinical Polymer)
+    │   ├── layout.tsx              # PWA metadata, Google Fonts <link>, light-default theme init
+    │   ├── loading.tsx             # App Router Suspense fallback -> HeimdallBootChassis
+    │   ├── tokens.css              # Tactile Graphic Realism tokens (Archival Xerox Light & Anodized Dark)
     │   ├── page.tsx                # Main SPA shell (Today, 5-Day, Laundry, Closet, Queues, Config)
     │   ├── admin/page.tsx          # Multi-tenant admin governance & invite minting console
     │   ├── login/page.tsx          # Session sign-in gate
     │   ├── invite/[code]/page.tsx  # Single-use tenant onboarding & style-pack selector
     │   └── api/                    # 15 route handlers (state, actions, auth, admin, enrichment,
     │                               # triptych, media, upload, profile/photo, logs)
-    ├── components/                 # 15 modular UI views, deck cycler, calibrator & queues
-    └── lib/                        # 24 domain modules (OKLCH engine, style-packs, media-store,
-                                    # auth, db, triptych-baker, garment-tagger, retag-queue, etc.)
+    ├── components/                 # 16 modular UI views, HeimdallLoader, deck cycler, calibrator & queues
+    └── lib/                        # 25 domain modules (OKLCH engine, style-packs, media-store,
+                                    # auth, db, triptych-baker, antigravity-security.ts, etc.)
 ```
 
 </details>
@@ -247,11 +264,12 @@ Run the verification suite against isolated temporary state without touching liv
 ```bash
 npx tsc --noEmit                                # TypeScript strict check
 node scripts/verify-style-packs.mjs             # Polymorphic menswear/womenswear/unisex physics
+node scripts/verify-antigravity-security.mjs    # Prompt sanitization & zero-shell lookbook saver
 node scripts/verify-parity.mjs                  # Zero-deviation Top-75 ranking parity
 node scripts/verify-multitenant.mjs             # Auth, tenant isolation, R2/local MediaStore & ETag
 node scripts/verify-enrichment.mjs              # Onboarding enrichment & VLM tagging pipeline
 node scripts/verify-triptych.mjs                # Submodular triptych selector, slicer & CAS credits
-pytest services/enrichment-worker/test_worker.py # Python CV worker unit & API tests
+DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/test_worker.py
 ```
 
 ---
@@ -260,9 +278,12 @@ pytest services/enrichment-worker/test_worker.py # Python CV worker unit & API t
 
 | Document | Scope |
 | :--- | :--- |
+| [Design System (`Tactile Graphic Realism`)](docs/DESIGN_SYSTEM.md) | Visual invariants, 4-layer material budget, `tokens.css` rules, and 4-tier `HeimdallLoader` contract. |
 | [High-Level System Design (`HLD`)](docs/HIGH_LEVEL_DESIGN.md) | System boundaries, container topology, ranking/imgen/calibration sequences, and security model. |
 | [Low-Level Design (`LLD`)](docs/LOW_LEVEL_DESIGN.md) | Domain class diagrams, SQLite schema, laundry state machine, exact OKLCH scoring math, and REST API reference. |
 | [Photo Enrichment & Multi-User Plan](docs/MULTI_USER_AND_ENRICHMENT_PLAN.md) | Architecture blueprint for the ONNX enrichment sidecar, triptych baker, R2 `MediaStore`, and multi-tenant isolation. |
 | [Production VPS Runbook](docs/VPS_DEPLOYMENT.md) | Zero-`.env` 4 GB VPS bootstrap, Cloudflare Tunnel + Edge Rulesets, `CLIProxyAPI`, and R2 backup/restore runbook. |
 | [Roadmap & Engineering Backlog](docs/ROADMAP_AND_BACKLOG.md) | Delivered milestones (`v1.0`–`v2.2`) and prioritized forward engineering backlog (`HD-001`–`HD-029`). |
+| [Engineering & Agent Guide](AGENTS.md) | Runtime architecture invariants, security guardrails, UI rules, and verification commands. |
+| [Codebase Audit & Findings](findings.md) | Comprehensive engineering audit across web app, CV worker, and IaC with tracked fixes. |
 | [Shared OpenSearch Setup Guide](infra/opensearch/README.md) | Standalone single-node OpenSearch `2.18.0` + Dashboards setup and index template bootstrap. |

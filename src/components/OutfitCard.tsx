@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { HeimdallActionBusy, HeimdallFrameScanner } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { OutfitRenderActions } from "@/components/OutfitRenderActions";
+import { appendMediaVersion, getDegradedBadgeInfo } from "@/lib/media-url";
 import type { Garment, ScoredOutfit } from "@/lib/types";
 
 export type SwappableSlotRole = "outer" | "midLayer" | "baseTop" | "trousers" | "footwear";
@@ -29,6 +30,8 @@ interface OutfitCardProps {
   onArchiveOutfit?: (outfit: ScoredOutfit) => Promise<void>;
   onGenerateLiveLookbook: (outfit: ScoredOutfit) => Promise<void>;
   onDirectRender?: (outfit: ScoredOutfit) => Promise<void>;
+  onRegenerateOutfit?: (outfit: ScoredOutfit) => Promise<void>;
+  onDeleteLookbook?: (outfit: ScoredOutfit) => Promise<void>;
   onQueueForBake?: (outfit: ScoredOutfit) => Promise<void>;
 }
 
@@ -64,17 +67,29 @@ export function OutfitCard({
   onArchiveOutfit,
   onGenerateLiveLookbook,
   onDirectRender,
+  onRegenerateOutfit,
+  onDeleteLookbook,
   onQueueForBake,
 }: OutfitCardProps) {
   const { openLightbox } = useImageLightbox();
   const hasLookbook = Boolean(outfit.lookbookImage);
+  const lookbookSrc = appendMediaVersion(outfit.lookbookImage, outfit.lookbookVersion);
+  const isExactLookbook =
+    outfit.lookbookMatchType === "exact" &&
+    hasLookbook &&
+    !outfit.garmentIds.includes("sim_candidate");
+  const degradedBadge = isExactLookbook ? getDegradedBadgeInfo(outfit.lookbookRenderMeta) : null;
   const directRenderHandler = onDirectRender || (liveGenEnabled ? onGenerateLiveLookbook : undefined);
   const showDirectRenderBtn = Boolean(directRenderHandler && (canDirectRender || liveGenEnabled));
+  const showRegenBtn = Boolean(
+    isExactLookbook && onRegenerateOutfit && (canDirectRender || liveGenEnabled)
+  );
   const [viewMode, setViewMode] = useState<"lookbook" | "cutouts">(
     hasLookbook ? "lookbook" : "cutouts"
   );
   const [metricsOpen, setMetricsOpen] = useState(false);
-  const [busyAction, setBusyAction] = useState<"render" | "wear" | "archive" | null>(null);
+  const [busyAction, setBusyAction] = useState<"render" | "delete" | "wear" | "archive" | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [actionsRenderBusy, setActionsRenderBusy] = useState(false);
   const busy = busyAction !== null;
   const frameScanning = busyAction === "render" || actionsRenderBusy || isBakingInAntigravity;
@@ -83,7 +98,8 @@ export function OutfitCard({
   useEffect(() => {
     setViewMode(hasLookbook ? "lookbook" : "cutouts");
     setMetricsOpen(false);
-  }, [hasLookbook, outfit.signatureHash]);
+    setConfirmDelete(false);
+  }, [hasLookbook, outfit.signatureHash, outfit.lookbookId]);
 
   const pieces: { role: string; slotKey: SwappableSlotRole; item: Garment }[] = [
     outfit.slots.outerwear
@@ -213,7 +229,7 @@ export function OutfitCard({
                     tabIndex={0}
                     onClick={() =>
                       openLightbox({
-                        src: outfit.lookbookImage!,
+                        src: lookbookSrc!,
                         alt: `Full-body lookbook #${rank}`,
                         title: headline,
                         subtitle: `${outfit.totalScore}% MATCH · PEEL ${outfit.peeledScore} · #${outfit.signatureHash.slice(0, 6)}`,
@@ -225,7 +241,7 @@ export function OutfitCard({
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         openLightbox({
-                          src: outfit.lookbookImage!,
+                          src: lookbookSrc!,
                           alt: `Full-body lookbook #${rank}`,
                           title: headline,
                           subtitle: `${outfit.totalScore}% MATCH · PEEL ${outfit.peeledScore} · #${outfit.signatureHash.slice(0, 6)}`,
@@ -237,7 +253,7 @@ export function OutfitCard({
                     className="relative aspect-[3/4] sm:aspect-[4/5] md:aspect-auto md:flex-1 md:min-h-[480px] w-full overflow-hidden bg-[#090A0D] cursor-zoom-in group reg-mark"
                   >
                     <img
-                      src={outfit.lookbookImage!}
+                      src={lookbookSrc!}
                       alt={`Full-body lookbook #${rank}`}
                       loading={eagerHero ? "eager" : "lazy"}
                       decoding="async"
@@ -259,14 +275,106 @@ export function OutfitCard({
                         {outfit.totalScore}% MATCH · 21°C PEEL {outfit.peeledScore}
                       </div>
                     </div>
-                    {outfit.lookbookMatchType === "exact" ? (
-                      <span className="vinyl-sticker text-[0.625rem]">1:1 EXACT</span>
-                    ) : (
-                      <span className="dymo-punch border border-[#3B414F] text-[0.625rem]">
-                        VERIFIED TWIN
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {degradedBadge && (
+                        <span
+                          className={`vinyl-sticker ${degradedBadge.toneClass} text-[0.5625rem]`}
+                          title={degradedBadge.title}
+                        >
+                          {degradedBadge.label}
+                        </span>
+                      )}
+                      {outfit.lookbookMatchType === "exact" ? (
+                        <span className="vinyl-sticker text-[0.625rem]">1:1 EXACT</span>
+                      ) : (
+                        <span className="dymo-punch border border-[#3B414F] text-[0.625rem]">
+                          VERIFIED TWIN
+                        </span>
+                      )}
+                    </div>
                   </div>
+
+                  {isExactLookbook && (showRegenBtn || onDeleteLookbook) && (
+                    <div
+                      className="border-t border-[#232730] bg-[#090A0D] px-3 py-2 flex flex-wrap items-center justify-between gap-1.5"
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setConfirmDelete(false);
+                      }}
+                      onBlur={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setConfirmDelete(false);
+                        }
+                      }}
+                    >
+                      {showRegenBtn && onRegenerateOutfit && (
+                        <button
+                          type="button"
+                          disabled={busy || isBakingInAntigravity}
+                          onClick={async () => {
+                            setConfirmDelete(false);
+                            setBusyAction("render");
+                            try {
+                              await onRegenerateOutfit(outfit);
+                            } finally {
+                              setBusyAction(null);
+                            }
+                          }}
+                          title="Re-render single 1:1 lookbook with a fresh backdrop (1 credit)"
+                          className="action-cell text-[0.625rem] whitespace-nowrap"
+                        >
+                          {isBakingInAntigravity ? (
+                            <HeimdallActionBusy label="BAKING" tone="orange" />
+                          ) : busyAction === "render" ? (
+                            <HeimdallActionBusy label="REGEN" tone="volt" />
+                          ) : (
+                            "[REGEN]"
+                          )}
+                        </button>
+                      )}
+                      {onDeleteLookbook && (
+                        <div className="flex items-center gap-1 ml-auto">
+                          {confirmDelete ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy || isBakingInAntigravity}
+                                onClick={async () => {
+                                  setBusyAction("delete");
+                                  try {
+                                    await onDeleteLookbook(outfit);
+                                    setConfirmDelete(false);
+                                  } finally {
+                                    setBusyAction(null);
+                                  }
+                                }}
+                                className="action-cell action-cell--crimson text-[0.625rem] whitespace-nowrap"
+                              >
+                                {busyAction === "delete" ? "[DELETING...]" : "CONFIRM DEL [X]"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setConfirmDelete(false)}
+                                className="action-cell text-[0.625rem] whitespace-nowrap"
+                              >
+                                CANCEL
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy || isBakingInAntigravity}
+                              onClick={() => setConfirmDelete(true)}
+                              title="Delete this lookbook image and record"
+                              className="action-cell action-cell--crimson text-[0.625rem] whitespace-nowrap"
+                            >
+                              DEL
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="stock-tyvek min-h-[340px] md:h-full md:min-h-[500px] w-full p-3 sm:p-4 flex flex-col justify-between">

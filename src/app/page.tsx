@@ -917,6 +917,88 @@ export default function HomePage() {
     }
   };
 
+  const handleRegenerateOutfit = async (o: ScoredOutfit) => {
+    const renderStarted = Date.now();
+    const res = await postAction(
+      {
+        action: "direct_render_outfit",
+        regenerate: true,
+        dayMode: o.dayMode,
+        slotIds: {
+          baseTop: o.slots.baseTop.id,
+          midLayer: o.slots.midLayer?.id,
+          blazer: o.slots.blazer?.id,
+          outerwear: o.slots.outerwear?.id,
+          trousers: o.slots.trousers?.id,
+          footwear: o.slots.footwear.id,
+        },
+      },
+      undefined,
+      undefined,
+      { category: "LOOKBOOK", handleErrorLocally: true }
+    );
+    const renderElapsed = Date.now() - renderStarted;
+    if (res.ok && res.engine === "antigravity_direct") {
+      notify("Regen dispatched to Antigravity Nano Banana — polling for result...", {
+        tone: "queued",
+        category: "BAKE",
+        durationMs: renderElapsed,
+        actionLabel: "View Queues",
+        onAction: () => navigate({ tab: "queues", queueView: "bake" }, { scrollTop: true }),
+      });
+    } else if (res.ok) {
+      notify("Regenerated 1:1 full-body lookbook cached!", {
+        tone: "done",
+        category: "LOOKBOOK",
+        durationMs: renderElapsed,
+      });
+    } else {
+      const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
+      notify(res.reason || res.error || "Regeneration failed", {
+        tone: "fault",
+        category: "LOOKBOOK",
+        durationMs: renderElapsed,
+        actionLabel: canInspect ? "Inspect Trace" : undefined,
+        onAction: canInspect
+          ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
+          : undefined,
+      });
+    }
+  };
+
+  const handleDeleteLookbook = async (o: ScoredOutfit) => {
+    const deleteStarted = Date.now();
+    const res = await postAction(
+      {
+        action: "delete_lookbook",
+        ...(o.lookbookId ? { lookbookId: o.lookbookId } : {}),
+        signatureHash: o.signatureHash,
+      },
+      undefined,
+      undefined,
+      { category: "LOOKBOOK", handleErrorLocally: true }
+    );
+    const elapsed = Date.now() - deleteStarted;
+    if (res.ok) {
+      notify("Lookbook deleted.", {
+        tone: "done",
+        category: "LOOKBOOK",
+        durationMs: elapsed,
+      });
+    } else {
+      const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
+      notify(res.reason || res.error || "Could not delete lookbook", {
+        tone: "fault",
+        category: "LOOKBOOK",
+        durationMs: elapsed,
+        actionLabel: canInspect ? "Inspect Trace" : undefined,
+        onAction: canInspect
+          ? () => window.location.assign(`/admin?tab=observability&trace=${encodeURIComponent(res.traceId)}`)
+          : undefined,
+      });
+    }
+  };
+
   const handleGenerateLiveLookbook = async (o: ScoredOutfit) => {
     const renderStarted = Date.now();
     const res = await postAction(
@@ -1805,6 +1887,8 @@ export default function HomePage() {
                   onArchiveOutfit={handleArchiveOutfit}
                   onGenerateLiveLookbook={handleGenerateLiveLookbook}
                   onDirectRender={handleGenerateLiveLookbook}
+                  onRegenerateOutfit={handleRegenerateOutfit}
+                  onDeleteLookbook={handleDeleteLookbook}
                   onQueueForBake={handleQueueForBake}
                 />
               </section>
@@ -1988,6 +2072,8 @@ export default function HomePage() {
                                   onArchiveOutfit={handleArchiveOutfit}
                                   onGenerateLiveLookbook={handleGenerateLiveLookbook}
                                   onDirectRender={handleGenerateLiveLookbook}
+                                  onRegenerateOutfit={handleRegenerateOutfit}
+                                  onDeleteLookbook={handleDeleteLookbook}
                                   onQueueForBake={handleQueueForBake}
                                 />
                               </div>
@@ -2018,6 +2104,8 @@ export default function HomePage() {
                           onArchiveOutfit={handleArchiveOutfit}
                           onGenerateLiveLookbook={handleGenerateLiveLookbook}
                           onDirectRender={handleGenerateLiveLookbook}
+                          onRegenerateOutfit={handleRegenerateOutfit}
+                          onDeleteLookbook={handleDeleteLookbook}
                           onQueueForBake={handleQueueForBake}
                         />
                       ))}
@@ -2060,6 +2148,8 @@ export default function HomePage() {
             onArchiveOutfit={handleArchiveOutfit}
             onGenerateLiveLookbook={handleGenerateLiveLookbook}
             onDirectRender={handleGenerateLiveLookbook}
+            onRegenerateOutfit={handleRegenerateOutfit}
+            onDeleteLookbook={handleDeleteLookbook}
             onQueueForBake={handleQueueForBake}
           />
         )}

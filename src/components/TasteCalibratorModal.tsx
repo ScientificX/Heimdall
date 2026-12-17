@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
+import { appendMediaVersion } from "@/lib/media-url";
 import {
   bucketToCalibrationLane,
   CALIBRATION_LANE_META,
@@ -162,7 +163,10 @@ export function TasteCalibratorModal({
     for (let offset = 1; offset <= 2; offset++) {
       const next = duels[cursor + offset];
       if (!next) continue;
-      [next.left.filePath, next.right.filePath].forEach((src) => {
+      [
+        appendMediaVersion(next.left.filePath, next.left.version),
+        appendMediaVersion(next.right.filePath, next.right.version),
+      ].forEach((src) => {
         const img = new window.Image();
         img.src = src;
       });
@@ -581,7 +585,7 @@ export function TasteCalibratorModal({
                       </div>
                       <div className="relative aspect-[3/4] max-h-[40dvh] sm:max-h-[44dvh] w-full bg-[#090A0D] overflow-hidden reg-mark">
                         <img
-                          src={item.filePath}
+                          src={appendMediaVersion(item.filePath, item.version)}
                           alt={item.title}
                           className="w-full h-full object-cover object-top"
                         />
@@ -590,7 +594,7 @@ export function TasteCalibratorModal({
                           onClick={(e) => {
                             e.stopPropagation();
                             openLightbox({
-                              src: item.filePath,
+                              src: appendMediaVersion(item.filePath, item.version),
                               alt: item.title,
                               title: item.title,
                               subtitle: `OPTION [${tag}] · ${item.bucketLabel} · F${item.features.avgFormality.toFixed(1)}`,

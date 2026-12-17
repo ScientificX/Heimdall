@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { OutfitCard, type SwappableSlotRole } from "@/components/OutfitCard";
 import { OutfitRenderActions } from "@/components/OutfitRenderActions";
+import { appendMediaVersion } from "@/lib/media-url";
 import type { DayMode, ScoredOutfit } from "@/lib/types";
 
 interface LookDeckCyclerProps {
@@ -32,6 +33,8 @@ interface LookDeckCyclerProps {
   onArchiveOutfit?: (outfit: ScoredOutfit) => Promise<void>;
   onGenerateLiveLookbook: (outfit: ScoredOutfit) => Promise<void>;
   onDirectRender?: (outfit: ScoredOutfit) => Promise<void>;
+  onRegenerateOutfit?: (outfit: ScoredOutfit) => Promise<void>;
+  onDeleteLookbook?: (outfit: ScoredOutfit) => Promise<void>;
   onQueueForBake?: (outfit: ScoredOutfit) => Promise<void>;
 }
 
@@ -181,6 +184,8 @@ export function LookDeckCycler({
   onArchiveOutfit,
   onGenerateLiveLookbook,
   onDirectRender,
+  onRegenerateOutfit,
+  onDeleteLookbook,
   onQueueForBake,
 }: LookDeckCyclerProps) {
   const { openLightbox } = useImageLightbox();
@@ -349,7 +354,7 @@ export function LookDeckCycler({
       const o = activeDeck[idx];
       if (o?.lookbookImage) {
         const im = new window.Image();
-        im.src = o.lookbookImage;
+        im.src = appendMediaVersion(o.lookbookImage, o.lookbookVersion);
       }
     }
   }, [activeDeck, safeIndex]);
@@ -521,7 +526,7 @@ export function LookDeckCycler({
                   const isCurrent = idx === safeIndex;
                   const isStarred = shortlistHashes.includes(o.signatureHash);
                   const thumb =
-                    o.lookbookImage ||
+                    appendMediaVersion(o.lookbookImage, o.lookbookVersion) ||
                     (studioCutoutDefault
                       ? (o.slots.blazer || o.slots.outerwear || o.slots.midLayer || o.slots.baseTop)
                           .cutoutImage
@@ -620,11 +625,11 @@ export function LookDeckCycler({
                       <div className="relative h-56 bg-[#090A0D] border-b border-[var(--border-grid)] flex items-center justify-center overflow-hidden">
                         {so.lookbookImage ? (
                           <img
-                            src={so.lookbookImage}
+                            src={appendMediaVersion(so.lookbookImage, so.lookbookVersion)!}
                             alt="Shortlisted look"
                             onClick={() =>
                               openLightbox({
-                                src: so.lookbookImage!,
+                                src: appendMediaVersion(so.lookbookImage, so.lookbookVersion)!,
                                 alt: "Shortlisted look",
                                 title: `${(so.slots.outerwear || so.slots.blazer || so.slots.midLayer || so.slots.baseTop).name} & ${(so.slots.trousers || so.slots.footwear).name}`,
                                 subtitle: `SHORTLIST // SCORE ${so.totalScore}/99`,
@@ -820,6 +825,8 @@ export function LookDeckCycler({
             onArchiveOutfit={onArchiveOutfit}
             onGenerateLiveLookbook={onGenerateLiveLookbook}
             onDirectRender={onDirectRender}
+            onRegenerateOutfit={onRegenerateOutfit}
+            onDeleteLookbook={onDeleteLookbook}
             onQueueForBake={onQueueForBake}
           />
         </div>

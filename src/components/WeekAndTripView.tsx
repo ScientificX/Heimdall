@@ -4,6 +4,7 @@ import { useState } from "react";
 import { HeimdallActionBusy } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { OutfitRenderActions } from "@/components/OutfitRenderActions";
+import { appendMediaVersion, getDegradedBadgeInfo } from "@/lib/media-url";
 import type {
   DailyForecastSummary,
   DayMode,
@@ -27,6 +28,8 @@ interface WeekAndTripViewProps {
   onArchiveOutfit?: (outfit: ScoredOutfit) => Promise<void>;
   onGenerateLiveLookbook?: (outfit: ScoredOutfit) => Promise<void>;
   onDirectRender?: (outfit: ScoredOutfit) => Promise<void>;
+  onRegenerateOutfit?: (outfit: ScoredOutfit) => Promise<void>;
+  onDeleteLookbook?: (outfit: ScoredOutfit) => Promise<void>;
   onQueueForBake?: (outfit: ScoredOutfit) => Promise<void>;
 }
 
@@ -54,6 +57,8 @@ export function WeekAndTripView({
   onArchiveOutfit,
   onGenerateLiveLookbook,
   onDirectRender,
+  onRegenerateOutfit,
+  onDeleteLookbook,
   onQueueForBake,
 }: WeekAndTripViewProps) {
   const { openLightbox } = useImageLightbox();
@@ -63,6 +68,31 @@ export function WeekAndTripView({
   const [loadingTrip, setLoadingTrip] = useState(false);
   const [tripError, setTripError] = useState<string | null>(null);
   const [archivingHash, setArchivingHash] = useState<string | null>(null);
+  const [regenHash, setRegenHash] = useState<string | null>(null);
+  const [deletingHash, setDeletingHash] = useState<string | null>(null);
+  const [confirmDeleteHash, setConfirmDeleteHash] = useState<string | null>(null);
+
+  async function handleRegenLook(outfit: ScoredOutfit) {
+    if (!onRegenerateOutfit) return;
+    setConfirmDeleteHash(null);
+    setRegenHash(outfit.signatureHash);
+    try {
+      await onRegenerateOutfit(outfit);
+    } finally {
+      setRegenHash(null);
+    }
+  }
+
+  async function handleDeleteLook(outfit: ScoredOutfit) {
+    if (!onDeleteLookbook) return;
+    setDeletingHash(outfit.signatureHash);
+    try {
+      await onDeleteLookbook(outfit);
+      setConfirmDeleteHash(null);
+    } finally {
+      setDeletingHash(null);
+    }
+  }
 
   async function solveTrip() {
     setLoadingTrip(true);
@@ -271,49 +301,69 @@ export function WeekAndTripView({
                     {outfit ? (
                       <>
                         {outfit.lookbookImage ? (
-                          <div className="contact-frame border-0 border-b border-[var(--border-grid)]">
-                            <div className="contact-frame__rebate">
-                              <span>FRM 0{idx + 1}A // {outfit.lookbookMatchType === "semantic_twin" ? "TWIN FIT" : "1:1 FIT"}</span>
-                              <span>ISO 400</span>
-                            </div>
-                            <div
-                              role="button"
-                              tabIndex={0}
-                              onClick={() =>
-                                openLightbox({
-                                  src: outfit.lookbookImage!,
-                                  alt: `${day.dayName} outfit`,
-                                  title: getOutfitHeadline(outfit),
-                                  subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
-                                  badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
-                                  surface: "dark",
-                                })
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  openLightbox({
-                                    src: outfit.lookbookImage!,
-                                    alt: `${day.dayName} outfit`,
-                                    title: getOutfitHeadline(outfit),
-                                    subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
-                                    badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
-                                    surface: "dark",
-                                  });
-                                }
-                              }}
-                              className="aspect-[3/4] bg-[#090A0D] overflow-hidden relative cursor-zoom-in group reg-mark"
-                            >
-                              <img
-                                src={outfit.lookbookImage}
-                                alt={`${day.dayName} outfit`}
-                                className="w-full h-full object-cover object-top"
-                              />
-                              <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[#3B414F] text-[#F2F4F0] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase tracking-[0.06em]">
-                                [+] ZOOM
-                              </span>
-                            </div>
-                          </div>
+                          (() => {
+                            const weekLookbookSrc = appendMediaVersion(
+                              outfit.lookbookImage,
+                              outfit.lookbookVersion
+                            )!;
+                            const weekDegraded =
+                              outfit.lookbookMatchType === "exact"
+                                ? getDegradedBadgeInfo(outfit.lookbookRenderMeta)
+                                : null;
+                            return (
+                              <div className="contact-frame border-0 border-b border-[var(--border-grid)]">
+                                <div className="contact-frame__rebate">
+                                  <span>FRM 0{idx + 1}A // {outfit.lookbookMatchType === "semantic_twin" ? "TWIN FIT" : "1:1 FIT"}</span>
+                                  <span>ISO 400</span>
+                                </div>
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() =>
+                                    openLightbox({
+                                      src: weekLookbookSrc,
+                                      alt: `${day.dayName} outfit`,
+                                      title: getOutfitHeadline(outfit),
+                                      subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
+                                      badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
+                                      surface: "dark",
+                                    })
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      openLightbox({
+                                        src: weekLookbookSrc,
+                                        alt: `${day.dayName} outfit`,
+                                        title: getOutfitHeadline(outfit),
+                                        subtitle: `${day.dayName.toUpperCase()} (${day.date}) · ${MODE_LABELS[mode] ?? mode} · PTS ${outfit.totalScore}`,
+                                        badge: `D${String(idx + 1).padStart(2, "0")} // 1:1 LOOKBOOK INSPECT`,
+                                        surface: "dark",
+                                      });
+                                    }
+                                  }}
+                                  className="aspect-[3/4] bg-[#090A0D] overflow-hidden relative cursor-zoom-in group reg-mark"
+                                >
+                                  <img
+                                    src={weekLookbookSrc}
+                                    alt={`${day.dayName} outfit`}
+                                    className="w-full h-full object-cover object-top"
+                                  />
+                                  {weekDegraded && (
+                                    <span
+                                      className={`vinyl-sticker ${weekDegraded.toneClass} absolute top-2 left-2 text-[0.5625rem]`}
+                                      title={weekDegraded.title}
+                                    >
+                                      {weekDegraded.label}
+                                    </span>
+                                  )}
+                                  <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[#3B414F] text-[#F2F4F0] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase tracking-[0.06em]">
+                                    [+] ZOOM
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })()
                         ) : (
                           <div className="aspect-[3/4] stock-tyvek specimen-well border-0 border-b border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
                             {slots.slice(0, 4).map(({ k, g }) => {
@@ -373,7 +423,13 @@ export function WeekAndTripView({
                     )}
                   </div>
 
-                  {outfit && (!outfit.lookbookImage || onArchiveOutfit) && (
+                  {outfit &&
+                    (!outfit.lookbookImage ||
+                      onArchiveOutfit ||
+                      (outfit.lookbookMatchType === "exact" &&
+                        !outfit.garmentIds.includes("sim_candidate") &&
+                        ((onRegenerateOutfit && (canDirectRender || liveGenEnabled)) ||
+                          onDeleteLookbook))) && (
                     <div className="p-2.5 border-t border-[var(--border-grid)] bg-[var(--bg-recessed)] space-y-1.5">
                       <OutfitRenderActions
                         outfit={outfit}
@@ -387,6 +443,73 @@ export function WeekAndTripView({
                         surface="dark"
                         compact
                       />
+                      {outfit.lookbookImage &&
+                        outfit.lookbookMatchType === "exact" &&
+                        !outfit.garmentIds.includes("sim_candidate") &&
+                        ((onRegenerateOutfit && (canDirectRender || liveGenEnabled)) ||
+                          onDeleteLookbook) && (
+                          <div
+                            className="flex flex-wrap items-center gap-1.5"
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") setConfirmDeleteHash(null);
+                            }}
+                            onBlur={(e) => {
+                              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                setConfirmDeleteHash(null);
+                              }
+                            }}
+                          >
+                            {onRegenerateOutfit && (canDirectRender || liveGenEnabled) && (
+                              <button
+                                type="button"
+                                disabled={
+                                  regenHash === outfit.signatureHash ||
+                                  deletingHash === outfit.signatureHash ||
+                                  activeBakingHashes.includes(outfit.signatureHash)
+                                }
+                                onClick={() => handleRegenLook(outfit)}
+                                title="Re-render single 1:1 lookbook with a fresh backdrop (1 credit)"
+                                className="action-cell flex-1 justify-center text-[0.625rem] whitespace-nowrap"
+                              >
+                                {activeBakingHashes.includes(outfit.signatureHash) ? (
+                                  <HeimdallActionBusy label="BAKING" tone="orange" />
+                                ) : regenHash === outfit.signatureHash ? (
+                                  <HeimdallActionBusy label="REGEN" tone="volt" />
+                                ) : (
+                                  "[REGEN]"
+                                )}
+                              </button>
+                            )}
+                            {onDeleteLookbook && (
+                              confirmDeleteHash === outfit.signatureHash ? (
+                                <button
+                                  type="button"
+                                  disabled={deletingHash === outfit.signatureHash}
+                                  onClick={() => handleDeleteLook(outfit)}
+                                  className="action-cell action-cell--crimson flex-1 justify-center text-[0.625rem] whitespace-nowrap"
+                                >
+                                  {deletingHash === outfit.signatureHash
+                                    ? "[DELETING...]"
+                                    : "CONFIRM DEL [X]"}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    regenHash === outfit.signatureHash ||
+                                    deletingHash === outfit.signatureHash ||
+                                    activeBakingHashes.includes(outfit.signatureHash)
+                                  }
+                                  onClick={() => setConfirmDeleteHash(outfit.signatureHash)}
+                                  title="Delete this lookbook image and record"
+                                  className="action-cell action-cell--crimson justify-center text-[0.625rem] whitespace-nowrap"
+                                >
+                                  DEL
+                                </button>
+                              )
+                            )}
+                          </div>
+                        )}
                       {onArchiveOutfit && (
                         <button
                           type="button"
@@ -646,49 +769,69 @@ export function WeekAndTripView({
                             </div>
 
                             {outfit.lookbookImage ? (
-                              <div className="contact-frame">
-                                <div className="contact-frame__rebate">
-                                  <span>FRM 0{idx + 1}T // CAPSULE</span>
-                                  <span>ISO 400</span>
-                                </div>
-                                <div
-                                  role="button"
-                                  tabIndex={0}
-                                  onClick={() =>
-                                    openLightbox({
-                                      src: outfit.lookbookImage!,
-                                      alt: day.dayLabel,
-                                      title: getOutfitHeadline(outfit),
-                                      subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
-                                      badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
-                                      surface: "dark",
-                                    })
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" || e.key === " ") {
-                                      e.preventDefault();
-                                      openLightbox({
-                                        src: outfit.lookbookImage!,
-                                        alt: day.dayLabel,
-                                        title: getOutfitHeadline(outfit),
-                                        subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
-                                        badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
-                                        surface: "dark",
-                                      });
-                                    }
-                                  }}
-                                  className="aspect-[3/4] overflow-hidden relative cursor-zoom-in group reg-mark"
-                                >
-                                  <img
-                                    src={outfit.lookbookImage}
-                                    alt={day.dayLabel}
-                                    className="w-full h-full object-cover object-top"
-                                  />
-                                  <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[#3B414F] text-[#F2F4F0] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase">
-                                    [+] ZOOM
-                                  </span>
-                                </div>
-                              </div>
+                              (() => {
+                                const tripLookbookSrc = appendMediaVersion(
+                                  outfit.lookbookImage,
+                                  outfit.lookbookVersion
+                                )!;
+                                const tripDegraded =
+                                  outfit.lookbookMatchType === "exact"
+                                    ? getDegradedBadgeInfo(outfit.lookbookRenderMeta)
+                                    : null;
+                                return (
+                                  <div className="contact-frame">
+                                    <div className="contact-frame__rebate">
+                                      <span>FRM 0{idx + 1}T // CAPSULE</span>
+                                      <span>ISO 400</span>
+                                    </div>
+                                    <div
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={() =>
+                                        openLightbox({
+                                          src: tripLookbookSrc,
+                                          alt: day.dayLabel,
+                                          title: getOutfitHeadline(outfit),
+                                          subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
+                                          badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
+                                          surface: "dark",
+                                        })
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter" || e.key === " ") {
+                                          e.preventDefault();
+                                          openLightbox({
+                                            src: tripLookbookSrc,
+                                            alt: day.dayLabel,
+                                            title: getOutfitHeadline(outfit),
+                                            subtitle: `${day.dayLabel} · ${MODE_LABELS[day.mode]} · PTS ${outfit.totalScore}`,
+                                            badge: "SYS.CAPSULE // 1:1 LOOKBOOK INSPECT",
+                                            surface: "dark",
+                                          });
+                                        }
+                                      }}
+                                      className="aspect-[3/4] overflow-hidden relative cursor-zoom-in group reg-mark"
+                                    >
+                                      <img
+                                        src={tripLookbookSrc}
+                                        alt={day.dayLabel}
+                                        className="w-full h-full object-cover object-top"
+                                      />
+                                      {tripDegraded && (
+                                        <span
+                                          className={`vinyl-sticker ${tripDegraded.toneClass} absolute top-2 left-2 text-[0.5625rem]`}
+                                          title={tripDegraded.title}
+                                        >
+                                          {tripDegraded.label}
+                                        </span>
+                                      )}
+                                      <span className="absolute bottom-1.5 right-1.5 bg-[#090A0D]/90 border border-[#3B414F] text-[#F2F4F0] group-hover:bg-[var(--signal-volt)] group-hover:text-[#090A0D] group-hover:border-[#090A0D] px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase">
+                                        [+] ZOOM
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })()
                             ) : (
                               <div className="aspect-[3/4] stock-tyvek specimen-well border border-[var(--border-grid)] p-2 grid grid-cols-2 gap-1.5">
                                 {stack.slice(0, 4).map((g) => {
@@ -754,6 +897,73 @@ export function WeekAndTripView({
                             surface="dark"
                             compact
                           />
+                          {outfit.lookbookImage &&
+                            outfit.lookbookMatchType === "exact" &&
+                            !outfit.garmentIds.includes("sim_candidate") &&
+                            ((onRegenerateOutfit && (canDirectRender || liveGenEnabled)) ||
+                              onDeleteLookbook) && (
+                              <div
+                                className="flex flex-wrap items-center gap-1.5"
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") setConfirmDeleteHash(null);
+                                }}
+                                onBlur={(e) => {
+                                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                    setConfirmDeleteHash(null);
+                                  }
+                                }}
+                              >
+                                {onRegenerateOutfit && (canDirectRender || liveGenEnabled) && (
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      regenHash === outfit.signatureHash ||
+                                      deletingHash === outfit.signatureHash ||
+                                      activeBakingHashes.includes(outfit.signatureHash)
+                                    }
+                                    onClick={() => handleRegenLook(outfit)}
+                                    title="Re-render single 1:1 lookbook with a fresh backdrop (1 credit)"
+                                    className="action-cell flex-1 justify-center text-[0.625rem] whitespace-nowrap"
+                                  >
+                                    {activeBakingHashes.includes(outfit.signatureHash) ? (
+                                      <HeimdallActionBusy label="BAKING" tone="orange" />
+                                    ) : regenHash === outfit.signatureHash ? (
+                                      <HeimdallActionBusy label="REGEN" tone="volt" />
+                                    ) : (
+                                      "[REGEN]"
+                                    )}
+                                  </button>
+                                )}
+                                {onDeleteLookbook && (
+                                  confirmDeleteHash === outfit.signatureHash ? (
+                                    <button
+                                      type="button"
+                                      disabled={deletingHash === outfit.signatureHash}
+                                      onClick={() => handleDeleteLook(outfit)}
+                                      className="action-cell action-cell--crimson flex-1 justify-center text-[0.625rem] whitespace-nowrap"
+                                    >
+                                      {deletingHash === outfit.signatureHash
+                                        ? "[DELETING...]"
+                                        : "CONFIRM DEL [X]"}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        regenHash === outfit.signatureHash ||
+                                        deletingHash === outfit.signatureHash ||
+                                        activeBakingHashes.includes(outfit.signatureHash)
+                                      }
+                                      onClick={() => setConfirmDeleteHash(outfit.signatureHash)}
+                                      title="Delete this lookbook image and record"
+                                      className="action-cell action-cell--crimson justify-center text-[0.625rem] whitespace-nowrap"
+                                    >
+                                      DEL
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            )}
                         </div>
                       );
                     })}

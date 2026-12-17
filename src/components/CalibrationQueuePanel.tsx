@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { HeimdallActionBusy } from "@/components/HeimdallLoader";
+import { appendMediaVersion } from "@/lib/media-url";
 import {
   CALIBRATION_LANE_META,
   CALIBRATION_LANE_ORDER,
@@ -402,7 +403,7 @@ export function CalibrationQueuePanel({
                                   <div className="flex items-center gap-1 shrink-0">
                                     {d.leftImage ? (
                                       <img
-                                        src={d.leftImage}
+                                        src={appendMediaVersion(d.leftImage, d.leftImageVersion)!}
                                         alt={d.leftTitle}
                                         className="w-7 h-9 object-cover object-top border border-[var(--border-grid)]"
                                       />
@@ -414,7 +415,7 @@ export function CalibrationQueuePanel({
                                     <span className="text-[0.5625rem] text-[var(--ink-muted)]">//</span>
                                     {d.rightImage ? (
                                       <img
-                                        src={d.rightImage}
+                                        src={appendMediaVersion(d.rightImage, d.rightImageVersion)!}
                                         alt={d.rightTitle}
                                         className="w-7 h-9 object-cover object-top border border-[var(--border-grid)]"
                                       />

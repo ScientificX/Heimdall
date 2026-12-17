@@ -1,0 +1,446 @@
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  clearHeimdallGlobals,
+  createTestWorkspace,
+  extractSessionCookie,
+  jsonResponse,
+  makeJsonRequest,
+  makeRequest,
+  stubFetch,
+  type TestWorkspace,
+} from "../helpers/env";
+import { makeMenswearWardrobe, makeMinimalZip, makeValidPng } from "../helpers/fixtures";
+import { POST as loginPOST } from "@/app/api/auth/login/route";
+import { GET as enrichmentGET, POST as enrichmentPOST } from "@/app/api/enrichment/route";
+import { POST as jobActionPOST } from "@/app/api/jobs/[id]/route";
+import { GET as jobsGET } from "@/app/api/jobs/route";
+import { DELETE as profilePhotoDELETE, POST as profilePhotoPOST } from "@/app/api/profile/photo/route";
+import { GET as triptychGET, POST as triptychPOST } from "@/app/api/triptych/route";
+import { POST as uploadPOST } from "@/app/api/upload/route";
+import { createUser } from "@/lib/auth";
+import { insertGarmentsBatch } from "@/lib/db";
+import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/config";
+import { enqueueJob, getJobsDb } from "@/lib/job-queue";
+import { getMediaStore } from "@/lib/media-store";
+import { runWithTenant } from "@/lib/tenant-context";
+import type { AuthUser } from "@/lib/types";
+
+describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", () => {
+  let ws: TestWorkspace;
+  let boss: AuthUser;
+  let alice: AuthUser;
+  let bossCookie: string;
+  let aliceCookie: string;
+  let fetchStub: ReturnType<typeof stubFetch> | null = null;
+
+  beforeEach(async () => {
+    ws = createTestWorkspace();
+    boss = createUser({
+      slug: "boss",
+      displayName: "Boss",
+      password: "BossPassword!2026",
+      role: "admin",
+      dailyRenderQuota: 10,
+    });
+    alice = createUser({
+      slug: "alice",
+      displayName: "Alice",
+      password: "AlicePassword!2026",
+      role: "member",
+      dailyRenderQuota: 5,
+    });
+    bossCookie = extractSessionCookie(
+      await loginPOST(makeJsonRequest("/api/auth/login", { username: "boss", password: "BossPassword!2026" }))
+    )!;
+    aliceCookie = extractSessionCookie(
+      await loginPOST(makeJsonRequest("/api/auth/login", { username: "alice", password: "AlicePassword!2026" }))
+    )!;
+  });
+
+  afterEach(async () => {
+    fetchStub?.restore();
+    fetchStub = null;
+    await ws.cleanup();
+  });
+
+  it("handles GET /api/jobs and POST /api/jobs/[id] with RBAC and tenant scoping", async () => {
+    assert.equal((await jobsGET(makeRequest("/api/jobs"))).status, 401);
+    assert.equal((await jobsGET(makeRequest("/api/jobs?scope=all", { cookie: aliceCookie }))).status, 403);
+    assert.equal((await jobsGET(makeRequest("/api/jobs?status=bogus", { cookie: aliceCookie }))).status, 400);
+
+    const aJob = enqueueJob({ user: alice, type: "t.job", pool: "io_local" }).job;
+    const bJob = enqueueJob({ user: boss, type: "t.job", pool: "io_local" }).job;
+
+    const listAlice = await (await jobsGET(makeRequest("/api/jobs?status=active", { cookie: aliceCookie }))).json();
+    assert.equal(listAlice.jobs.length, 1);
+    assert.equal(listAlice.jobs[0].id, aJob.id);
+
+    const listAllBoss = await (await jobsGET(makeRequest("/api/jobs?scope=all", { cookie: bossCookie }))).json();
+    assert.equal(listAllBoss.jobs.length, 2);
+
+    assert.equal(
+      (await jobActionPOST(makeJsonRequest(`/api/jobs/${aJob.id}`, { action: "cancel" }), {
+        params: Promise.resolve({ id: aJob.id }),
+      })).status,
+      401
+    );
+    assert.equal(
+      (await jobActionPOST(makeJsonRequest("/api/jobs/bad/id", { action: "cancel" }, { cookie: aliceCookie }), {
+        params: Promise.resolve({ id: "bad/id" }),
+      })).status,
+      404
+    );
+    // Cross-tenant isolation
+    assert.equal(
+      (await jobActionPOST(makeJsonRequest(`/api/jobs/${bJob.id}`, { action: "cancel" }, { cookie: aliceCookie }), {
+        params: Promise.resolve({ id: bJob.id }),
+      })).status,
+      404
+    );
+    assert.equal(
+      (await jobActionPOST(makeJsonRequest(`/api/jobs/${aJob.id}`, [], { cookie: aliceCookie }), {
+        params: Promise.resolve({ id: aJob.id }),
+      })).status,
+      400
+    );
+    assert.equal(
+      (await jobActionPOST(makeJsonRequest(`/api/jobs/${aJob.id}`, { action: "bogus" }, { cookie: aliceCookie }), {
+        params: Promise.resolve({ id: aJob.id }),
+      })).status,
+      400
+    );
+
+    const cancelOk = await jobActionPOST(
+      makeJsonRequest(`/api/jobs/${aJob.id}`, { action: "cancel" }, { cookie: aliceCookie }),
+      { params: Promise.resolve({ id: aJob.id }) }
+    );
+    assert.equal((await cancelOk.json()).cancelled, true);
+
+    assert.equal(
+      (await jobActionPOST(makeJsonRequest(`/api/jobs/${aJob.id}`, { action: "resume" }, { cookie: aliceCookie }), {
+        params: Promise.resolve({ id: aJob.id }),
+      })).status,
+      409
+    );
+
+    getJobsDb().prepare("UPDATE jobs SET status = 'failed' WHERE id = ?").run(bJob.id);
+    const retried = await jobActionPOST(
+      makeJsonRequest(`/api/jobs/${bJob.id}`, { action: "retry" }, { cookie: bossCookie }),
+      { params: Promise.resolve({ id: bJob.id }) }
+    );
+    assert.equal(retried.status, 200);
+    assert.equal((await retried.json()).transitioned, true);
+  });
+
+  it("handles GET/POST /api/triptych including abort 499, resume conflicts, and malformed JSON bugs", async () => {
+    let workerOk = true;
+    fetchStub = stubFetch((url) => {
+      if (url.endsWith("/health")) {
+        return workerOk
+          ? jsonResponse({ ok: true, status: "ok", onnxLoaded: true })
+          : jsonResponse({ ok: false }, 503);
+      }
+      return jsonResponse({ error: "unexpected" }, 500);
+    });
+
+    assert.equal((await triptychGET(makeRequest("/api/triptych"))).status, 401);
+
+    const ac = new AbortController();
+    ac.abort();
+    const abortedRes = await triptychGET(
+      makeRequest("/api/triptych", { cookie: aliceCookie, signal: ac.signal })
+    );
+    assert.equal(abortedRes.status, 499);
+
+    const getRes = await triptychGET(makeRequest("/api/triptych?preview=0", { cookie: aliceCookie }));
+    assert.equal(getRes.status, 200);
+    const getInitialJson = await getRes.json();
+    assert.equal(getInitialJson.preview, null);
+    assert.equal(getInitialJson.canPackBakeQueue, false);
+
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "preview", tripletCount: 1 }, { cookie: aliceCookie }))).status,
+      200
+    );
+    // Missing profile ref
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "start" }, { cookie: aliceCookie }))).status,
+      400
+    );
+    // Insufficient outfits when mannequin mode used on empty closet
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "start", useProfileRef: false }, { cookie: aliceCookie }))).status,
+      400
+    );
+
+    runWithTenant(alice, () => insertGarmentsBatch(makeMenswearWardrobe()));
+    const startedRes = await triptychPOST(
+      makeJsonRequest("/api/triptych", { action: "start", tripletCount: 1, useProfileRef: false }, { cookie: aliceCookie })
+    );
+    assert.equal(startedRes.status, 202);
+    const createdJobId = (await startedRes.json()).job.jobId;
+
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "bake_queue_triplet", useProfileRef: false }, { cookie: aliceCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "resume", jobId: "nonexistent_99" }, { cookie: aliceCookie }))).status,
+      404
+    );
+
+    const jdb = getJobsDb();
+    jdb.prepare("UPDATE jobs SET status = 'cancelled' WHERE id = ?").run(createdJobId);
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "resume", jobId: createdJobId }, { cookie: aliceCookie }))).status,
+      409
+    );
+
+    jdb.prepare("UPDATE jobs SET status = 'paused' WHERE id = ?").run(createdJobId);
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "resume", jobId: createdJobId }, { cookie: aliceCookie }))).status,
+      202
+    );
+
+    assert.equal(
+      (await triptychPOST(makeJsonRequest("/api/triptych", { action: "bad_action" }, { cookie: aliceCookie }))).status,
+      400
+    );
+
+    // TODO(bug): invalid JSON silently falls back to {} -> action "start" (400 missing profile photo),
+    // and JSON "null" throws TypeError outside try/catch.
+    const badJsonRes = await triptychPOST(
+      makeRequest("/api/triptych", {
+        method: "POST",
+        cookie: aliceCookie,
+        headers: { "content-type": "application/json" },
+        body: "{bad",
+      })
+    );
+    assert.equal(badJsonRes.status, 400);
+    assert.match((await badJsonRes.json()).error, /likeness reference photo/i);
+
+    await assert.rejects(
+      () => triptychPOST(makeJsonRequest("/api/triptych", null, { cookie: aliceCookie })),
+      TypeError
+    );
+
+    // Enable live gen + gemini-3.1-flash-image + profile ref -> canPackBakeQueue flips true, then false when worker is down
+    const store = getMediaStore();
+    await store.putObject("alice", "reference/profile_ref.jpg", makeValidPng(24, 24), "image/png");
+    saveSystemSecretField("geminiApiKey", "AIza_triptych_pack_get");
+    saveGlobalConfig({
+      ...loadGlobalConfig(),
+      integrations: {
+        ...loadGlobalConfig().integrations,
+        imageGen: { ...loadGlobalConfig().integrations.imageGen, provider: "gemini_direct", model: "gemini-3.1-flash-image" },
+      },
+    });
+    runWithTenant(alice, () => {
+      saveConfig({ features: { ...loadConfig().features, liveLookbookGeneration: true } });
+    });
+    const packEligibleJson = await (await triptychGET(makeRequest("/api/triptych?preview=0", { cookie: aliceCookie }))).json();
+    assert.equal(packEligibleJson.canPackBakeQueue, true);
+
+    workerOk = false;
+    clearHeimdallGlobals();
+    const workerDownJson = await (await triptychGET(makeRequest("/api/triptych?preview=0", { cookie: aliceCookie }))).json();
+    assert.equal(workerDownJson.canPackBakeQueue, false);
+    workerOk = true;
+    clearHeimdallGlobals();
+  });
+
+  it("handles GET/POST /api/enrichment, POST /api/upload, and /api/profile/photo", async () => {
+    const pngBuf = makeValidPng(24, 24);
+    const pngB64 = pngBuf.toString("base64");
+
+    fetchStub = stubFetch((url) => {
+      if (url.endsWith("/health")) {
+        return jsonResponse({ ok: true, status: "ok", onnxLoaded: true });
+      }
+      if (url.endsWith("/normalize-batch")) {
+        return jsonResponse({
+          ok: true,
+          totalItems: 1,
+          items: [
+            {
+              itemId: "item_1",
+              originalFilename: "oxford.png",
+              sheetIndex: 0,
+              cellLabel: "#01",
+              capturedAtIso: null,
+              deltaFromPrevSec: null,
+              width: 24,
+              height: 24,
+              cardWebpBase64: pngB64,
+            },
+          ],
+          sheets: [
+            {
+              sheetIndex: 0,
+              width: 300,
+              height: 300,
+              cellLabels: ["#01"],
+              itemIds: ["item_1"],
+              jpegBase64: pngB64,
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/segment-and-oklch")) {
+        return jsonResponse({
+          ok: true,
+          segmented: true,
+          segmentationMethod: "onnx",
+          fgRatio: 0.6,
+          cardWidth: 24,
+          cardHeight: 24,
+          cutoutWidth: 24,
+          cutoutHeight: 24,
+          cardWebpBase64: pngB64,
+          cutoutWebpBase64: pngB64,
+          dominantHex: "#9bc1e6",
+          oklch: { L: 0.78, C: 0.06, H: 245 },
+          undertone: "cool",
+          value: "light",
+          swatches: [],
+          suggestedColorFamily: "light_blue",
+          suggestedPrimaryColor: "light blue",
+        });
+      }
+      return jsonResponse({ error: "unexpected" }, 500);
+    });
+
+    // /api/enrichment auth & GET
+    assert.equal((await enrichmentGET(makeRequest("/api/enrichment"))).status, 401);
+    const eGet = await enrichmentGET(makeRequest("/api/enrichment", { cookie: aliceCookie }));
+    assert.equal(eGet.status, 200);
+    assert.equal((await eGet.json()).workerHealth.ok, true);
+
+    // Multipart rejections
+    const emptyForm = new FormData();
+    assert.equal(
+      (await enrichmentPOST(makeRequest("/api/enrichment", { method: "POST", cookie: aliceCookie, body: emptyForm }))).status,
+      400
+    );
+
+    const badZipForm = new FormData();
+    badZipForm.append("zip", new File([new Uint8Array(Buffer.from("NOT_A_ZIP"))], "bad.zip", { type: "application/zip" }));
+    assert.equal(
+      (await enrichmentPOST(makeRequest("/api/enrichment", { method: "POST", cookie: aliceCookie, body: badZipForm }))).status,
+      400
+    );
+
+    const badImgForm = new FormData();
+    badImgForm.append("files", new File([new Uint8Array(Buffer.from("<svg/>"))], "bad.svg", { type: "image/svg+xml" }));
+    assert.equal(
+      (await enrichmentPOST(makeRequest("/api/enrichment", { method: "POST", cookie: aliceCookie, body: badImgForm }))).status,
+      400
+    );
+
+    // Valid ZIP multipart + sync=1
+    const okZipForm = new FormData();
+    okZipForm.append(
+      "zip",
+      new File([new Uint8Array(makeMinimalZip([{ name: "oxford.png", content: pngBuf }]))], "ok.zip", {
+        type: "application/zip",
+      })
+    );
+    okZipForm.append("enableVlm", "0");
+    okZipForm.append("sync", "1");
+    const eCreated = await enrichmentPOST(
+      makeRequest("/api/enrichment", { method: "POST", cookie: aliceCookie, body: okZipForm })
+    );
+    assert.equal(eCreated.status, 200);
+    const createdJobId = (await eCreated.json()).job.jobId;
+
+    // Enrichment JSON actions
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "update_item" }, { cookie: aliceCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "rotate_item", jobId: createdJobId, itemId: "item_1", deltaCw: 45 }, { cookie: aliceCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "update_item", jobId: createdJobId, itemId: "item_1", patch: { name: "Updated Oxford" } }, { cookie: aliceCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "enqueue_retag_scope", scope: "fallback_queue" }, { cookie: aliceCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "remove_retag_queue_item", clearAll: true }, { cookie: aliceCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "commit_job", jobId: createdJobId }, { cookie: aliceCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "delete_job", jobId: createdJobId }, { cookie: aliceCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "bogus", jobId: "x" }, { cookie: aliceCookie }))).status,
+      400
+    );
+
+    // /api/upload
+    assert.equal((await uploadPOST(makeRequest("/api/upload", { method: "POST" }))).status, 401);
+    assert.equal(
+      (await uploadPOST(makeRequest("/api/upload", { method: "POST", cookie: aliceCookie, body: new FormData() }))).status,
+      400
+    );
+    const badUp = new FormData();
+    badUp.append("file", new File([new Uint8Array(Buffer.from("<svg/>"))], "x.svg", { type: "image/svg+xml" }));
+    assert.equal(
+      (await uploadPOST(makeRequest("/api/upload", { method: "POST", cookie: aliceCookie, body: badUp }))).status,
+      400
+    );
+
+    const okUp = new FormData();
+    okUp.append("file", new File([new Uint8Array(pngBuf)], "shirt.png", { type: "image/png" }));
+    okUp.append("name", "Uploaded Poplin");
+    okUp.append("category", "shirt");
+    okUp.append("runCutout", "0");
+    const upRes = await uploadPOST(
+      makeRequest("/api/upload", { method: "POST", cookie: aliceCookie, body: okUp })
+    );
+    assert.equal(upRes.status, 200);
+    const upJson = await upRes.json();
+    assert.equal(upJson.garment.name, "Uploaded Poplin");
+
+    // /api/profile/photo
+    assert.equal((await profilePhotoPOST(makeRequest("/api/profile/photo", { method: "POST" }))).status, 401);
+    assert.equal((await profilePhotoDELETE(makeRequest("/api/profile/photo", { method: "DELETE" }))).status, 401);
+    assert.equal(
+      (await profilePhotoPOST(makeRequest("/api/profile/photo", { method: "POST", cookie: aliceCookie, body: new FormData() }))).status,
+      400
+    );
+    const badRef = new FormData();
+    badRef.append("file", new File([new Uint8Array(Buffer.from("not image"))], "bad.txt", { type: "text/plain" }));
+    assert.equal(
+      (await profilePhotoPOST(makeRequest("/api/profile/photo", { method: "POST", cookie: aliceCookie, body: badRef }))).status,
+      400
+    );
+
+    const okRef = new FormData();
+    okRef.append("file", new File([new Uint8Array(pngBuf)], "me.png", { type: "image/png" }));
+    const refPost = await profilePhotoPOST(
+      makeRequest("/api/profile/photo", { method: "POST", cookie: aliceCookie, body: okRef })
+    );
+    assert.equal(refPost.status, 200);
+    assert.equal((await refPost.json()).profileRefUrl, "/api/media/reference/profile_ref.png");
+    assert.equal(await getMediaStore().exists("alice", "reference/profile_ref.png"), true);
+
+    const refDel = await profilePhotoDELETE(
+      makeRequest("/api/profile/photo", { method: "DELETE", cookie: aliceCookie })
+    );
+    assert.equal(refDel.status, 200);
+    assert.equal(await getMediaStore().exists("alice", "reference/profile_ref.png"), false);
+  });
+});

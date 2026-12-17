@@ -65,8 +65,8 @@ jobs:
           DOCKER_BUILD: "1"
         run: npm run build
 
-      - name: Run polymorphic style-pack & triptych selector verification
-        run: node scripts/verify-style-packs.mjs
+      - name: Run unit, integration & standalone verification suites
+        run: npm run test:all
 
   # ---------------------------------------------------------------------------
   # Stage 1B: Python Enrichment Worker & 3-Tier Triptych Seam Slicer Gate

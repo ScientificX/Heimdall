@@ -5,7 +5,13 @@
   "scripts": {
     "dev": "NODE_OPTIONS='--no-warnings' next dev -H 0.0.0.0 -p 3000",
     "build": "NODE_OPTIONS='--no-warnings' next build",
-    "start": "NODE_OPTIONS='--no-warnings' next start -H 0.0.0.0 -p 3000"
+    "start": "NODE_OPTIONS='--no-warnings' next start -H 0.0.0.0 -p 3000",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.mjs",
+    "test:coverage": "node scripts/run-tests.mjs --coverage",
+    "test:verify": "node scripts/run-tests.mjs --verify-only",
+    "test:all": "node scripts/run-tests.mjs --all",
+    "test:worker": "DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/test_worker.py"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",

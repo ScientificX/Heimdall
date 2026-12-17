@@ -1,0 +1,578 @@
+import { EventEmitter } from "node:events";
+import http from "node:http";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  createTestWorkspace,
+  extractSessionCookie,
+  jsonResponse,
+  makeJsonRequest,
+  makeRequest,
+  stubFetch,
+  type TestWorkspace,
+} from "../helpers/env";
+import { makeMinimalPng, makeValidPng } from "../helpers/fixtures";
+import { GET as adminGET, POST as adminPOST } from "@/app/api/admin/route";
+import { POST as changePwPOST } from "@/app/api/auth/change-password/route";
+import { GET as inviteInfoGET } from "@/app/api/auth/invite-info/route";
+import { POST as loginPOST } from "@/app/api/auth/login/route";
+import { POST as logoutPOST } from "@/app/api/auth/logout/route";
+import { GET as meGET } from "@/app/api/auth/me/route";
+import { POST as redeemPOST } from "@/app/api/auth/redeem-invite/route";
+import { GET as logsGET, POST as logsPOST } from "@/app/api/logs/route";
+import { GET as mediaGET } from "@/app/api/media/[...slug]/route";
+import { buildCurrentUserPayload, createInvite, createSession, createUser } from "@/lib/auth";
+import { DEFAULT_GLOBAL_CONFIG, isMultiUserInitialized, loadGlobalConfig, saveGlobalConfig } from "@/lib/config";
+import { logInfo } from "@/lib/logger";
+import { getMediaStore } from "@/lib/media-store";
+import { runWithTenant } from "@/lib/tenant-context";
+import type { AuthUser } from "@/lib/types";
+
+describe("API routes: auth, admin, media, and logs", () => {
+  let ws: TestWorkspace;
+  let boss: AuthUser;
+  let alice: AuthUser;
+  let bossCookie: string;
+  let aliceCookie: string;
+  let fetchStub: ReturnType<typeof stubFetch> | null = null;
+
+  beforeEach(async () => {
+    ws = createTestWorkspace();
+    boss = createUser({
+      slug: "boss",
+      displayName: "Boss",
+      password: "BossPassword!2026",
+      role: "admin",
+      dailyRenderQuota: 10,
+    });
+    alice = createUser({
+      slug: "alice",
+      displayName: "Alice",
+      password: "AlicePassword!2026",
+      role: "member",
+      dailyRenderQuota: 5,
+    });
+
+    const bLogin = await loginPOST(
+      makeJsonRequest("/api/auth/login", { username: "boss", password: "BossPassword!2026" })
+    );
+    assert.equal(bLogin.status, 200);
+    bossCookie = extractSessionCookie(bLogin)!;
+
+    const aLogin = await loginPOST(
+      makeJsonRequest("/api/auth/login", { username: "alice", password: "AlicePassword!2026" })
+    );
+    assert.equal(aLogin.status, 200);
+    aliceCookie = extractSessionCookie(aLogin)!;
+  });
+
+  afterEach(async () => {
+    fetchStub?.restore();
+    fetchStub = null;
+    await ws.cleanup();
+  });
+
+  it("handles auth login, logout, me, invite-info, redeem-invite, and change-password security", async () => {
+    assert.equal((await meGET(makeRequest("/api/auth/me"))).status, 401);
+    const meOk = await meGET(makeRequest("/api/auth/me", { cookie: aliceCookie }));
+    assert.equal(meOk.status, 200);
+    assert.equal((await meOk.json()).user.slug, "alice");
+
+    const badLogin = await loginPOST(
+      makeJsonRequest("/api/auth/login", { username: "alice", password: "wrong" })
+    );
+    assert.equal(badLogin.status, 401);
+
+    // Redeem invite flow
+    const { rawCode } = createInvite({ createdBy: boss.id, label: "New Member", dailyRenderQuota: 4 });
+    assert.equal((await inviteInfoGET(makeRequest("/api/auth/invite-info?code=invalid"))).status, 400);
+    assert.equal((await inviteInfoGET(makeRequest(`/api/auth/invite-info?code=${rawCode}`))).status, 200);
+
+    const dupSlug = await redeemPOST(
+      makeJsonRequest("/api/auth/redeem-invite", {
+        code: rawCode,
+        slug: "alice",
+        displayName: "Dup",
+        password: "Password!2026",
+      })
+    );
+    assert.equal(dupSlug.status, 409);
+
+    const redeemed = await redeemPOST(
+      makeJsonRequest("/api/auth/redeem-invite", {
+        code: rawCode,
+        slug: "carol",
+        displayName: "Carol",
+        password: "CarolPassword!2026",
+        stylePack: "womenswear",
+      })
+    );
+    assert.equal(redeemed.status, 201);
+    const carolCookie = extractSessionCookie(redeemed)!;
+    assert.ok(carolCookie.startsWith("heimdall_session="));
+
+    // Reusing redeemed code fails with 409 conflict
+    const reused = await redeemPOST(
+      makeJsonRequest("/api/auth/redeem-invite", {
+        code: rawCode,
+        slug: "dave",
+        displayName: "Dave",
+        password: "DavePassword!2026",
+      })
+    );
+    assert.equal(reused.status, 409);
+
+    // Logout revokes only its cookie
+    assert.equal((await logoutPOST(makeRequest("/api/auth/logout", { method: "POST", cookie: carolCookie }))).status, 200);
+    assert.equal((await meGET(makeRequest("/api/auth/me", { cookie: carolCookie }))).status, 401);
+
+    // Change password checks
+    assert.equal((await changePwPOST(makeJsonRequest("/api/auth/change-password", { currentPassword: "x", newPassword: "newpassword123" }))).status, 401);
+    assert.equal(
+      (await changePwPOST(makeJsonRequest("/api/auth/change-password", { currentPassword: "AlicePassword!2026", newPassword: "short" }, { cookie: aliceCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await changePwPOST(makeJsonRequest("/api/auth/change-password", { currentPassword: "wrong", newPassword: "NewPassword!2026" }, { cookie: aliceCookie }))).status,
+      403
+    );
+
+    const secondAliceLogin = await loginPOST(
+      makeJsonRequest("/api/auth/login", { username: "alice", password: "AlicePassword!2026" })
+    );
+    const secondAliceCookie = extractSessionCookie(secondAliceLogin)!;
+
+    const changed = await changePwPOST(
+      makeJsonRequest(
+        "/api/auth/change-password",
+        { currentPassword: "AlicePassword!2026", newPassword: "AliceUpdated!2026" },
+        { cookie: aliceCookie }
+      )
+    );
+    assert.equal(changed.status, 200);
+
+    const rotatedAliceCookie = extractSessionCookie(changed);
+    assert.ok(rotatedAliceCookie && rotatedAliceCookie !== aliceCookie);
+
+    // Password change revokes old sessions on all devices while keeping the rotated current cookie valid
+    assert.equal((await meGET(makeRequest("/api/auth/me", { cookie: aliceCookie }))).status, 401);
+    assert.equal((await meGET(makeRequest("/api/auth/me", { cookie: secondAliceCookie }))).status, 401);
+    assert.equal((await meGET(makeRequest("/api/auth/me", { cookie: rotatedAliceCookie }))).status, 200);
+
+    // Trusted-header password change revokes cookie sessions without issuing a new session cookie
+    saveGlobalConfig({
+      auth: {
+        ...DEFAULT_GLOBAL_CONFIG.auth,
+        trustCloudflareAccess: true,
+        trustedHeader: "x-sso-user",
+        trustedHeaderUserMap: { "alice@example.com": "alice" },
+      },
+    });
+    const hdrChanged = await changePwPOST(
+      makeJsonRequest(
+        "/api/auth/change-password",
+        { currentPassword: "AliceUpdated!2026", newPassword: "AliceHeaderPw!2026" },
+        { headers: { "x-sso-user": "alice@example.com" } }
+      )
+    );
+    assert.equal(hdrChanged.status, 200);
+    assert.equal(extractSessionCookie(hdrChanged), null);
+    assert.equal((await meGET(makeRequest("/api/auth/me", { cookie: rotatedAliceCookie }))).status, 401);
+    saveGlobalConfig({ auth: DEFAULT_GLOBAL_CONFIG.auth });
+
+    // Even when an earlier user sets displayName matching target's slug, target logs in by slug
+    // and decoy's password is rejected on change-password
+    const decoy = createUser({
+      slug: "decoy_first",
+      displayName: "target_slug",
+      password: "DecoyPassword!2026",
+      role: "member",
+    });
+    assert.ok(decoy.id);
+    const target = createUser({
+      slug: "target_slug",
+      displayName: "Target User",
+      password: "TargetPassword!2026",
+      role: "member",
+    });
+    assert.equal(
+      (await loginPOST(makeJsonRequest("/api/auth/login", { username: target.slug, password: "DecoyPassword!2026" }))).status,
+      401
+    );
+    const targetLogin = await loginPOST(
+      makeJsonRequest("/api/auth/login", { username: target.slug, password: "TargetPassword!2026" })
+    );
+    assert.equal(targetLogin.status, 200);
+    const targetCookie = extractSessionCookie(targetLogin)!;
+
+    const decoyPwAttempt = await changePwPOST(
+      makeJsonRequest(
+        "/api/auth/change-password",
+        { currentPassword: "DecoyPassword!2026", newPassword: "HijackedPassword!2026" },
+        { cookie: targetCookie }
+      )
+    );
+    assert.equal(decoyPwAttempt.status, 403);
+
+    const realPwChange = await changePwPOST(
+      makeJsonRequest(
+        "/api/auth/change-password",
+        { currentPassword: "TargetPassword!2026", newPassword: "TargetUpdated!2026" },
+        { cookie: targetCookie }
+      )
+    );
+    assert.equal(realPwChange.status, 200);
+    const reloginTarget = await loginPOST(
+      makeJsonRequest("/api/auth/login", { username: target.slug, password: "TargetUpdated!2026" })
+    );
+    assert.equal(reloginTarget.status, 200);
+
+    // Invite redemption: displayName conflict returns 409 without burning invite,
+    // allowUserByok=false prevents saving keys, allowUserByok=true still ignores byokCliProxyKey
+    saveGlobalConfig({ policies: { ...loadGlobalConfig().policies, allowUserByok: false } });
+    const invPolicy = createInvite({ createdBy: boss.id, label: "PolicyCheck", dailyRenderQuota: 4 });
+    const conflictRes = await redeemPOST(
+      makeJsonRequest("/api/auth/redeem-invite", {
+        code: invPolicy.rawCode,
+        slug: "erin",
+        displayName: "alice",
+        password: "ErinPassword!2026",
+      })
+    );
+    assert.equal(conflictRes.status, 409);
+
+    const noByokRes = await redeemPOST(
+      makeJsonRequest("/api/auth/redeem-invite", {
+        code: invPolicy.rawCode,
+        slug: "erin",
+        displayName: "Erin",
+        password: "ErinPassword!2026",
+        byokGeminiKey: "AIza_blocked_http",
+        byokCliProxyKey: "sk_blocked_http",
+      })
+    );
+    assert.equal(noByokRes.status, 201);
+    const erinUser = (await noByokRes.json()).user;
+    assert.equal(erinUser.hasByokGeminiKey, false);
+    assert.equal(erinUser.hasByokCliProxyKey, false);
+
+    saveGlobalConfig({ policies: { ...loadGlobalConfig().policies, allowUserByok: true } });
+    const invByok = createInvite({ createdBy: boss.id, label: "ByokCheck", dailyRenderQuota: 4 });
+    const okByokRes = await redeemPOST(
+      makeJsonRequest("/api/auth/redeem-invite", {
+        code: invByok.rawCode,
+        slug: "frank",
+        displayName: "Frank",
+        password: "FrankPassword!2026",
+        byokGeminiKey: "AIza_ok_http",
+        byokCliProxyKey: "sk_still_blocked_http",
+      })
+    );
+    assert.equal(okByokRes.status, 201);
+    const frankUser = (await okByokRes.json()).user;
+    assert.equal(frankUser.hasByokGeminiKey, true);
+    assert.equal(frankUser.hasByokCliProxyKey, false);
+  });
+
+  it("rejects POST /api/auth/redeem-invite before multi-user initialization without creating users.db", async () => {
+    await ws.cleanup();
+    ws = createTestWorkspace();
+    assert.equal(isMultiUserInitialized(), false);
+    const uninitRes = await redeemPOST(
+      makeJsonRequest("/api/auth/redeem-invite", {
+        code: "bogus_code",
+        slug: "first",
+        displayName: "First",
+        password: "Password!2026",
+      })
+    );
+    assert.equal(uninitRes.status, 400);
+    assert.equal(isMultiUserInitialized(), false);
+    // Keep unused createSession/buildCurrentUserPayload imports clean if needed
+    void createSession;
+    void buildCurrentUserPayload;
+  });
+
+  it("enforces admin RBAC and handles GET/POST admin governance actions", async () => {
+    assert.equal((await adminGET(makeRequest("/api/admin"))).status, 401);
+    assert.equal((await adminGET(makeRequest("/api/admin", { cookie: aliceCookie }))).status, 403);
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "create_invite" }, { cookie: aliceCookie }))).status,
+      403
+    );
+
+    const overviewRes = await adminGET(makeRequest("/api/admin", { cookie: bossCookie }));
+    assert.equal(overviewRes.status, 200);
+    const overview = await overviewRes.json();
+    assert.equal(overview.ok, true);
+    assert.equal(overview.users.length, 2);
+
+    // Invites create & revoke
+    const invRes = await adminPOST(
+      makeJsonRequest(
+        "/api/admin",
+        { action: "create_invite", label: "VIP", dailyRenderQuota: 8, expiresHours: 24 },
+        { cookie: bossCookie }
+      )
+    );
+    assert.equal(invRes.status, 200);
+    const invBody = await invRes.json();
+    assert.ok(invBody.rawCode);
+    const revRes = await adminPOST(
+      makeJsonRequest("/api/admin", { action: "revoke_invite", inviteId: invBody.invite.id }, { cookie: bossCookie })
+    );
+    assert.equal((await revRes.json()).ok, true);
+
+    // User update checks & password reset
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_user", userId: boss.id, status: "disabled" }, { cookie: bossCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_user", userId: boss.id, role: "member" }, { cookie: bossCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_user", userId: "missing", role: "member" }, { cookie: bossCookie }))).status,
+      404
+    );
+    const updAlice = await adminPOST(
+      makeJsonRequest("/api/admin", { action: "update_user", userId: alice.id, dailyRenderQuota: 12 }, { cookie: bossCookie })
+    );
+    assert.equal((await updAlice.json()).user.dailyRenderQuota, 12);
+
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "reset_user_password", userId: alice.id, newPassword: "short" }, { cookie: bossCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "reset_user_password", userId: "missing", newPassword: "LongPassword!2026" }, { cookie: bossCookie }))).status,
+      404
+    );
+    const resetOk = await adminPOST(
+      makeJsonRequest(
+        "/api/admin",
+        { action: "reset_user_password", userId: alice.id, newPassword: "ResetAlice!2026" },
+        { cookie: bossCookie }
+      )
+    );
+    assert.equal(resetOk.status, 200);
+    assert.equal((await meGET(makeRequest("/api/auth/me", { cookie: aliceCookie }))).status, 401);
+
+    // Global configs, policies, keys, gateway probe, antigravity security, logging
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_global_media_store", driver: "local" }, { cookie: bossCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_global_policies", policies: { allowUserByok: true } }, { cookie: bossCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await adminPOST(
+        makeJsonRequest(
+          "/api/admin",
+          {
+            action: "update_global_image_gen",
+            directImgenMode: "live_gateway",
+            dailyAutoRenderCapDefault: 7,
+            imageGen: { provider: "gemini_direct", protocol: "gemini_v1beta", model: "gemini-2.5-flash-image" },
+          },
+          { cookie: bossCookie }
+        )
+      )).status,
+      200
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "save_shared_api_key", keyType: "gemini", apiKey: "AIza_admin_shared" }, { cookie: bossCookie }))).status,
+      200
+    );
+
+    fetchStub = stubFetch(() =>
+      jsonResponse({ models: [{ name: "models/gemini-2.5-flash-image" }] })
+    );
+    const probeRes = await adminPOST(
+      makeJsonRequest("/api/admin", { action: "probe_shared_gateway" }, { cookie: bossCookie })
+    );
+    assert.equal((await probeRes.json()).ok, true);
+
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_antigravity_security", antigravitySecurity: { injectionPatterns: ["[bad"] } }, { cookie: bossCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_antigravity_security", antigravitySecurity: { maxTitleLength: 10 } }, { cookie: bossCookie }))).status,
+      400
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_antigravity_security", antigravitySecurity: { maxTitleLength: 120 } }, { cookie: bossCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_antigravity_security", resetDefaults: true }, { cookie: bossCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "update_global_logging", logging: { captureClientErrors: true } }, { cookie: bossCookie }))).status,
+      200
+    );
+    assert.equal(
+      (await adminPOST(makeJsonRequest("/api/admin", { action: "bogus" }, { cookie: bossCookie }))).status,
+      400
+    );
+  });
+
+  it("streams tenant-scoped media with private security headers, ETag 304, and allowlist enforcement", async () => {
+    const store = getMediaStore();
+    await store.putObject("boss", "garments/cards/b1.png", makeValidPng(16, 16), "image/png");
+    await store.putObject("alice", "lookbooks/a1.png", makeMinimalPng(), "image/png");
+
+    assert.equal(
+      (await mediaGET(makeRequest("/api/media/garments/cards/b1.png"), {
+        params: Promise.resolve({ slug: ["garments", "cards", "b1.png"] }),
+      })).status,
+      401
+    );
+
+    // SVG & traversal blocked
+    assert.equal(
+      (await mediaGET(makeRequest("/api/media/garments/cards/x.svg", { cookie: bossCookie }), {
+        params: Promise.resolve({ slug: ["garments", "cards", "x.svg"] }),
+      })).status,
+      403
+    );
+    assert.equal(
+      (await mediaGET(makeRequest("/api/media/..%2Fsystem", { cookie: bossCookie }), {
+        params: Promise.resolve({ slug: ["..", "system", "users.db"] }),
+      })).status,
+      403
+    );
+
+    // Cross-tenant isolation: Alice cannot read Boss's object
+    assert.equal(
+      (await mediaGET(makeRequest("/api/media/garments/cards/b1.png", { cookie: aliceCookie }), {
+        params: Promise.resolve({ slug: ["garments", "cards", "b1.png"] }),
+      })).status,
+      404
+    );
+
+    const okRes = await mediaGET(makeRequest("/api/media/garments/cards/b1.png", { cookie: bossCookie }), {
+      params: Promise.resolve({ slug: ["garments", "cards", "b1.png"] }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.ok((okRes.headers.get("cache-control") || "").includes("private"));
+    assert.equal(okRes.headers.get("vary"), "Cookie");
+    assert.equal(okRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(okRes.headers.get("content-security-policy"), "sandbox");
+    const etag = okRes.headers.get("etag");
+    assert.ok(etag);
+
+    const notMod = await mediaGET(
+      makeRequest("/api/media/garments/cards/b1.png", {
+        cookie: bossCookie,
+        headers: { "if-none-match": etag },
+      }),
+      { params: Promise.resolve({ slug: ["garments", "cards", "b1.png"] }) }
+    );
+    assert.equal(notMod.status, 304);
+  });
+
+  it("enforces log scoping, downloads, client errors, admin log actions, and OpenSearch bypass bug", async () => {
+    assert.equal((await logsGET(makeRequest("/api/logs"))).status, 401);
+
+    runWithTenant(boss, () => logInfo({ category: "admin.governance", event: "boss.only", ok: true }));
+    runWithTenant(alice, () => logInfo({ category: "wardrobe.mutations", event: "alice.only", ok: true }));
+
+    const aliceLogsRes = await logsGET(makeRequest("/api/logs", { cookie: aliceCookie }));
+    assert.equal(aliceLogsRes.status, 200);
+    const aliceLogs = await aliceLogsRes.json();
+    assert.equal(aliceLogs.sinkStats, undefined);
+    assert.equal(aliceLogs.entries.some((e: { event: string }) => e.event === "boss.only"), false);
+    assert.equal(aliceLogs.entries.some((e: { event: string }) => e.event === "alice.only"), true);
+
+    assert.equal(
+      (await logsGET(makeRequest("/api/logs?download=1&date=not-a-date", { cookie: aliceCookie }))).status,
+      400
+    );
+    const dlAlice = await logsGET(makeRequest("/api/logs?download=1", { cookie: aliceCookie }));
+    assert.equal(dlAlice.status, 200);
+    assert.ok((dlAlice.headers.get("content-type") || "").includes("application/x-ndjson"));
+    const dlText = await dlAlice.text();
+    assert.equal(dlText.includes("boss.only"), false);
+
+    assert.equal(
+      (await logsGET(makeRequest("/api/logs?download=1&date=2020-01-01", { cookie: bossCookie }))).status,
+      404
+    );
+
+    // Non-admin blocked from admin log actions
+    assert.equal(
+      (await logsPOST(makeJsonRequest("/api/logs", { action: "prune_logs" }, { cookie: aliceCookie }))).status,
+      403
+    );
+
+    // client_error honors captureClientErrors flag (defaults to true)
+    await adminPOST(
+      makeJsonRequest("/api/admin", { action: "update_global_logging", logging: { captureClientErrors: false } }, { cookie: bossCookie })
+    );
+    const ignoredClient = await logsPOST(
+      makeJsonRequest("/api/logs", { action: "client_error", error: "UI glitch" }, { cookie: aliceCookie })
+    );
+    assert.equal((await ignoredClient.json()).ignored, true);
+
+    await adminPOST(
+      makeJsonRequest("/api/admin", { action: "update_global_logging", logging: { captureClientErrors: true } }, { cookie: bossCookie })
+    );
+    const loggedClient = await logsPOST(
+      makeJsonRequest("/api/logs", { action: "client_error", error: "UI glitch", event: "ui.fail" }, { cookie: aliceCookie })
+    );
+    const loggedJson = await loggedClient.json();
+    assert.equal(loggedJson.ok, true);
+    assert.equal(loggedJson.ignored, undefined);
+
+    // TODO(bug): GET /api/logs?source=opensearch lets non-admin members query OpenSearch even when disabled.
+    const origHttpRequest = http.request;
+    (http as unknown as { request: typeof http.request }).request = ((...args: unknown[]) => {
+      void args;
+      const emitter = new EventEmitter() as EventEmitter & {
+        setTimeout: () => EventEmitter;
+        write: () => void;
+        end: () => void;
+        destroy: () => void;
+      };
+      emitter.setTimeout = () => emitter;
+      emitter.write = () => {};
+      emitter.destroy = () => {};
+      emitter.end = () => {
+        queueMicrotask(() => emitter.emit("error", new Error("stubbed opensearch")));
+      };
+      return emitter as unknown as http.ClientRequest;
+    }) as typeof http.request;
+    try {
+      const osForced = await logsGET(makeRequest("/api/logs?source=opensearch", { cookie: aliceCookie }));
+      assert.equal(osForced.status, 502);
+      const osJson = await osForced.json();
+      assert.equal(osJson.source, "opensearch");
+    } finally {
+      (http as unknown as { request: typeof http.request }).request = origHttpRequest;
+    }
+
+    // Admin actions
+    const secRes = await logsPOST(
+      makeJsonRequest(
+        "/api/logs",
+        { action: "save_opensearch_secret", secretType: "basic", secretValue: "os_pw" },
+        { cookie: bossCookie }
+      )
+    );
+    assert.equal((await secRes.json()).hasOpenSearchSecret, true);
+    const pruneRes = await logsPOST(
+      makeJsonRequest("/api/logs", { action: "prune_logs", retentionDays: 7 }, { cookie: bossCookie })
+    );
+    assert.equal((await pruneRes.json()).ok, true);
+    assert.equal(
+      (await logsPOST(makeJsonRequest("/api/logs", { action: "unknown_action" }, { cookie: bossCookie }))).status,
+      400
+    );
+  });
+});

@@ -6,7 +6,6 @@ import {
   releaseReservedRenderCredit,
   tryReserveRenderCredit,
 } from "./auth";
-import { removeBakeQueueItem } from "./bake-queue";
 import {
   getCliProxyApiKey,
   getGeminiApiKey,
@@ -16,19 +15,28 @@ import {
   readUserSecretField,
   resolveUserProfileRefRelPath,
 } from "./config";
-import { appendLookbookToSeedCatalog, saveLookbookEntry } from "./db";
+import { commitLookbooksAndDequeueBatch } from "./db";
 import { buildSemanticKey, computeOutfitHash } from "./engine";
 import { logInfo, logWarn } from "./logger";
-import { getMediaStore, normalizeMediaRelPath } from "./media-store";
+import { buildSingleLookbookPrompt } from "./lookbook-prompts";
+import {
+  detectImageMagic,
+  getMediaStore,
+  normalizeMediaRelPath,
+  parseImageDimensions,
+} from "./media-store";
 import { formatOutfitPlusTitle } from "./style-packs";
 import { getCurrentTenant } from "./tenant-context";
 import type {
   AppConfig,
   AuthUser,
+  DayMode,
   ImageGenProtocol,
   ImageGenProvider,
+  LookbookRenderMeta,
   OutfitSlots,
 } from "./types";
+import { peekCachedTodayForecast } from "./weather";
 
 export interface EffectiveRenderSettings {
   blockedReason?: string;
@@ -160,7 +168,8 @@ function parseDataUriImage(urlStr: string): { data: string; mimeType: string } |
 }
 
 export function extractBase64ImageFromPayload(
-  payload: unknown
+  payload: unknown,
+  depth = 0
 ): { data: string; mimeType: string } | null {
   if (!payload || typeof payload !== "object") return null;
   const obj = payload as Record<string, unknown>;
@@ -244,7 +253,175 @@ export function extractBase64ImageFromPayload(
     }
   }
 
+  if (depth < 2 && obj.response && typeof obj.response === "object") {
+    return extractBase64ImageFromPayload(obj.response, depth + 1);
+  }
+
   return null;
+}
+
+export function summarizeNoImagePayload(payload: unknown): {
+  diagnostics: Record<string, unknown>;
+  embeddedError?: string;
+  detailSuffix?: string;
+} {
+  if (!payload || typeof payload !== "object") {
+    return {
+      diagnostics: { payloadType: payload === null ? "null" : typeof payload },
+    };
+  }
+
+  const obj = payload as Record<string, unknown>;
+  let target = obj;
+  let wrappedInResponse = false;
+  if (
+    !Array.isArray(obj.candidates) &&
+    !Array.isArray(obj.choices) &&
+    obj.error === undefined &&
+    obj.response &&
+    typeof obj.response === "object"
+  ) {
+    target = obj.response as Record<string, unknown>;
+    wrappedInResponse = true;
+  }
+
+  const topKeys = Object.keys(target).slice(0, 12);
+  let embeddedError: string | undefined;
+  const rawErr = target.error ?? obj.error;
+  if (typeof rawErr === "string" && rawErr.trim()) {
+    embeddedError = rawErr.trim().slice(0, 240);
+  } else if (rawErr && typeof rawErr === "object") {
+    const msg = (rawErr as Record<string, unknown>).message;
+    if (typeof msg === "string" && msg.trim()) {
+      embeddedError = msg.trim().slice(0, 240);
+    } else {
+      const code = (rawErr as Record<string, unknown>).code;
+      const status = (rawErr as Record<string, unknown>).status;
+      const fallback = [status, code].filter((v) => v !== undefined && v !== null).join(" ");
+      if (fallback) embeddedError = fallback.slice(0, 240);
+    }
+  }
+
+  const candidates = Array.isArray(target.candidates) ? target.candidates : [];
+  const finishReasonsSet = new Set<string>();
+  const finishMessages: string[] = [];
+  const partKeys: string[] = [];
+  const textFragments: string[] = [];
+
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const cand = candidates[cIdx] as Record<string, unknown> | undefined;
+    if (!cand || typeof cand !== "object") continue;
+    const fr = cand.finishReason ?? cand.finish_reason;
+    if (typeof fr === "string" && fr.trim()) {
+      finishReasonsSet.add(fr.trim());
+    }
+    const fm = cand.finishMessage ?? cand.finish_message;
+    if (typeof fm === "string" && fm.trim() && finishMessages.length < 3) {
+      finishMessages.push(fm.trim().slice(0, 200));
+    }
+    const content = cand.content as Record<string, unknown> | undefined;
+    const parts = Array.isArray(content?.parts) ? content.parts : [];
+    for (const part of parts) {
+      if (!part || typeof part !== "object") continue;
+      const p = part as Record<string, unknown>;
+      if (cIdx === 0 && partKeys.length < 10) {
+        const keys = Object.keys(p);
+        if (keys.length > 0) {
+          partKeys.push(keys.join("+"));
+        }
+      }
+      if (typeof p.text === "string") {
+        const trimmed = p.text.trim();
+        if (trimmed && !/^data:image\//i.test(trimmed)) {
+          textFragments.push(trimmed);
+        }
+      }
+    }
+  }
+
+  const choices = Array.isArray(target.choices) ? target.choices : [];
+  const choiceFinishReasonsSet = new Set<string>();
+  for (const ch of choices) {
+    if (!ch || typeof ch !== "object") continue;
+    const chObj = ch as Record<string, unknown>;
+    const cfr = chObj.finish_reason ?? chObj.finishReason;
+    if (typeof cfr === "string" && cfr.trim()) {
+      choiceFinishReasonsSet.add(cfr.trim());
+    }
+    const msg = chObj.message as Record<string, unknown> | undefined;
+    if (!msg) continue;
+    if (typeof msg.content === "string") {
+      const trimmed = msg.content.trim();
+      if (trimmed && !/^data:image\//i.test(trimmed)) {
+        textFragments.push(trimmed);
+      }
+    } else if (Array.isArray(msg.content)) {
+      for (const blk of msg.content) {
+        const b = blk as Record<string, unknown> | undefined;
+        if (b && typeof b.text === "string") {
+          const trimmed = b.text.trim();
+          if (trimmed && !/^data:image\//i.test(trimmed)) {
+            textFragments.push(trimmed);
+          }
+        }
+      }
+    }
+  }
+
+  const rawPromptFeedback = (target.promptFeedback ?? target.prompt_feedback) as
+    | Record<string, unknown>
+    | undefined;
+  let promptFeedback: { blockReason?: string; blockReasonMessage?: string } | undefined;
+  if (rawPromptFeedback && typeof rawPromptFeedback === "object") {
+    const br = rawPromptFeedback.blockReason ?? rawPromptFeedback.block_reason;
+    const brm = rawPromptFeedback.blockReasonMessage ?? rawPromptFeedback.block_reason_message;
+    if (typeof br === "string" || typeof brm === "string") {
+      promptFeedback = {
+        ...(typeof br === "string" ? { blockReason: br } : {}),
+        ...(typeof brm === "string" ? { blockReasonMessage: brm.slice(0, 200) } : {}),
+      };
+    }
+  }
+
+  const rawUsage = target.usageMetadata ?? target.usage;
+  const usage = rawUsage && typeof rawUsage === "object" ? rawUsage : undefined;
+
+  const textPreview =
+    textFragments.length > 0
+      ? textFragments.join(" ").replace(/\s+/g, " ").trim().slice(0, 280)
+      : undefined;
+  const finishReasons = [...finishReasonsSet];
+  const choiceFinishReasons = [...choiceFinishReasonsSet];
+
+  const diagnostics: Record<string, unknown> = {
+    ...(wrappedInResponse ? { wrappedInResponse: true } : {}),
+    topKeys,
+    ...(embeddedError ? { embeddedError } : {}),
+    ...(Array.isArray(target.candidates) ? { candidateCount: candidates.length } : {}),
+    ...(finishReasons.length > 0 ? { finishReasons } : {}),
+    ...(finishMessages.length > 0 ? { finishMessages } : {}),
+    ...(partKeys.length > 0 ? { partKeys } : {}),
+    ...(promptFeedback ? { promptFeedback } : {}),
+    ...(choiceFinishReasons.length > 0 ? { choiceFinishReasons } : {}),
+    ...(usage ? { usage } : {}),
+    ...(textPreview ? { textPreview } : {}),
+  };
+
+  let detailSuffix: string | undefined;
+  const nonStopReasons = [...finishReasons, ...choiceFinishReasons].filter(
+    (r) => r.toUpperCase() !== "STOP"
+  );
+  if (promptFeedback?.blockReason) {
+    detailSuffix = `promptFeedback=${promptFeedback.blockReason}`;
+  } else if (nonStopReasons.length > 0) {
+    detailSuffix = `finishReason=${nonStopReasons.join(",")}`;
+  } else if (textPreview) {
+    detailSuffix = `modelText="${textPreview.slice(0, 160)}"`;
+  } else if (finishReasons.some((r) => r.toUpperCase() === "STOP") || choiceFinishReasons.some((r) => r.toUpperCase() === "STOP")) {
+    detailSuffix = `finishReason=STOP, parts=${partKeys.join("|") || "none"}`;
+  }
+
+  return { diagnostics, embeddedError, detailSuffix };
 }
 
 export async function probeImageGateway(
@@ -535,9 +712,75 @@ export function canUseLiveGateway(): { ready: boolean; reason?: string } {
   return { ready: true };
 }
 
+export function evaluateRenderDegradation(meta: LookbookRenderMeta): {
+  degraded: boolean;
+  degradedReasons: string[];
+} {
+  const degradedReasons: string[] = [];
+  if (meta.fellBackFromImageSize === true) {
+    degradedReasons.push("image_size_fallback");
+  }
+  if (meta.fellBackFromAspectRatio === true) {
+    degradedReasons.push("aspect_ratio_fallback");
+  }
+  if (meta.source === "triptych" && typeof meta.rawWidth === "number" && meta.rawWidth < 2000) {
+    degradedReasons.push("triptych_low_res");
+  }
+  if (meta.refMode === "panel_boards") {
+    degradedReasons.push("panel_boards_fallback");
+  }
+  if (meta.source === "triptych" && meta.model && /gemini-2\.5/i.test(meta.model)) {
+    degradedReasons.push("legacy_model_triptych");
+  }
+  if (meta.source === "triptych" && meta.protocol === "openai_chat") {
+    degradedReasons.push("openai_chat_no_image_config");
+  }
+  return {
+    degraded: degradedReasons.length > 0,
+    degradedReasons,
+  };
+}
+
+export async function cleanupSupersededLookbookMedia(
+  userSlug: string,
+  filePaths: string[],
+  traceId?: string
+): Promise<void> {
+  if (!userSlug || !Array.isArray(filePaths) || filePaths.length === 0) return;
+  const store = getMediaStore();
+  const seen = new Set<string>();
+  const prefix = "/api/media/";
+
+  for (const rawPath of filePaths) {
+    const bare = String(rawPath || "").split("?")[0].trim();
+    if (!bare.startsWith(prefix)) continue;
+    let relPath: string;
+    try {
+      relPath = normalizeMediaRelPath(bare.slice(prefix.length));
+    } catch {
+      continue;
+    }
+    if (!relPath.startsWith("lookbooks/") || seen.has(relPath)) continue;
+    seen.add(relPath);
+    try {
+      await store.deleteObject(userSlug, relPath);
+    } catch (err) {
+      logWarn({
+        traceId,
+        category: "media.store",
+        event: "lookbook.cleanup_failed",
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        meta: { userSlug, relPath },
+      });
+    }
+  }
+}
+
 export async function dispatchMultimodalImageRender(opts: {
   settings: EffectiveRenderSettings;
   aspectRatio: string;
+  imageSize?: "1K" | "2K" | "4K";
   refImages: Array<{ mimeType: string; data: string }>;
   promptText: string;
   traceId?: string;
@@ -547,13 +790,27 @@ export async function dispatchMultimodalImageRender(opts: {
   data?: string;
   mimeType?: string;
   provider: ImageGenProvider;
+  protocol?: string;
   model: string;
+  requestedImageSize?: "1K" | "2K" | "4K";
+  fellBackFromImageSize?: boolean;
+  fellBackFromAspectRatio?: boolean;
   reason?: string;
 }> {
-  const { settings, aspectRatio, refImages, promptText, traceId, signatureHash } = opts;
+  const { settings, aspectRatio, imageSize, refImages, promptText, traceId, signatureHash } = opts;
   const { provider, model, timeoutMs } = settings;
+  const effectiveProtocol = provider === "gemini_direct" ? "gemini_direct" : settings.protocol;
+  let fellBackFromImageSize = false;
+  let fellBackFromAspectRatio = false;
   const started = Date.now();
+  const refPayloadKb = Math.round(
+    refImages.reduce((acc, im) => acc + Math.round(im.data.length * 0.75), 0) / 1024
+  );
   let extracted: { data: string; mimeType: string } | null = null;
+  let rawResponse: unknown = null;
+  let httpStatus: number | undefined;
+  let responseContentType: string | undefined;
+  let responseBodyBytes: number | undefined;
 
   if (provider === "gemini_direct") {
     const apiKey = settings.apiKey;
@@ -571,10 +828,16 @@ export async function dispatchMultimodalImageRender(opts: {
       return {
         ok: false,
         provider,
+        protocol: effectiveProtocol,
         model,
+        requestedImageSize: imageSize,
+        fellBackFromImageSize,
+        fellBackFromAspectRatio,
         reason: "No Gemini API key configured.",
       };
     }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const ai = new GoogleGenAI({ apiKey });
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
@@ -583,31 +846,89 @@ export async function dispatchMultimodalImageRender(opts: {
       ];
       const genConfig: Record<string, unknown> = {
         responseModalities: ["IMAGE", "TEXT"],
+        abortSignal: controller.signal,
       };
-      if (aspectRatio) {
-        genConfig.imageConfig = { aspectRatio };
+      if (aspectRatio || imageSize) {
+        const imageConfig: Record<string, unknown> = {};
+        if (aspectRatio) imageConfig.aspectRatio = aspectRatio;
+        if (imageSize) imageConfig.imageSize = imageSize;
+        genConfig.imageConfig = imageConfig;
       }
       let response: unknown;
       try {
         response = await ai.models.generateContent({
           model,
           contents: [{ role: "user", parts }],
-          config: genConfig as { responseModalities: string[] },
+          config: genConfig as { responseModalities: string[]; abortSignal?: AbortSignal },
         });
       } catch (firstErr) {
-        if (aspectRatio && firstErr instanceof Error && /imageConfig|aspectRatio/i.test(firstErr.message)) {
-          response = await ai.models.generateContent({
-            model,
-            contents: [{ role: "user", parts }],
-            config: { responseModalities: ["IMAGE", "TEXT"] },
-          });
+        if (
+          !controller.signal.aborted &&
+          firstErr instanceof Error &&
+          /imageConfig|aspectRatio|imageSize/i.test(firstErr.message)
+        ) {
+          if (imageSize && aspectRatio && /imageSize/i.test(firstErr.message)) {
+            fellBackFromImageSize = true;
+            logWarn({
+              traceId,
+              category: "imgen.gateway",
+              event: "render.image_size_fallback",
+              ok: false,
+              signatureHash,
+              error: firstErr.message,
+              meta: { provider, model, aspectRatio, imageSize },
+            });
+            try {
+              response = await ai.models.generateContent({
+                model,
+                contents: [{ role: "user", parts }],
+                config: {
+                  responseModalities: ["IMAGE", "TEXT"],
+                  imageConfig: { aspectRatio },
+                  abortSignal: controller.signal,
+                } as { responseModalities: string[]; abortSignal?: AbortSignal },
+              });
+            } catch (secondErr) {
+              if (
+                !controller.signal.aborted &&
+                secondErr instanceof Error &&
+                /imageConfig|aspectRatio/i.test(secondErr.message)
+              ) {
+                fellBackFromAspectRatio = true;
+                response = await ai.models.generateContent({
+                  model,
+                  contents: [{ role: "user", parts }],
+                  config: { responseModalities: ["IMAGE", "TEXT"], abortSignal: controller.signal },
+                });
+              } else {
+                throw secondErr;
+              }
+            }
+          } else if (aspectRatio || imageSize) {
+            if (imageSize) fellBackFromImageSize = true;
+            if (aspectRatio) fellBackFromAspectRatio = true;
+            response = await ai.models.generateContent({
+              model,
+              contents: [{ role: "user", parts }],
+              config: { responseModalities: ["IMAGE", "TEXT"], abortSignal: controller.signal },
+            });
+          } else {
+            throw firstErr;
+          }
         } else {
           throw firstErr;
         }
       }
+      rawResponse = response;
       extracted = extractBase64ImageFromPayload(response);
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : "Gemini request failed";
+      const isTimedOut =
+        controller.signal.aborted || (err instanceof Error && err.name === "AbortError");
+      const errMsg = isTimedOut
+        ? `Gemini direct request timed out after ${Math.round(timeoutMs / 1000)}s`
+        : err instanceof Error
+          ? err.message
+          : "Gemini request failed";
       logWarn({
         traceId,
         category: "imgen.gateway",
@@ -616,9 +937,27 @@ export async function dispatchMultimodalImageRender(opts: {
         durationMs: Date.now() - started,
         signatureHash,
         error: errMsg,
-        meta: { provider, model },
+        meta: {
+          provider,
+          model,
+          aspectRatio,
+          timeoutMs,
+          refCount: refImages.length,
+          refPayloadKb,
+        },
       });
-      return { ok: false, provider, model, reason: errMsg };
+      return {
+        ok: false,
+        provider,
+        protocol: effectiveProtocol,
+        model,
+        requestedImageSize: imageSize,
+        fellBackFromImageSize,
+        fellBackFromAspectRatio,
+        reason: errMsg,
+      };
+    } finally {
+      clearTimeout(timer);
     }
   } else {
     const baseUrl = resolveGatewayBaseUrl(settings.baseUrl);
@@ -670,24 +1009,82 @@ export async function dispatchMultimodalImageRender(opts: {
           ],
           generationConfig: {
             responseModalities: ["IMAGE", "TEXT"],
-            imageConfig: { aspectRatio },
+            imageConfig: {
+              aspectRatio,
+              ...(imageSize ? { imageSize } : {}),
+            },
           },
         };
       }
 
-      const res = await fetch(endpoint, {
+      let res = await fetch(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(reqBody),
         signal: controller.signal,
       });
-      const json = await res.json().catch(() => ({}));
+      httpStatus = res.status;
+      responseContentType = res.headers.get("content-type") || "";
+
+      let rawBody = await res.text();
+      responseBodyBytes = Buffer.byteLength(rawBody, "utf8");
+
+      if (
+        !res.ok &&
+        res.status === 400 &&
+        settings.protocol !== "openai_chat" &&
+        imageSize &&
+        /imageSize|imageConfig/i.test(rawBody) &&
+        !controller.signal.aborted
+      ) {
+        fellBackFromImageSize = true;
+        logWarn({
+          traceId,
+          category: "imgen.gateway",
+          event: "render.image_size_fallback",
+          ok: false,
+          signatureHash,
+          error: rawBody.trim().replace(/\s+/g, " ").slice(0, 220),
+          meta: { provider, model, aspectRatio, imageSize },
+        });
+        reqBody = {
+          ...reqBody,
+          generationConfig: {
+            responseModalities: ["IMAGE", "TEXT"],
+            imageConfig: { aspectRatio },
+          },
+        };
+        res = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(reqBody),
+          signal: controller.signal,
+        });
+        httpStatus = res.status;
+        responseContentType = res.headers.get("content-type") || "";
+        rawBody = await res.text();
+        responseBodyBytes = Buffer.byteLength(rawBody, "utf8");
+      }
+
+      let json: unknown = {};
+      let jsonParseError: string | null = null;
+      if (rawBody.trim()) {
+        try {
+          json = JSON.parse(rawBody);
+        } catch (parseErr) {
+          jsonParseError = parseErr instanceof Error ? parseErr.message : "Invalid JSON";
+        }
+      }
+
       if (!res.ok) {
         const errMsg = (json as { error?: { message?: string } | string })?.error;
+        const bodyFallback = rawBody.trim().replace(/\s+/g, " ").slice(0, 220);
         const textErr =
-          typeof errMsg === "string"
-            ? errMsg
-            : errMsg?.message || `CLIProxyAPI returned HTTP ${res.status}`;
+          typeof errMsg === "string" && errMsg.trim()
+            ? errMsg.trim()
+            : typeof errMsg === "object" && errMsg?.message
+              ? errMsg.message
+              : bodyFallback || `CLIProxyAPI returned HTTP ${res.status}`;
         logWarn({
           traceId,
           category: "imgen.gateway",
@@ -696,17 +1093,80 @@ export async function dispatchMultimodalImageRender(opts: {
           durationMs: Date.now() - started,
           signatureHash,
           error: textErr,
-          meta: { provider, model, endpoint, httpStatus: res.status },
+          meta: {
+            provider,
+            model,
+            endpoint,
+            httpStatus,
+            responseContentType,
+            responseBodyBytes,
+            jsonParseError,
+            timeoutMs,
+            aspectRatio,
+            refCount: refImages.length,
+            refPayloadKb,
+          },
         });
-        return { ok: false, provider, model, reason: textErr };
+        return {
+          ok: false,
+          provider,
+          protocol: effectiveProtocol,
+          model,
+          requestedImageSize: imageSize,
+          fellBackFromImageSize,
+          fellBackFromAspectRatio,
+          reason: textErr,
+        };
       }
+
+      if (jsonParseError || !rawBody.trim()) {
+        const reason = jsonParseError
+          ? `CLIProxyAPI returned HTTP ${res.status} with invalid JSON (${jsonParseError})`
+          : `CLIProxyAPI returned HTTP ${res.status} with an empty response body`;
+        logWarn({
+          traceId,
+          category: "imgen.gateway",
+          event: "render.failed",
+          ok: false,
+          durationMs: Date.now() - started,
+          signatureHash,
+          error: reason,
+          meta: {
+            provider,
+            model,
+            endpoint,
+            httpStatus,
+            responseContentType,
+            responseBodyBytes,
+            jsonParseError,
+            bodyPreview: rawBody.slice(0, 300),
+            timeoutMs,
+            aspectRatio,
+            refCount: refImages.length,
+            refPayloadKb,
+          },
+        });
+        return {
+          ok: false,
+          provider,
+          protocol: effectiveProtocol,
+          model,
+          requestedImageSize: imageSize,
+          fellBackFromImageSize,
+          fellBackFromAspectRatio,
+          reason,
+        };
+      }
+
+      rawResponse = json;
       extracted = extractBase64ImageFromPayload(json);
     } catch (err) {
-      const reason =
-        err instanceof Error
-          ? err.name === "AbortError"
-            ? `CLIProxyAPI request timed out after ${Math.round(timeoutMs / 1000)}s`
-            : err.message
+      const isTimedOut =
+        controller.signal.aborted || (err instanceof Error && err.name === "AbortError");
+      const reason = isTimedOut
+        ? `CLIProxyAPI request timed out after ${Math.round(timeoutMs / 1000)}s${httpStatus ? ` (while reading HTTP ${httpStatus} body)` : ""}`
+        : err instanceof Error
+          ? err.message
           : "CLIProxyAPI request failed";
       logWarn({
         traceId,
@@ -716,17 +1176,41 @@ export async function dispatchMultimodalImageRender(opts: {
         durationMs: Date.now() - started,
         signatureHash,
         error: reason,
-        meta: { provider, model, baseUrl },
+        meta: {
+          provider,
+          model,
+          baseUrl,
+          httpStatus,
+          responseContentType,
+          responseBodyBytes,
+          timeoutMs,
+          aspectRatio,
+          refCount: refImages.length,
+          refPayloadKb,
+        },
       });
-      return { ok: false, provider, model, reason };
+      return {
+        ok: false,
+        provider,
+        protocol: effectiveProtocol,
+        model,
+        requestedImageSize: imageSize,
+        fellBackFromImageSize,
+        fellBackFromAspectRatio,
+        reason,
+      };
     } finally {
       clearTimeout(timer);
     }
   }
 
   if (!extracted?.data) {
-    const reason =
-      "Model response did not include an image payload. Check that the selected model supports image output.";
+    const summary = summarizeNoImagePayload(rawResponse);
+    const reason = summary.embeddedError
+      ? `Gateway returned HTTP ${httpStatus ?? 200} with error: ${summary.embeddedError}`
+      : summary.detailSuffix
+        ? `Model response did not include an image payload (${summary.detailSuffix}).`
+        : "Model response did not include an image payload. Check that the selected model supports image output.";
     logWarn({
       traceId,
       category: "imgen.gateway",
@@ -735,12 +1219,28 @@ export async function dispatchMultimodalImageRender(opts: {
       durationMs: Date.now() - started,
       signatureHash,
       error: reason,
-      meta: { provider, model },
+      meta: {
+        provider,
+        model,
+        protocol: settings.protocol,
+        aspectRatio,
+        timeoutMs,
+        refCount: refImages.length,
+        refPayloadKb,
+        httpStatus,
+        responseContentType,
+        responseBodyBytes,
+        ...summary.diagnostics,
+      },
     });
     return {
       ok: false,
       provider,
+      protocol: effectiveProtocol,
       model,
+      requestedImageSize: imageSize,
+      fellBackFromImageSize,
+      fellBackFromAspectRatio,
       reason,
     };
   }
@@ -750,7 +1250,11 @@ export async function dispatchMultimodalImageRender(opts: {
     data: extracted.data,
     mimeType: extracted.mimeType,
     provider,
+    protocol: effectiveProtocol,
     model,
+    requestedImageSize: imageSize,
+    fellBackFromImageSize,
+    fellBackFromAspectRatio,
   };
 }
 
@@ -760,12 +1264,20 @@ export async function dispatchMultimodalImageRender(opts: {
  */
 export async function generateLiveLookbookIfEnabled(
   slots: OutfitSlots,
-  traceId?: string
+  traceId?: string,
+  opts?: {
+    dayMode?: DayMode;
+    excludeBackdropIds?: string[];
+    rotationSalt?: string;
+    replaceExisting?: boolean;
+  }
 ): Promise<{
   ok: boolean;
   filePath?: string;
   provider?: ImageGenProvider;
   model?: string;
+  backdropId?: string;
+  renderMeta?: LookbookRenderMeta;
   reason?: string;
 }> {
   const started = Date.now();
@@ -853,6 +1365,17 @@ export async function generateLiveLookbookIfEnabled(
       }
     }
 
+    const { prompt: promptText, backdrop } = buildSingleLookbookPrompt({
+      slots,
+      profile: cfg.userProfile,
+      dayMode: opts?.dayMode ?? "office_smart",
+      signatureHash: hash,
+      rotationSalt: opts?.rotationSalt,
+      aspectRatio,
+      excludeBackdropIds: opts?.excludeBackdropIds,
+      cachedToday: peekCachedTodayForecast(cfg),
+    });
+
     const refPayloadKb = Math.round(
       refImages.reduce((acc, im) => acc + Math.round(im.data.length * 0.75), 0) / 1024
     );
@@ -865,32 +1388,11 @@ export async function generateLiveLookbookIfEnabled(
         provider,
         model,
         protocol: settings.protocol,
+        backdropId: backdrop.id,
         refCount: refImages.length,
         refPayloadKb,
       },
     });
-
-    const isOnePiece = slots.baseTop.category === "dress_jumpsuit";
-    const desc = [
-      slots.outerwear ? `Outerwear: ${slots.outerwear.name} (${slots.outerwear.primaryColor})` : null,
-      slots.blazer ? `Blazer: ${slots.blazer.name} (${slots.blazer.primaryColor})` : null,
-      slots.midLayer ? `Mid-layer: ${slots.midLayer.name} (${slots.midLayer.primaryColor})` : null,
-      `${isOnePiece ? "One-piece" : "Base top"}: ${slots.baseTop.name} (${slots.baseTop.primaryColor})`,
-      slots.trousers
-        ? `${slots.trousers.category === "skirt" ? "Skirt" : "Trousers"}: ${slots.trousers.name} (${slots.trousers.primaryColor})`
-        : null,
-      `Footwear: ${slots.footwear.name} (${slots.footwear.primaryColor})`,
-    ]
-      .filter(Boolean)
-      .join("; ");
-
-    const profile = cfg.userProfile;
-    const stylePackPhrase =
-      profile.stylePack === "unisex" ? "tailored fashion" : profile.stylePack;
-    const promptText =
-      `Generate a photorealistic ${aspectRatio} vertical full-body ${profile.backdropSetting} ${stylePackPhrase} lookbook portrait ` +
-      `of ${profile.subjectDescription} (${profile.appearanceNotes}) wearing this exact outfit in soft natural daylight: ${desc}. ` +
-      `Sharp head-to-shoe framing with full footwear visible, zero text overlays, zero watermarks.`;
 
     const renderRes = await dispatchMultimodalImageRender({
       settings,
@@ -914,10 +1416,41 @@ export async function generateLiveLookbookIfEnabled(
       };
     }
 
-    const ext = extFromMimeType(renderRes.mimeType);
-    const outName = `live_${hash}.${ext}`;
     const imgBuf = Buffer.from(renderRes.data, "base64");
-    await store.putObject(activeSlug, `lookbooks/${outName}`, imgBuf, renderRes.mimeType);
+    const magic = detectImageMagic(imgBuf);
+    if (!magic) {
+      if (reservedCreditDate && tenant) {
+        releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);
+        reservedCreditDate = null;
+      }
+      return {
+        ok: false,
+        provider: renderRes.provider,
+        model: renderRes.model,
+        reason: "Upstream gateway returned an invalid image payload.",
+      };
+    }
+    const ext = magic.ext;
+    const outName = `live_${hash}.${ext}`;
+    await store.putObject(activeSlug, `lookbooks/${outName}`, imgBuf, magic.mime);
+
+    const dims = parseImageDimensions(imgBuf);
+    const baseMeta: LookbookRenderMeta = {
+      source: "live",
+      provider: renderRes.provider,
+      protocol: renderRes.protocol,
+      model: renderRes.model,
+      refMode: "single_cards",
+      requestedImageSize: "1K",
+      fellBackFromImageSize: Boolean(renderRes.fellBackFromImageSize),
+      fellBackFromAspectRatio: Boolean(renderRes.fellBackFromAspectRatio),
+      ...(dims ? { rawWidth: dims.width, rawHeight: dims.height } : {}),
+      backdropId: backdrop.id,
+    };
+    const renderMeta: LookbookRenderMeta = {
+      ...baseMeta,
+      ...evaluateRenderDegradation(baseMeta),
+    };
 
     const apiUrl = `/api/media/lookbooks/${outName}`;
     const entry = {
@@ -934,11 +1467,17 @@ export async function generateLiveLookbookIfEnabled(
         slots.trousers?.id,
         slots.footwear.id,
       ].filter(Boolean) as string[],
+      createdAt: new Date().toISOString(),
+      renderMeta,
     };
 
-    saveLookbookEntry(entry);
-    appendLookbookToSeedCatalog(entry);
-    removeBakeQueueItem(hash);
+    const { supersededFilePaths } = commitLookbooksAndDequeueBatch([entry], [hash], {
+      replaceMatching: Boolean(opts?.replaceExisting),
+    });
+    reservedCreditDate = null;
+    if (supersededFilePaths.length > 0) {
+      await cleanupSupersededLookbookMedia(activeSlug, supersededFilePaths, traceId);
+    }
 
     logInfo({
       traceId,
@@ -952,11 +1491,13 @@ export async function generateLiveLookbookIfEnabled(
         model,
         filePath: apiUrl,
         bytes: imgBuf.length,
-        mimeType: renderRes.mimeType,
+        mimeType: magic.mime,
+        backdropId: backdrop.id,
+        degraded: renderMeta.degraded,
       },
     });
 
-    return { ok: true, filePath: apiUrl, provider, model };
+    return { ok: true, filePath: apiUrl, provider, model, backdropId: backdrop.id, renderMeta };
   } catch (err) {
     if (reservedCreditDate && tenant) {
       releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);

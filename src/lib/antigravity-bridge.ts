@@ -23,6 +23,19 @@ import {
   getAllGarments,
   getAllLookbooks,
 } from "./db";
+import {
+  FatalJobError,
+  getJobsDbPath,
+  hasExternalJobReconciler,
+  importLegacyJobRecord,
+  listJobs,
+  mutateExternalJobRecord,
+  reconcileExternalJobById,
+  type ExternalJobReconcilerContext,
+  type ExternalJobReconcilerOutcome,
+  type JobHandlerContext,
+  type JobStageOutcome,
+} from "./job-queue";
 import { logDebug, logError, logEvent, logInfo, logWarn } from "./logger";
 import { cleanupSupersededLookbookMedia } from "./lookbook-gen";
 import {
@@ -39,6 +52,7 @@ import type {
   AntigravityPromptSecurityConfig,
   BakeQueueItem,
   Garment,
+  JobRecord,
 } from "./types";
 
 function getJobsFilePath(): string {
@@ -119,21 +133,105 @@ async function callConversationService(
   }
 }
 
-export function loadAntigravityJobs(): AntigravityBakeJob[] {
+function jobRecordToAntigravityBakeJob(row: JobRecord): AntigravityBakeJob | null {
+  const fromCp = row.checkpoint?.bakeJob as AntigravityBakeJob | undefined;
+  const fromRes = (row.result as { job?: AntigravityBakeJob } | null)?.job;
+  const base = fromCp && typeof fromCp === "object" ? fromCp : fromRes;
+  if (!base || typeof base !== "object" || !Array.isArray(base.signatureHashes)) {
+    return null;
+  }
+
+  let status: AntigravityBakeJob["status"];
+  let error = base.error;
+  if (row.status === "waiting_external" || row.status === "queued" || row.status === "running") {
+    status = "running";
+  } else if (row.status === "completed") {
+    status = "completed";
+    error = undefined;
+  } else if (row.status === "cancelled") {
+    status = (base.completedHashes?.length || 0) > 0 ? "partial" : "failed";
+    error = row.errorMessage || base.error || "Cancelled";
+  } else {
+    status = base.status === "partial" || row.errorCode === "PARTIAL_BAKE" ? "partial" : "failed";
+    error = base.error ?? (row.errorMessage || undefined);
+  }
+
+  return {
+    ...base,
+    jobId: base.jobId || row.id,
+    conversationId: row.externalRef || base.conversationId || "",
+    status,
+    ...(error ? { error } : { error: undefined }),
+  };
+}
+
+function migrateLegacyAntigravityJobsIfNeeded(): void {
   const filePath = getJobsFilePath();
+  if (!fs.existsSync(filePath)) return;
+  const tenant = getCurrentTenant();
+  if (!tenant?.slug || !tenant?.id) return;
   try {
-    if (!fs.existsSync(filePath)) return [];
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    return Array.isArray(raw) ? (raw as AntigravityBakeJob[]) : [];
+    if (Array.isArray(raw)) {
+      for (const item of raw.slice(0, 20)) {
+        if (!item || typeof item !== "object" || !(item as AntigravityBakeJob).jobId) continue;
+        const j = item as AntigravityBakeJob;
+        const createdMs = Date.parse(j.createdAt) || Date.now();
+        const updatedMs = Date.parse(j.updatedAt || j.createdAt) || createdMs;
+        const mappedStatus =
+          j.status === "completed"
+            ? "completed"
+            : j.status === "failed" || j.status === "partial"
+              ? "failed"
+              : "waiting_external";
+        importLegacyJobRecord({
+          id: j.jobId,
+          user: { id: tenant.id, slug: tenant.slug },
+          type: "antigravity.bake",
+          pool: "antigravity_rpc",
+          stage: "wait",
+          status: mappedStatus,
+          priority: j.mode === "direct_single" ? 90 : 50,
+          externalRef: j.conversationId || null,
+          nextPollAtMs: mappedStatus === "waiting_external" ? Date.now() + 5_000 : null,
+          checkpoint: { bakeJob: j },
+          result: { ok: mappedStatus !== "failed", job: j },
+          progressDone: Array.isArray(j.completedHashes) ? j.completedHashes.length : 0,
+          progressTotal: Array.isArray(j.signatureHashes) ? j.signatureHashes.length : 0,
+          progressLabel: j.title || "Antigravity Bake",
+          errorCode:
+            j.status === "partial"
+              ? "PARTIAL_BAKE"
+              : j.status === "failed"
+                ? "BAKE_FAILED"
+                : null,
+          errorMessage: j.error || null,
+          traceId: j.dispatchTraceId || null,
+          createdAtMs: createdMs,
+          updatedAtMs: updatedMs,
+          finishedAtMs: mappedStatus === "waiting_external" ? null : updatedMs,
+        });
+      }
+    }
+    fs.renameSync(filePath, `${filePath}.migrated`);
   } catch {
-    return [];
+    // leave legacy file untouched on parse/IO error
   }
 }
 
-function saveAntigravityJobs(jobs: AntigravityBakeJob[]): void {
-  const filePath = getJobsFilePath();
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(jobs.slice(0, 20), null, 2), "utf8");
+export function loadAntigravityJobs(): AntigravityBakeJob[] {
+  migrateLegacyAntigravityJobsIfNeeded();
+  const tenant = getCurrentTenant();
+  if (!tenant?.slug) return [];
+  if (!fs.existsSync(getJobsDbPath())) return [];
+  const rows = listJobs({
+    userSlug: tenant.slug,
+    type: "antigravity.bake",
+    limit: 20,
+  });
+  return rows
+    .map(jobRecordToAntigravityBakeJob)
+    .filter((j): j is AntigravityBakeJob => Boolean(j));
 }
 
 function singleHashForJob(job: AntigravityBakeJob): string | undefined {
@@ -141,68 +239,83 @@ function singleHashForJob(job: AntigravityBakeJob): string | undefined {
 }
 
 export function markHashCompletedInJobs(signatureHash: string, traceId?: string): void {
-  const jobs = loadAntigravityJobs();
-  if (jobs.length === 0) return;
-  let changed = false;
+  migrateLegacyAntigravityJobsIfNeeded();
+  const tenant = getCurrentTenant();
+  if (!tenant?.slug) return;
+  if (!fs.existsSync(getJobsDbPath())) return;
+  const rows = listJobs({
+    userSlug: tenant.slug,
+    type: "antigravity.bake",
+    limit: 50,
+  });
+  if (rows.length === 0) return;
+
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
-  const next = jobs.map((job) => {
-    if (!job.signatureHashes.includes(signatureHash)) return job;
-    const completed = job.completedHashes.includes(signatureHash)
-      ? job.completedHashes
-      : [...job.completedHashes, signatureHash];
-    const allDone = completed.length >= job.signatureHashes.length;
-    changed = true;
-    return {
-      ...job,
+
+  for (const row of rows) {
+    const prev = jobRecordToAntigravityBakeJob(row);
+    if (!prev || !prev.signatureHashes.includes(signatureHash)) continue;
+
+    const completed = prev.completedHashes.includes(signatureHash)
+      ? prev.completedHashes
+      : [...prev.completedHashes, signatureHash];
+    const allDone = completed.length >= prev.signatureHashes.length;
+    const nextJob: AntigravityBakeJob = {
+      ...prev,
       completedHashes: completed,
-      status: allDone ? ("completed" as const) : job.status,
-      runState: allDone ? "RUN_STATE_IDLE" : job.runState,
+      status: allDone ? ("completed" as const) : prev.status,
+      runState: allDone ? "RUN_STATE_IDLE" : prev.runState,
       updatedAt: now,
-      error: allDone ? undefined : job.error,
+      error: allDone ? undefined : prev.error,
     };
-  });
-  if (changed) {
-    saveAntigravityJobs(next);
-    for (const nextJob of next) {
-      const prev = jobs.find((j) => j.jobId === nextJob.jobId);
-      if (!prev) continue;
-      const clearedStaleError = Boolean(prev.error && !nextJob.error);
-      if (
-        prev.status !== nextJob.status ||
-        prev.completedHashes.length !== nextJob.completedHashes.length ||
-        clearedStaleError
-      ) {
-        const allDone = nextJob.completedHashes.length >= nextJob.signatureHashes.length;
-        const recoveredFromFailure =
-          prev.status === "failed" || prev.status === "partial";
-        logInfo({
-          traceId,
-          category: "antigravity.bridge",
-          event: "job.state_changed",
-          ok: true,
-          signatureHash: singleHashForJob(nextJob) || signatureHash,
-          durationMs: allDone
-            ? Math.max(0, nowMs - (Date.parse(nextJob.createdAt) || nowMs))
-            : undefined,
-          message: recoveredFromFailure
-            ? `Lookbook registered via API; recovered job from ${prev.status} to ${nextJob.status}.`
-            : `Lookbook registered via API (${nextJob.completedHashes.length}/${nextJob.signatureHashes.length}).`,
-          meta: {
-            jobId: nextJob.jobId,
-            conversationId: nextJob.conversationId,
-            dispatchTraceId: nextJob.dispatchTraceId,
-            prevStatus: prev.status,
-            status: nextJob.status,
-            runState: nextJob.runState,
-            completed: nextJob.completedHashes.length,
-            total: nextJob.signatureHashes.length,
-            ingestSource: "http_api",
-            recoveredFromFailure,
-            clearedStaleError,
-          },
-        });
-      }
+
+    mutateExternalJobRecord(
+      row.id,
+      ["queued", "running", "waiting_external", "failed", "completed"],
+      () => ({
+        status: allDone ? "completed" : "stay",
+        checkpoint: { bakeJob: nextJob },
+        result: { ok: nextJob.status !== "failed", job: nextJob },
+        progressDone: nextJob.completedHashes.length,
+        progressTotal: nextJob.signatureHashes.length,
+        progressLabel: nextJob.title,
+      })
+    );
+
+    const clearedStaleError = Boolean(prev.error && !nextJob.error);
+    if (
+      prev.status !== nextJob.status ||
+      prev.completedHashes.length !== nextJob.completedHashes.length ||
+      clearedStaleError
+    ) {
+      const recoveredFromFailure = prev.status === "failed" || prev.status === "partial";
+      logInfo({
+        traceId,
+        category: "antigravity.bridge",
+        event: "job.state_changed",
+        ok: true,
+        signatureHash: singleHashForJob(nextJob) || signatureHash,
+        durationMs: allDone
+          ? Math.max(0, nowMs - (Date.parse(nextJob.createdAt) || nowMs))
+          : undefined,
+        message: recoveredFromFailure
+          ? `Lookbook registered via API; recovered job from ${prev.status} to ${nextJob.status}.`
+          : `Lookbook registered via API (${nextJob.completedHashes.length}/${nextJob.signatureHashes.length}).`,
+        meta: {
+          jobId: nextJob.jobId,
+          conversationId: nextJob.conversationId,
+          dispatchTraceId: nextJob.dispatchTraceId,
+          prevStatus: prev.status,
+          status: nextJob.status,
+          runState: nextJob.runState,
+          completed: nextJob.completedHashes.length,
+          total: nextJob.signatureHashes.length,
+          ingestSource: "http_api",
+          recoveredFromFailure,
+          clearedStaleError,
+        },
+      });
     }
   }
 }
@@ -474,6 +587,456 @@ async function autoIngestCompletedFilesForJob(
   return Array.from(completed);
 }
 
+async function evaluateAntigravityBakeJob(
+  job: AntigravityBakeJob,
+  lookbookHashes: Set<string>,
+  nowMs: number,
+  traceId?: string
+): Promise<{
+  job: AntigravityBakeJob;
+  changed: boolean;
+  diag?: JobPollDiagnostics;
+}> {
+  const now = new Date(nowMs).toISOString();
+
+  if (job.status === "completed" && job.error) {
+    return {
+      job: {
+        ...job,
+        error: undefined,
+      },
+      changed: true,
+    };
+  }
+
+  const updatedMs = Date.parse(job.updatedAt || job.createdAt || "") || nowMs;
+  const shouldCheckLateFiles =
+    job.status !== "running" &&
+    (job.status === "failed" || job.status === "partial") &&
+    nowMs - updatedMs < LATE_FILE_LOOKBACK_MS;
+
+  if (job.status !== "running" && !shouldCheckLateFiles) {
+    return { job, changed: false };
+  }
+
+  const completed = await autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
+  const completedChanged = completed.length !== job.completedHashes.length;
+
+  if (completed.length >= job.signatureHashes.length) {
+    return {
+      job: {
+        ...job,
+        completedHashes: completed,
+        status: "completed" as const,
+        runState: "RUN_STATE_IDLE",
+        updatedAt: now,
+        error: undefined,
+      },
+      changed: true,
+    };
+  }
+
+  if (job.status !== "running") {
+    if (completedChanged) {
+      return {
+        job: {
+          ...job,
+          completedHashes: completed,
+          status: completed.length > 0 ? ("partial" as const) : job.status,
+          updatedAt: now,
+        },
+        changed: true,
+      };
+    }
+    return { job, changed: false };
+  }
+
+  const ageMs = Math.max(0, nowMs - (Date.parse(job.createdAt) || nowMs));
+  const [convRes, childrenRes] = await Promise.all([
+    callConversationService("GetConversation", { conversationId: job.conversationId }, 2500),
+    callConversationService(
+      "ListConversations",
+      { parentConversationId: job.conversationId, pageSize: 20, includeArchived: true },
+      2500
+    ),
+  ]);
+
+  if (!convRes.ok) {
+    if (convRes.status === 404) {
+      return {
+        job: {
+          ...job,
+          completedHashes: completed,
+          status: completed.length > 0 ? ("partial" as const) : ("failed" as const),
+          runState: "RUN_STATE_IDLE",
+          updatedAt: now,
+          error: convRes.error || "Worker conversation no longer exists.",
+        },
+        changed: true,
+        diag: { ageMs, httpStatus: 404 },
+      };
+    }
+    logWarn({
+      traceId,
+      category: "antigravity.bridge",
+      event: "job.poll_error",
+      ok: false,
+      signatureHash: singleHashForJob(job),
+      error: convRes.error,
+      message: "Transient error polling worker conversation; keeping job active.",
+      meta: {
+        jobId: job.jobId,
+        conversationId: job.conversationId,
+        dispatchTraceId: job.dispatchTraceId,
+        method: "GetConversation",
+        httpStatus: convRes.status,
+        ageMs,
+      },
+    });
+    if (completedChanged) {
+      return {
+        job: { ...job, completedHashes: completed, updatedAt: now },
+        changed: true,
+        diag: { ageMs, httpStatus: convRes.status, pollError: true },
+      };
+    }
+    return {
+      job,
+      changed: false,
+      diag: { ageMs, httpStatus: convRes.status, pollError: true },
+    };
+  }
+
+  const convObj =
+    (convRes.json.conversation as Record<string, unknown> | undefined) || convRes.json;
+  const parentStateObj = convObj?.state as { runState?: string; updateTime?: string } | undefined;
+  const parentRunState = String(parentStateObj?.runState || job.runState || "RUN_STATE_RUNNING");
+
+  const childConvs =
+    childrenRes.ok && Array.isArray(childrenRes.json.conversations)
+      ? (childrenRes.json.conversations as Array<{
+          id?: string;
+          state?: { runState?: string; updateTime?: string };
+        }>)
+      : [];
+  const runningChildren = childConvs.filter((c) => c?.state?.runState === "RUN_STATE_RUNNING");
+  const anyChildRunning = runningChildren.length > 0;
+  const runningChildIds = runningChildren
+    .map((c) => c?.id)
+    .filter((id): id is string => Boolean(id))
+    .slice(0, 5);
+
+  if (!childrenRes.ok) {
+    logWarn({
+      traceId,
+      category: "antigravity.bridge",
+      event: "job.poll_error",
+      ok: false,
+      signatureHash: singleHashForJob(job),
+      error: childrenRes.error,
+      message: "Failed to query child subagent conversations; deferring idle settlement.",
+      meta: {
+        jobId: job.jobId,
+        conversationId: job.conversationId,
+        dispatchTraceId: job.dispatchTraceId,
+        method: "ListConversations",
+        httpStatus: childrenRes.status,
+        parentRunState,
+        ageMs,
+      },
+    });
+  }
+
+  let latestActivityMs =
+    Date.parse(parentStateObj?.updateTime || "") || Date.parse(job.createdAt) || nowMs;
+  for (const ch of childConvs) {
+    const chMs = Date.parse(ch?.state?.updateTime || "");
+    if (Number.isFinite(chMs) && chMs > latestActivityMs) {
+      latestActivityMs = chMs;
+    }
+  }
+
+  const idleForMs = Math.max(0, nowMs - latestActivityMs);
+  const parentIsIdleOrCancelling =
+    parentRunState === "RUN_STATE_IDLE" || parentRunState === "RUN_STATE_CANCELLING";
+
+  let effectiveRunState = parentRunState;
+  let settledIdle = false;
+  let graceReason: JobPollDiagnostics["graceReason"];
+
+  if (anyChildRunning) {
+    effectiveRunState = "SUBAGENT_RUNNING";
+    settledIdle = false;
+  } else if (!childrenRes.ok && parentIsIdleOrCancelling && ageMs < MAX_UNVERIFIED_IDLE_MS) {
+    effectiveRunState = "CHILDREN_CHECK_RETRY";
+    settledIdle = false;
+    graceReason = "children_check_failed";
+  } else if (parentIsIdleOrCancelling) {
+    settledIdle = ageMs >= MIN_STARTUP_GRACE_MS && idleForMs >= IDLE_SETTLE_WINDOW_MS;
+    if (!settledIdle) {
+      effectiveRunState = "IDLE_GRACE_WAIT";
+      graceReason = ageMs < MIN_STARTUP_GRACE_MS ? "startup_grace" : "idle_settle_window";
+    } else {
+      effectiveRunState = parentRunState;
+    }
+  }
+
+  const diag: JobPollDiagnostics = {
+    parentRunState,
+    childCount: childConvs.length,
+    runningChildCount: runningChildren.length,
+    runningChildIds,
+    childrenCheckOk: childrenRes.ok,
+    ageMs,
+    idleForMs,
+    ...(graceReason ? { graceReason } : {}),
+    ...(!childrenRes.ok ? { httpStatus: childrenRes.status } : {}),
+  };
+
+  if (settledIdle) {
+    const finalCompleted = await autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
+    if (finalCompleted.length >= job.signatureHashes.length) {
+      return {
+        job: {
+          ...job,
+          completedHashes: finalCompleted,
+          status: "completed" as const,
+          runState: "RUN_STATE_IDLE",
+          updatedAt: now,
+          error: undefined,
+        },
+        changed: true,
+        diag,
+      };
+    }
+
+    const nextStatus = finalCompleted.length > 0 ? ("partial" as const) : ("failed" as const);
+    return {
+      job: {
+        ...job,
+        completedHashes: finalCompleted,
+        status: nextStatus,
+        runState: parentRunState,
+        updatedAt: now,
+        error:
+          nextStatus === "failed"
+            ? "Worker finished without saving a lookbook image."
+            : undefined,
+      },
+      changed: true,
+      diag,
+    };
+  }
+
+  if (effectiveRunState !== job.runState || completedChanged) {
+    return {
+      job: {
+        ...job,
+        completedHashes: completed,
+        runState: effectiveRunState,
+        updatedAt: now,
+      },
+      changed: true,
+      diag,
+    };
+  }
+
+  return { job, changed: completedChanged, diag };
+}
+
+function logAntigravityJobTransition(
+  prev: AntigravityBakeJob,
+  uj: AntigravityBakeJob,
+  diag: JobPollDiagnostics | undefined,
+  nowMs: number,
+  traceId?: string
+): void {
+  if (prev.status !== uj.status || prev.completedHashes.length !== uj.completedHashes.length) {
+    const recoveredFromFailure =
+      (prev.status === "failed" || prev.status === "partial") && uj.status === "completed";
+    const missingHashes = uj.signatureHashes.filter((h) => !uj.completedHashes.includes(h));
+    let message: string;
+    if (recoveredFromFailure) {
+      message = "Late lookbook image recovered on disk; job marked completed.";
+    } else if (uj.status === "completed") {
+      message = `All ${uj.signatureHashes.length} lookbook(s) baked and ingested.`;
+    } else if (uj.status === "failed" && diag?.httpStatus === 404) {
+      message = "Worker conversation no longer exists (404) before saving a lookbook image.";
+    } else if (uj.status === "failed") {
+      message =
+        "Worker settled idle without saving a lookbook image after grace and settle windows elapsed.";
+    } else if (uj.status === "partial") {
+      message = `Job finished partially (${uj.completedHashes.length}/${uj.signatureHashes.length} lookbooks saved).`;
+    } else {
+      message = `Baked ${uj.completedHashes.length}/${uj.signatureHashes.length} lookbook(s); remaining items still running.`;
+    }
+
+    logEvent({
+      level: uj.status === "failed" ? "error" : uj.status === "partial" ? "warn" : "info",
+      traceId,
+      category: "antigravity.bridge",
+      event: "job.state_changed",
+      ok: uj.status !== "failed",
+      signatureHash: singleHashForJob(uj),
+      durationMs:
+        uj.status !== "running"
+          ? Math.max(0, nowMs - (Date.parse(uj.createdAt) || nowMs))
+          : undefined,
+      message,
+      error: uj.error,
+      meta: {
+        jobId: uj.jobId,
+        conversationId: uj.conversationId,
+        dispatchTraceId: uj.dispatchTraceId,
+        prevStatus: prev.status,
+        status: uj.status,
+        prevRunState: prev.runState,
+        runState: uj.runState,
+        completed: uj.completedHashes.length,
+        total: uj.signatureHashes.length,
+        missingHashes,
+        recoveredFromFailure,
+        ...(diag
+          ? {
+              parentRunState: diag.parentRunState,
+              childCount: diag.childCount,
+              runningChildCount: diag.runningChildCount,
+              runningChildIds: diag.runningChildIds,
+              childrenCheckOk: diag.childrenCheckOk,
+              ageMs: diag.ageMs,
+              idleForMs: diag.idleForMs,
+              minStartupGraceMs: MIN_STARTUP_GRACE_MS,
+              idleSettleWindowMs: IDLE_SETTLE_WINDOW_MS,
+              httpStatus: diag.httpStatus,
+            }
+          : {}),
+      },
+    });
+  } else if (
+    prev.status === "running" &&
+    uj.status === "running" &&
+    prev.runState !== uj.runState
+  ) {
+    let message: string;
+    if (uj.runState === "SUBAGENT_RUNNING") {
+      message = `Parent conversation is ${diag?.parentRunState || "RUN_STATE_IDLE"} while ${diag?.runningChildCount ?? 1} child subagent(s) are active; keeping job running.`;
+    } else if (uj.runState === "IDLE_GRACE_WAIT") {
+      message = `Worker idle with no active subagents; holding job during ${diag?.graceReason === "startup_grace" ? "startup grace" : "idle settle"} window before failing.`;
+    } else if (uj.runState === "CHILDREN_CHECK_RETRY") {
+      message = `Parent conversation is ${diag?.parentRunState || "RUN_STATE_IDLE"} while child subagent status check failed; holding job active.`;
+    } else {
+      message = `Worker run state changed from ${prev.runState} to ${uj.runState}.`;
+    }
+
+    logInfo({
+      traceId,
+      category: "antigravity.bridge",
+      event: "job.run_state_changed",
+      ok: true,
+      signatureHash: singleHashForJob(uj),
+      message,
+      meta: {
+        jobId: uj.jobId,
+        conversationId: uj.conversationId,
+        dispatchTraceId: uj.dispatchTraceId,
+        prevRunState: prev.runState,
+        nextRunState: uj.runState,
+        completed: uj.completedHashes.length,
+        total: uj.signatureHashes.length,
+        ...(diag || {}),
+        minStartupGraceMs: MIN_STARTUP_GRACE_MS,
+        idleSettleWindowMs: IDLE_SETTLE_WINDOW_MS,
+      },
+    });
+  } else if (prev.status === "completed" && prev.error && !uj.error) {
+    logInfo({
+      traceId,
+      category: "antigravity.bridge",
+      event: "job.stale_error_cleared",
+      ok: true,
+      signatureHash: singleHashForJob(uj),
+      message: "Cleared stale failure message on already-completed job.",
+      meta: {
+        jobId: uj.jobId,
+        conversationId: uj.conversationId,
+        staleError: prev.error,
+      },
+    });
+  } else if (uj.status === "running") {
+    logDebug({
+      traceId,
+      category: "antigravity.bridge",
+      event: "job.poll_heartbeat",
+      signatureHash: singleHashForJob(uj),
+      meta: {
+        jobId: uj.jobId,
+        conversationId: uj.conversationId,
+        dispatchTraceId: uj.dispatchTraceId,
+        runState: uj.runState,
+        completed: uj.completedHashes.length,
+        total: uj.signatureHashes.length,
+        ...(diag || {}),
+      },
+    });
+  }
+}
+
+export async function reconcileAntigravityBakeJob(
+  ctx: ExternalJobReconcilerContext
+): Promise<ExternalJobReconcilerOutcome> {
+  const prev = jobRecordToAntigravityBakeJob(ctx.job);
+  if (!prev) {
+    throw new FatalJobError("Missing bake job checkpoint", { code: "INVALID_CHECKPOINT" });
+  }
+  const traceId = ctx.job.traceId || prev.dispatchTraceId || undefined;
+  const lookbookHashes = new Set(
+    getAllLookbooks()
+      .map((lb) => lb.signatureHash)
+      .filter((h): h is string => Boolean(h))
+  );
+  const nowMs = Date.now();
+  const { job: next, diag } = await evaluateAntigravityBakeJob(
+    prev,
+    lookbookHashes,
+    nowMs,
+    traceId
+  );
+  logAntigravityJobTransition(prev, next, diag, nowMs, traceId);
+
+  if (next.status === "completed") {
+    return {
+      outcome: "completed",
+      checkpoint: { bakeJob: next },
+      result: { ok: true, job: next },
+      progressDone: next.completedHashes.length,
+      progressTotal: next.signatureHashes.length,
+      progressLabel: next.title,
+    };
+  }
+  if (next.status === "failed" || next.status === "partial") {
+    throw new FatalJobError(
+      next.error ||
+        (next.status === "partial"
+          ? `Job finished partially (${next.completedHashes.length}/${next.signatureHashes.length} lookbooks saved).`
+          : "Worker finished without saving a lookbook image."),
+      {
+        code: next.status === "partial" ? "PARTIAL_BAKE" : "BAKE_FAILED",
+        checkpoint: { bakeJob: next },
+      }
+    );
+  }
+  return {
+    outcome: "waiting_external",
+    externalRef: next.conversationId,
+    nextPollAtMs: nowMs + 5_000,
+    checkpoint: { bakeJob: next },
+    result: { ok: true, job: next },
+    progressDone: next.completedHashes.length,
+    progressTotal: next.signatureHashes.length,
+    progressLabel: next.title,
+  };
+}
+
 export async function syncAntigravityJobs(traceId?: string): Promise<{
   jobs: AntigravityBakeJob[];
   activeHashes: string[];
@@ -481,8 +1044,20 @@ export async function syncAntigravityJobs(traceId?: string): Promise<{
   if (!isBridgeAllowedForActiveTenant()) {
     return { jobs: [], activeHashes: [] };
   }
-  const jobs = loadAntigravityJobs();
-  if (jobs.length === 0) {
+  migrateLegacyAntigravityJobsIfNeeded();
+  const tenant = getCurrentTenant();
+  if (!tenant?.slug) {
+    return { jobs: [], activeHashes: [] };
+  }
+  if (!fs.existsSync(getJobsDbPath())) {
+    return { jobs: [], activeHashes: [] };
+  }
+  const rows = listJobs({
+    userSlug: tenant.slug,
+    type: "antigravity.bake",
+    limit: 20,
+  });
+  if (rows.length === 0) {
     return { jobs: [], activeHashes: [] };
   }
 
@@ -492,383 +1067,102 @@ export async function syncAntigravityJobs(traceId?: string): Promise<{
       .filter((h): h is string => Boolean(h))
   );
   const nowMs = Date.now();
-  const now = new Date(nowMs).toISOString();
-  let changed = false;
-  const pollDiagByJobId = new Map<string, JobPollDiagnostics>();
+  const useReconcilerMutex = hasExternalJobReconciler("antigravity.bake");
 
-  const updatedJobs = await Promise.all(
-    jobs.map(async (job) => {
-      if (job.status === "completed" && job.error) {
-        changed = true;
-        return {
-          ...job,
-          error: undefined,
-        };
-      }
-
-      const updatedMs = Date.parse(job.updatedAt || job.createdAt || "") || nowMs;
-      const shouldCheckLateFiles =
-        job.status !== "running" &&
-        (job.status === "failed" || job.status === "partial") &&
-        nowMs - updatedMs < LATE_FILE_LOOKBACK_MS;
-
-      if (job.status !== "running" && !shouldCheckLateFiles) {
-        return job;
-      }
-
-      const completed = await autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
-      const completedChanged = completed.length !== job.completedHashes.length;
-      if (completedChanged) {
-        changed = true;
-      }
-
-      if (completed.length >= job.signatureHashes.length) {
-        changed = true;
-        return {
-          ...job,
-          completedHashes: completed,
-          status: "completed" as const,
-          runState: "RUN_STATE_IDLE",
-          updatedAt: now,
-          error: undefined,
-        };
-      }
-
-      if (job.status !== "running") {
-        if (completedChanged) {
-          return {
-            ...job,
-            completedHashes: completed,
-            status: completed.length > 0 ? ("partial" as const) : job.status,
-            updatedAt: now,
-          };
-        }
-        return job;
-      }
-
-      const ageMs = Math.max(0, nowMs - (Date.parse(job.createdAt) || nowMs));
-      const [convRes, childrenRes] = await Promise.all([
-        callConversationService("GetConversation", { conversationId: job.conversationId }, 2500),
-        callConversationService(
-          "ListConversations",
-          { parentConversationId: job.conversationId, pageSize: 20, includeArchived: true },
-          2500
-        ),
-      ]);
-
-      if (!convRes.ok) {
-        if (convRes.status === 404) {
-          changed = true;
-          pollDiagByJobId.set(job.jobId, { ageMs, httpStatus: 404 });
-          return {
-            ...job,
-            completedHashes: completed,
-            status: completed.length > 0 ? ("partial" as const) : ("failed" as const),
-            runState: "RUN_STATE_IDLE",
-            updatedAt: now,
-            error: convRes.error || "Worker conversation no longer exists.",
-          };
-        }
-        pollDiagByJobId.set(job.jobId, {
-          ageMs,
-          httpStatus: convRes.status,
-          pollError: true,
-        });
-        logWarn({
-          traceId,
-          category: "antigravity.bridge",
-          event: "job.poll_error",
-          ok: false,
-          signatureHash: singleHashForJob(job),
-          error: convRes.error,
-          message: "Transient error polling worker conversation; keeping job active.",
-          meta: {
-            jobId: job.jobId,
-            conversationId: job.conversationId,
-            dispatchTraceId: job.dispatchTraceId,
-            method: "GetConversation",
-            httpStatus: convRes.status,
-            ageMs,
-          },
-        });
-        // Transient timeout or network issue — keep running state intact
-        if (completedChanged) {
-          changed = true;
-          return { ...job, completedHashes: completed, updatedAt: now };
-        }
-        return job;
-      }
-
-      const convObj =
-        (convRes.json.conversation as Record<string, unknown> | undefined) || convRes.json;
-      const parentStateObj = convObj?.state as { runState?: string; updateTime?: string } | undefined;
-      const parentRunState = String(parentStateObj?.runState || job.runState || "RUN_STATE_RUNNING");
-
-      const childConvs =
-        childrenRes.ok && Array.isArray(childrenRes.json.conversations)
-          ? (childrenRes.json.conversations as Array<{
-              id?: string;
-              state?: { runState?: string; updateTime?: string };
-            }>)
-          : [];
-      const runningChildren = childConvs.filter(
-        (c) => c?.state?.runState === "RUN_STATE_RUNNING"
-      );
-      const anyChildRunning = runningChildren.length > 0;
-      const runningChildIds = runningChildren
-        .map((c) => c?.id)
-        .filter((id): id is string => Boolean(id))
-        .slice(0, 5);
-
-      if (!childrenRes.ok) {
-        logWarn({
-          traceId,
-          category: "antigravity.bridge",
-          event: "job.poll_error",
-          ok: false,
-          signatureHash: singleHashForJob(job),
-          error: childrenRes.error,
-          message: "Failed to query child subagent conversations; deferring idle settlement.",
-          meta: {
-            jobId: job.jobId,
-            conversationId: job.conversationId,
-            dispatchTraceId: job.dispatchTraceId,
-            method: "ListConversations",
-            httpStatus: childrenRes.status,
-            parentRunState,
-            ageMs,
-          },
-        });
-      }
-
-      let latestActivityMs =
-        Date.parse(parentStateObj?.updateTime || "") || Date.parse(job.createdAt) || nowMs;
-      for (const ch of childConvs) {
-        const chMs = Date.parse(ch?.state?.updateTime || "");
-        if (Number.isFinite(chMs) && chMs > latestActivityMs) {
-          latestActivityMs = chMs;
-        }
-      }
-
-      const idleForMs = Math.max(0, nowMs - latestActivityMs);
-      const parentIsIdleOrCancelling =
-        parentRunState === "RUN_STATE_IDLE" || parentRunState === "RUN_STATE_CANCELLING";
-
-      let effectiveRunState = parentRunState;
-      let settledIdle = false;
-      let graceReason: JobPollDiagnostics["graceReason"];
-
-      if (anyChildRunning) {
-        effectiveRunState = "SUBAGENT_RUNNING";
-        settledIdle = false;
-      } else if (!childrenRes.ok && parentIsIdleOrCancelling && ageMs < MAX_UNVERIFIED_IDLE_MS) {
-        effectiveRunState = "CHILDREN_CHECK_RETRY";
-        settledIdle = false;
-        graceReason = "children_check_failed";
-      } else if (parentIsIdleOrCancelling) {
-        settledIdle = ageMs >= MIN_STARTUP_GRACE_MS && idleForMs >= IDLE_SETTLE_WINDOW_MS;
-        if (!settledIdle) {
-          effectiveRunState = "IDLE_GRACE_WAIT";
-          graceReason = ageMs < MIN_STARTUP_GRACE_MS ? "startup_grace" : "idle_settle_window";
-        } else {
-          effectiveRunState = parentRunState;
-        }
-      }
-
-      pollDiagByJobId.set(job.jobId, {
-        parentRunState,
-        childCount: childConvs.length,
-        runningChildCount: runningChildren.length,
-        runningChildIds,
-        childrenCheckOk: childrenRes.ok,
-        ageMs,
-        idleForMs,
-        ...(graceReason ? { graceReason } : {}),
-        ...(!childrenRes.ok ? { httpStatus: childrenRes.status } : {}),
-      });
-
-      if (settledIdle) {
-        const finalCompleted = await autoIngestCompletedFilesForJob(job, lookbookHashes, traceId);
-        if (finalCompleted.length >= job.signatureHashes.length) {
-          changed = true;
-          return {
-            ...job,
-            completedHashes: finalCompleted,
-            status: "completed" as const,
-            runState: "RUN_STATE_IDLE",
-            updatedAt: now,
-            error: undefined,
-          };
-        }
-
-        changed = true;
-        const nextStatus =
-          finalCompleted.length > 0 ? ("partial" as const) : ("failed" as const);
-        return {
-          ...job,
-          completedHashes: finalCompleted,
-          status: nextStatus,
-          runState: parentRunState,
-          updatedAt: now,
-          error:
-            nextStatus === "failed"
-              ? "Worker finished without saving a lookbook image."
-              : undefined,
-        };
-      }
-
-      if (effectiveRunState !== job.runState || completedChanged) {
-        changed = true;
-        return {
-          ...job,
-          completedHashes: completed,
-          runState: effectiveRunState,
-          updatedAt: now,
-        };
-      }
-
-      return job;
-    })
-  );
-
-  if (changed) {
-    saveAntigravityJobs(updatedJobs);
-  }
-
-  for (const uj of updatedJobs) {
-    const prev = jobs.find((j) => j.jobId === uj.jobId);
-    const diag = pollDiagByJobId.get(uj.jobId);
+  for (const row of rows) {
+    const prev = jobRecordToAntigravityBakeJob(row);
     if (!prev) continue;
 
-    if (prev.status !== uj.status || prev.completedHashes.length !== uj.completedHashes.length) {
-      const recoveredFromFailure =
-        (prev.status === "failed" || prev.status === "partial") && uj.status === "completed";
-      const missingHashes = uj.signatureHashes.filter((h) => !uj.completedHashes.includes(h));
-      let message: string;
-      if (recoveredFromFailure) {
-        message = "Late lookbook image recovered on disk; job marked completed.";
-      } else if (uj.status === "completed") {
-        message = `All ${uj.signatureHashes.length} lookbook(s) baked and ingested.`;
-      } else if (uj.status === "failed" && diag?.httpStatus === 404) {
-        message = "Worker conversation no longer exists (404) before saving a lookbook image.";
-      } else if (uj.status === "failed") {
-        message = "Worker settled idle without saving a lookbook image after grace and settle windows elapsed.";
-      } else if (uj.status === "partial") {
-        message = `Job finished partially (${uj.completedHashes.length}/${uj.signatureHashes.length} lookbooks saved).`;
+    if (row.status === "waiting_external") {
+      if (useReconcilerMutex) {
+        await reconcileExternalJobById(row.id, nowMs);
       } else {
-        message = `Baked ${uj.completedHashes.length}/${uj.signatureHashes.length} lookbook(s); remaining items still running.`;
+        const { job: next, changed, diag } = await evaluateAntigravityBakeJob(
+          prev,
+          lookbookHashes,
+          nowMs,
+          traceId
+        );
+        if (changed) {
+          mutateExternalJobRecord(row.id, ["waiting_external"], () => {
+            if (next.status === "completed") {
+              return {
+                status: "completed",
+                checkpoint: { bakeJob: next },
+                result: { ok: true, job: next },
+                progressDone: next.completedHashes.length,
+                progressTotal: next.signatureHashes.length,
+                progressLabel: next.title,
+              };
+            }
+            if (next.status === "failed" || next.status === "partial") {
+              return {
+                status: "failed",
+                errorCode: next.status === "partial" ? "PARTIAL_BAKE" : "BAKE_FAILED",
+                errorMessage:
+                  next.error ||
+                  (next.status === "partial"
+                    ? "Job finished partially."
+                    : "Worker finished without saving a lookbook image."),
+                checkpoint: { bakeJob: next },
+                result: { ok: false, job: next },
+                progressDone: next.completedHashes.length,
+                progressTotal: next.signatureHashes.length,
+                progressLabel: next.title,
+              };
+            }
+            return {
+              status: "stay",
+              checkpoint: { bakeJob: next },
+              result: { ok: true, job: next },
+              progressDone: next.completedHashes.length,
+              progressTotal: next.signatureHashes.length,
+              progressLabel: next.title,
+            };
+          });
+        }
+        logAntigravityJobTransition(prev, next, diag, nowMs, traceId);
       }
-
-      logEvent({
-        level: uj.status === "failed" ? "error" : uj.status === "partial" ? "warn" : "info",
-        traceId,
-        category: "antigravity.bridge",
-        event: "job.state_changed",
-        ok: uj.status !== "failed",
-        signatureHash: singleHashForJob(uj),
-        durationMs:
-          uj.status !== "running"
-            ? Math.max(0, nowMs - (Date.parse(uj.createdAt) || nowMs))
-            : undefined,
-        message,
-        error: uj.error,
-        meta: {
-          jobId: uj.jobId,
-          conversationId: uj.conversationId,
-          dispatchTraceId: uj.dispatchTraceId,
-          prevStatus: prev.status,
-          status: uj.status,
-          prevRunState: prev.runState,
-          runState: uj.runState,
-          completed: uj.completedHashes.length,
-          total: uj.signatureHashes.length,
-          missingHashes,
-          recoveredFromFailure,
-          ...(diag
-            ? {
-                parentRunState: diag.parentRunState,
-                childCount: diag.childCount,
-                runningChildCount: diag.runningChildCount,
-                runningChildIds: diag.runningChildIds,
-                childrenCheckOk: diag.childrenCheckOk,
-                ageMs: diag.ageMs,
-                idleForMs: diag.idleForMs,
-                minStartupGraceMs: MIN_STARTUP_GRACE_MS,
-                idleSettleWindowMs: IDLE_SETTLE_WINDOW_MS,
-                httpStatus: diag.httpStatus,
-              }
-            : {}),
-        },
-      });
-    } else if (
-      prev.status === "running" &&
-      uj.status === "running" &&
-      prev.runState !== uj.runState
-    ) {
-      let message: string;
-      if (uj.runState === "SUBAGENT_RUNNING") {
-        message = `Parent conversation is ${diag?.parentRunState || "RUN_STATE_IDLE"} while ${diag?.runningChildCount ?? 1} child subagent(s) are active; keeping job running.`;
-      } else if (uj.runState === "IDLE_GRACE_WAIT") {
-        message = `Worker idle with no active subagents; holding job during ${diag?.graceReason === "startup_grace" ? "startup grace" : "idle settle"} window before failing.`;
-      } else if (uj.runState === "CHILDREN_CHECK_RETRY") {
-        message = `Parent conversation is ${diag?.parentRunState || "RUN_STATE_IDLE"} while child subagent status check failed; holding job active.`;
-      } else {
-        message = `Worker run state changed from ${prev.runState} to ${uj.runState}.`;
-      }
-
-      logInfo({
-        traceId,
-        category: "antigravity.bridge",
-        event: "job.run_state_changed",
-        ok: true,
-        signatureHash: singleHashForJob(uj),
-        message,
-        meta: {
-          jobId: uj.jobId,
-          conversationId: uj.conversationId,
-          dispatchTraceId: uj.dispatchTraceId,
-          prevRunState: prev.runState,
-          nextRunState: uj.runState,
-          completed: uj.completedHashes.length,
-          total: uj.signatureHashes.length,
-          ...(diag || {}),
-          minStartupGraceMs: MIN_STARTUP_GRACE_MS,
-          idleSettleWindowMs: IDLE_SETTLE_WINDOW_MS,
-        },
-      });
-    } else if (prev.status === "completed" && prev.error && !uj.error) {
-      logInfo({
-        traceId,
-        category: "antigravity.bridge",
-        event: "job.stale_error_cleared",
-        ok: true,
-        signatureHash: singleHashForJob(uj),
-        message: "Cleared stale failure message on already-completed job.",
-        meta: {
-          jobId: uj.jobId,
-          conversationId: uj.conversationId,
-          staleError: prev.error,
-        },
-      });
-    } else if (uj.status === "running") {
-      logDebug({
-        traceId,
-        category: "antigravity.bridge",
-        event: "job.poll_heartbeat",
-        signatureHash: singleHashForJob(uj),
-        meta: {
-          jobId: uj.jobId,
-          conversationId: uj.conversationId,
-          dispatchTraceId: uj.dispatchTraceId,
-          runState: uj.runState,
-          completed: uj.completedHashes.length,
-          total: uj.signatureHashes.length,
-          ...(diag || {}),
-        },
-      });
+      continue;
     }
+
+    const updatedMs = Date.parse(prev.updatedAt || prev.createdAt || "") || nowMs;
+    const shouldCheckLateFiles =
+      (row.status === "failed" || prev.status === "failed" || prev.status === "partial") &&
+      nowMs - updatedMs < LATE_FILE_LOOKBACK_MS;
+    const needsStaleErrorClear = row.status === "completed" && Boolean(prev.error);
+
+    if (!shouldCheckLateFiles && !needsStaleErrorClear) {
+      continue;
+    }
+
+    const { job: next, changed, diag } = await evaluateAntigravityBakeJob(
+      prev,
+      lookbookHashes,
+      nowMs,
+      traceId
+    );
+    if (changed) {
+      mutateExternalJobRecord(row.id, ["failed", "completed"], () => ({
+        status: next.status === "completed" ? "completed" : "failed",
+        errorCode:
+          next.status === "completed"
+            ? null
+            : next.status === "partial"
+              ? "PARTIAL_BAKE"
+              : "BAKE_FAILED",
+        errorMessage: next.error ?? null,
+        checkpoint: { bakeJob: next },
+        result: { ok: next.status === "completed", job: next },
+        progressDone: next.completedHashes.length,
+        progressTotal: next.signatureHashes.length,
+        progressLabel: next.title,
+      }));
+    }
+    logAntigravityJobTransition(prev, next, diag, nowMs, traceId);
   }
 
+  const updatedJobs = loadAntigravityJobs();
   const activeSet = new Set<string>();
   for (const job of updatedJobs) {
     if (job.status !== "running") continue;
@@ -998,11 +1292,12 @@ async function resolveCardLocalPathForGarment(
   }
 }
 
-export async function dispatchBakeToAntigravity(
+async function dispatchBakeToAntigravityCore(
   items: BakeQueueItem[],
   mode: "flush_queue" | "direct_single",
-  traceId?: string,
-  opts?: { replaceExisting?: boolean; rotationSalt?: string }
+  traceId: string | undefined,
+  opts: { replaceExisting?: boolean; rotationSalt?: string } | undefined,
+  internal: { persistToQueue: boolean; jobIdOverride?: string }
 ): Promise<{
   ok: boolean;
   job?: AntigravityBakeJob;
@@ -1288,9 +1583,12 @@ export async function dispatchBakeToAntigravity(
     };
   }
 
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   const job: AntigravityBakeJob = {
-    jobId: `ag_${Date.now().toString(36)}_${batch[0].signatureHash.slice(0, 6)}`,
+    jobId:
+      internal.jobIdOverride ||
+      `ag_${Date.now().toString(36)}_${batch[0].signatureHash.slice(0, 6)}`,
     conversationId,
     dispatchTraceId: traceId,
     mode,
@@ -1311,8 +1609,27 @@ export async function dispatchBakeToAntigravity(
     updatedAt: now,
   };
 
-  const existingJobs = loadAntigravityJobs();
-  saveAntigravityJobs([job, ...existingJobs]);
+  if (internal.persistToQueue) {
+    importLegacyJobRecord({
+      id: job.jobId,
+      user: { id: activeTenant.id, slug: activeTenant.slug },
+      type: "antigravity.bake",
+      pool: "antigravity_rpc",
+      stage: "wait",
+      status: "waiting_external",
+      priority: mode === "direct_single" ? 90 : 50,
+      externalRef: conversationId,
+      nextPollAtMs: nowMs + 5_000,
+      checkpoint: { bakeJob: job },
+      result: { ok: true, job, skippedHashes },
+      progressDone: 0,
+      progressTotal: job.signatureHashes.length,
+      progressLabel: job.title,
+      traceId,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    });
+  }
 
   logInfo({
     traceId,
@@ -1334,4 +1651,68 @@ export async function dispatchBakeToAntigravity(
   });
 
   return { ok: true, job, skippedHashes };
+}
+
+export async function dispatchBakeToAntigravity(
+  items: BakeQueueItem[],
+  mode: "flush_queue" | "direct_single",
+  traceId?: string,
+  opts?: { replaceExisting?: boolean; rotationSalt?: string }
+): Promise<{
+  ok: boolean;
+  job?: AntigravityBakeJob;
+  skippedHashes?: string[];
+  reason?: string;
+}> {
+  return dispatchBakeToAntigravityCore(items, mode, traceId, opts, {
+    persistToQueue: true,
+  });
+}
+
+export async function handleAntigravityBakeJob(
+  ctx: JobHandlerContext
+): Promise<JobStageOutcome> {
+  const payload = (ctx.job.payload || {}) as {
+    items?: BakeQueueItem[];
+    mode?: "flush_queue" | "direct_single";
+    replaceExisting?: boolean;
+    rotationSalt?: string;
+  };
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const mode = payload.mode === "direct_single" ? "direct_single" : "flush_queue";
+  const res = await dispatchBakeToAntigravityCore(
+    items,
+    mode,
+    ctx.job.traceId || undefined,
+    {
+      replaceExisting: payload.replaceExisting,
+      rotationSalt: payload.rotationSalt,
+    },
+    { persistToQueue: false, jobIdOverride: ctx.job.id }
+  );
+
+  if (!res.ok || !res.job) {
+    throw new FatalJobError(res.reason || "Failed to dispatch bake job to Antigravity.", {
+      code: "DISPATCH_FAILED",
+      checkpoint: {
+        ...(res.skippedHashes ? { skippedHashes: res.skippedHashes } : {}),
+      },
+    });
+  }
+
+  return {
+    outcome: "waiting_external",
+    externalRef: res.job.conversationId,
+    nextPollAtMs: Date.now() + 5_000,
+    stage: "wait",
+    checkpoint: { bakeJob: res.job },
+    result: {
+      ok: true,
+      job: res.job,
+      skippedHashes: res.skippedHashes || [],
+    },
+    progressDone: 0,
+    progressTotal: res.job.signatureHashes.length,
+    progressLabel: res.job.title,
+  };
 }

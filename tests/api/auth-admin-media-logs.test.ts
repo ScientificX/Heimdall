@@ -24,6 +24,8 @@ import { GET as logsGET, POST as logsPOST } from "@/app/api/logs/route";
 import { GET as mediaGET } from "@/app/api/media/[...slug]/route";
 import { buildCurrentUserPayload, createInvite, createSession, createUser } from "@/lib/auth";
 import { DEFAULT_GLOBAL_CONFIG, isMultiUserInitialized, loadGlobalConfig, saveGlobalConfig } from "@/lib/config";
+import { ensureJobSchedulerStarted, getJobsDb, listJobs, unregisterJobHandler, waitForJob } from "@/lib/job-queue";
+import { registerDefaultJobHandlers } from "@/lib/job-handlers";
 import { logInfo } from "@/lib/logger";
 import { getMediaStore, resetMediaStoreForTests } from "@/lib/media-store";
 import { runWithTenant } from "@/lib/tenant-context";
@@ -70,6 +72,8 @@ describe("API routes: auth, admin, media, and logs", () => {
   afterEach(async () => {
     fetchStub?.restore();
     fetchStub = null;
+    unregisterJobHandler("logs.backfill");
+    unregisterJobHandler("logs.prune");
     await ws.cleanup();
   });
 
@@ -631,13 +635,235 @@ describe("API routes: auth, admin, media, and logs", () => {
       )
     );
     assert.equal((await secRes.json()).hasOpenSearchSecret, true);
+
+    // Enable live job worker for logs.prune & logs.backfill routes
+    ws.setEnv("HEIMDALL_DISABLE_JOB_WORKER", undefined);
+    registerDefaultJobHandlers();
+    ensureJobSchedulerStarted();
+
     const pruneRes = await logsPOST(
       makeJsonRequest("/api/logs", { action: "prune_logs", retentionDays: 7 }, { cookie: bossCookie })
     );
+    assert.equal(pruneRes.status, 200);
     assert.equal((await pruneRes.json()).ok, true);
+
+    // Reject secret-bearing override fields with 400 and ensure zero persistence in jobs.db
+    for (const secretKey of ["password", "apiKey", "authorization"] as const) {
+      const secretOverrideRes = await logsPOST(
+        makeJsonRequest(
+          "/api/logs",
+          {
+            action: "backfill_opensearch",
+            override: {
+              url: "http://127.0.0.1:9200",
+              [secretKey]: "inline-secret-must-fail",
+            },
+          },
+          { cookie: bossCookie }
+        )
+      );
+      assert.equal(secretOverrideRes.status, 400);
+    }
+    assert.equal(
+      listJobs({ type: "logs.backfill", limit: 20 }).some((j) =>
+        JSON.stringify(j.payload).includes("inline-secret-must-fail")
+      ),
+      false
+    );
+
+    // Re-enable captureClientErrors before testing client_error traceId sanitization
+    await adminPOST(
+      makeJsonRequest("/api/admin", { action: "update_global_logging", logging: { captureClientErrors: true } }, { cookie: bossCookie })
+    );
+
+    const ceSanitized = await logsPOST(
+      makeJsonRequest(
+        "/api/logs",
+        {
+          action: "client_error",
+          traceId: "bad trace\n" + "x".repeat(200),
+          event: "ui.err",
+          error: "boom",
+        },
+        {
+          cookie: bossCookie,
+          headers: { "x-heimdall-trace-id": "bad header! " + "y".repeat(200) },
+        }
+      )
+    );
+    assert.equal(ceSanitized.status, 200);
+    const ceJson = await ceSanitized.json();
+    assert.equal(ceJson.ignored, undefined);
+    assert.match(String(ceJson.traceId || ""), /^tr_/);
+
+    // Stub OpenSearch HTTP client so async and sync backfill never touch real network
+    fetchStub?.restore();
+    const origHttpForBackfill = http.request;
+    let templateGate: Promise<void> | null = null;
+
+    (http as unknown as { request: typeof http.request }).request = ((...args: unknown[]) => {
+      const first = args[0] as string | URL | http.RequestOptions;
+      const second = args[1];
+      const third = args[2];
+      const cb = (typeof second === "function" ? second : third) as
+        | ((res: http.IncomingMessage) => void)
+        | undefined;
+      const opts = (
+        typeof second === "object" && second !== null
+          ? second
+          : typeof first === "object" && !(first instanceof URL)
+            ? first
+            : {}
+      ) as http.RequestOptions;
+      const reqPath =
+        typeof first === "string"
+          ? new URL(first).pathname
+          : first instanceof URL
+            ? first.pathname
+            : String(opts.path || "");
+      const reqEmitter = new EventEmitter() as EventEmitter & {
+        setTimeout: () => typeof reqEmitter;
+        write: () => boolean;
+        end: () => typeof reqEmitter;
+        destroy: () => typeof reqEmitter;
+      };
+      reqEmitter.setTimeout = () => reqEmitter;
+      reqEmitter.write = () => true;
+      reqEmitter.destroy = () => reqEmitter;
+      reqEmitter.end = () => {
+        const emitResponse = () => {
+          const resEmitter = new EventEmitter() as http.IncomingMessage;
+          resEmitter.statusCode = 200;
+          const body = reqPath.includes("_index_template")
+            ? JSON.stringify({ acknowledged: true })
+            : reqPath.includes("_bulk")
+              ? JSON.stringify({ errors: false, items: [] })
+              : JSON.stringify({ ok: true });
+          cb?.(resEmitter);
+          resEmitter.emit("data", Buffer.from(body, "utf8"));
+          resEmitter.emit("end");
+        };
+        if (reqPath.includes("_index_template") && templateGate) {
+          void templateGate.then(emitResponse);
+        } else {
+          queueMicrotask(emitResponse);
+        }
+        return reqEmitter;
+      };
+      return reqEmitter as unknown as http.ClientRequest;
+    }) as typeof http.request;
+
+    try {
+      // Default backfill_opensearch is async 202
+      const defaultBackfillRes = await logsPOST(
+        makeJsonRequest(
+          "/api/logs",
+          {
+            action: "backfill_opensearch",
+            override: { url: "http://127.0.0.1:9200", indexPrefix: "heimdall-logs", authType: "none" },
+          },
+          { cookie: bossCookie }
+        )
+      );
+      assert.equal(defaultBackfillRes.status, 202);
+      const defaultBfJson = await defaultBackfillRes.json();
+      assert.equal(defaultBfJson.ok, true);
+      assert.equal(defaultBfJson.async, true);
+      assert.equal(defaultBfJson.deduplicated, false);
+      assert.equal(defaultBfJson.queueJob.type, "logs.backfill");
+      await waitForJob(defaultBfJson.queueJob.id, { timeoutMs: 10_000 });
+
+      // Explicit async: true remains 202
+      const asyncBackfillRes = await logsPOST(
+        makeJsonRequest(
+          "/api/logs",
+          {
+            action: "backfill_opensearch",
+            date: "2026-12-17",
+            async: true,
+            override: { url: "http://127.0.0.1:9200", indexPrefix: "heimdall-logs", authType: "none" },
+          },
+          { cookie: bossCookie }
+        )
+      );
+      assert.equal(asyncBackfillRes.status, 202);
+      const asyncBfJson = await asyncBackfillRes.json();
+      assert.equal(asyncBfJson.async, true);
+      assert.equal(asyncBfJson.queueJob.type, "logs.backfill");
+      await waitForJob(asyncBfJson.queueJob.id, { timeoutMs: 10_000 });
+
+      // Explicit sync: true returns 200 with indexed/failed counts
+      const syncBackfillRes = await logsPOST(
+        makeJsonRequest(
+          "/api/logs",
+          {
+            action: "backfill_opensearch",
+            sync: true,
+            override: { url: "http://127.0.0.1:9200", indexPrefix: "heimdall-logs", authType: "none" },
+          },
+          { cookie: bossCookie }
+        )
+      );
+      assert.equal(syncBackfillRes.status, 200);
+      const syncBfJson = await syncBackfillRes.json();
+      assert.equal(syncBfJson.ok, true);
+      assert.equal(typeof syncBfJson.indexed, "number");
+      assert.equal(typeof syncBfJson.failed, "number");
+
+      // Active backfill deduplicates by logs:backfill:<date>
+      let resolveGate!: () => void;
+      templateGate = new Promise<void>((resolve) => {
+        resolveGate = resolve;
+      });
+      let dedupJobId = "";
+      try {
+        const firstQueuedRes = await logsPOST(
+          makeJsonRequest(
+            "/api/logs",
+            {
+              action: "backfill_opensearch",
+              date: "2026-12-16",
+              override: { url: "http://127.0.0.1:9200", indexPrefix: "heimdall-logs", authType: "none" },
+            },
+            { cookie: bossCookie }
+          )
+        );
+        assert.equal(firstQueuedRes.status, 202);
+        const firstJson = await firstQueuedRes.json();
+        assert.equal(firstJson.deduplicated, false);
+        assert.equal(firstJson.queueJob.type, "logs.backfill");
+        dedupJobId = firstJson.queueJob.id;
+
+        const dupQueuedRes = await logsPOST(
+          makeJsonRequest(
+            "/api/logs",
+            {
+              action: "backfill_opensearch",
+              date: "2026-12-16",
+              override: { url: "http://127.0.0.1:9200", indexPrefix: "heimdall-logs", authType: "none" },
+            },
+            { cookie: bossCookie }
+          )
+        );
+        assert.equal(dupQueuedRes.status, 202);
+        const dupJson = await dupQueuedRes.json();
+        assert.equal(dupJson.deduplicated, true);
+        assert.equal(dupJson.queueJob.id, dedupJobId);
+      } finally {
+        resolveGate();
+        templateGate = null;
+      }
+      if (dedupJobId) {
+        await waitForJob(dedupJobId, { timeoutMs: 10_000 });
+      }
+    } finally {
+      (http as unknown as { request: typeof http.request }).request = origHttpForBackfill;
+    }
+
     assert.equal(
       (await logsPOST(makeJsonRequest("/api/logs", { action: "unknown_action" }, { cookie: bossCookie }))).status,
       400
     );
+    void getJobsDb;
   });
 });

@@ -5,6 +5,10 @@ import path from "node:path";
 import { createTestWorkspace, jsonResponse, stubFetch, type TestWorkspace } from "../helpers/env";
 import { makeGarment, makeValidPng } from "../helpers/fixtures";
 import { createUser } from "@/lib/auth";
+import {
+  handleAntigravityBakeJob,
+  reconcileAntigravityBakeJob,
+} from "@/lib/antigravity-bridge";
 import { buildBakeQueueItem, queueOutfitForBake } from "@/lib/bake-queue";
 import {
   buildAntigravityWorkerPrompt,
@@ -27,9 +31,115 @@ import {
 } from "@/lib/antigravity-security";
 import { DEFAULT_ANTIGRAVITY_SECURITY, loadConfig, loadGlobalConfig, saveGlobalConfig } from "@/lib/config";
 import { getAllLookbooks, insertGarmentsBatch, saveLookbookEntry } from "@/lib/db";
+import {
+  enqueueJob,
+  getJob,
+  getJobsDb,
+  getJobSpoolDir,
+  hasExternalJobReconciler,
+  reconcileDueExternalJobsOnce,
+  unregisterExternalJobReconciler,
+  unregisterJobHandler,
+} from "@/lib/job-queue";
+import { registerDefaultJobHandlers } from "@/lib/job-handlers";
 import { getMediaStore } from "@/lib/media-store";
 import { runWithTenant } from "@/lib/tenant-context";
 import type { AuthUser } from "@/lib/types";
+
+describe("antigravity jobs.db migration and external reconciler", () => {
+  let ws: TestWorkspace;
+  let admin: AuthUser;
+  let fetchStub: ReturnType<typeof stubFetch> | null = null;
+
+  beforeEach(() => {
+    ws = createTestWorkspace();
+    admin = createUser({
+      slug: "boss",
+      displayName: "Boss",
+      password: "BossPassword!2026",
+      role: "admin",
+      dailyRenderQuota: 10,
+    });
+    ws.setEnv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:41999");
+    ws.setEnv("ANTIGRAVITY_CSRF_TOKEN", "csrf_ag_p4");
+  });
+
+  afterEach(async () => {
+    fetchStub?.restore();
+    fetchStub = null;
+    unregisterJobHandler("antigravity.bake");
+    unregisterExternalJobReconciler("antigravity.bake");
+    await ws.cleanup();
+  });
+
+  it("migrates legacy antigravity_jobs.json into jobs.db once and reconciles grace windows + HD-013 fields", async () => {
+    const legacyPath = path.join(ws.dataDir, "users", admin.slug, "antigravity_jobs.json");
+    const createdOld = new Date(Date.now() - 120_000).toISOString();
+    fs.mkdirSync(path.dirname(legacyPath), { recursive: true });
+    fs.writeFileSync(
+      legacyPath,
+      JSON.stringify([
+        {
+          jobId: "ag_legacy_1",
+          conversationId: "conv_legacy_1",
+          mode: "direct_single",
+          title: "Legacy Bake",
+          signatureHashes: ["hashleg1234"],
+          completedHashes: [],
+          items: [{ signatureHash: "hashleg1234", semanticKey: "top:white", title: "White Shirt", garmentIds: [] }],
+          replaceExisting: true,
+          rotationSalt: "salt_42",
+          status: "running",
+          runState: "RUN_STATE_RUNNING",
+          createdAt: createdOld,
+          updatedAt: createdOld,
+        },
+      ])
+    );
+
+    const loaded = runWithTenant(admin, () => loadAntigravityJobs());
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].jobId, "ag_legacy_1");
+    assert.equal(loaded[0].replaceExisting, true);
+    assert.equal(loaded[0].rotationSalt, "salt_42");
+    assert.equal(fs.existsSync(legacyPath), false);
+    assert.equal(fs.existsSync(`${legacyPath}.migrated`), true);
+
+    const row = getJob("ag_legacy_1");
+    assert.equal(row?.status, "waiting_external");
+    assert.equal(row?.externalRef, "conv_legacy_1");
+
+    // Grace window check during reconcileDueExternalJobsOnce: IDLE but within 30s idle settle -> stays waiting_external
+    registerDefaultJobHandlers();
+    assert.equal(hasExternalJobReconciler("antigravity.bake"), true);
+    fetchStub = stubFetch((url) => {
+      if (url.includes("/GetConversation")) {
+        return jsonResponse({
+          conversation: {
+            id: "conv_legacy_1",
+            state: { runState: "RUN_STATE_IDLE", updateTime: new Date().toISOString() },
+          },
+        });
+      }
+      if (url.includes("/ListConversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    getJobsDb().prepare("UPDATE jobs SET next_poll_at_ms = ? WHERE id = ?").run(Date.now() - 10, "ag_legacy_1");
+    await reconcileDueExternalJobsOnce(Date.now());
+    const afterGrace = getJob("ag_legacy_1");
+    assert.equal(afterGrace?.status, "waiting_external");
+    const jobsDuringGrace = runWithTenant(admin, () => loadAntigravityJobs());
+    assert.equal(jobsDuringGrace[0].runState, "IDLE_GRACE_WAIT");
+
+    // Direct reconcile + handleAntigravityBakeJob reference assertions
+    assert.equal(typeof handleAntigravityBakeJob, "function");
+    assert.equal(typeof reconcileAntigravityBakeJob, "function");
+    assert.equal(typeof getJobSpoolDir("ag_legacy_1"), "string");
+  });
+});
 
 describe("antigravity-security and antigravity-bridge", () => {
   let ws: TestWorkspace;

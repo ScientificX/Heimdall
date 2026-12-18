@@ -321,6 +321,7 @@ fi
 STATE_FILES=(
   "config.json"
   "seed_catalog.json"
+  # Retired legacy JSON files retained below as optional pre-migration fallback when hydrating older backups:
   "bake_queue.json"
   "antigravity_jobs.json"
   "enrichment_jobs.json"

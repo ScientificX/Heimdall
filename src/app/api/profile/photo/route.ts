@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthUser } from "@/lib/auth";
 import { loadConfig, saveConfig } from "@/lib/config";
-import { createTraceId, logError, logInfo } from "@/lib/logger";
+import { createTraceId, logError, logInfo, sanitizeTraceId } from "@/lib/logger";
 import { detectImageMagic, getMediaStore, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
 import { buildTenantMediaUrl } from "@/lib/media-url";
 import { runWithTenant } from "@/lib/tenant-context";
@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
 
   return runWithTenant(auth.user, async () => {
     const started = Date.now();
-    const traceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
+    const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id")) || createTraceId();
     try {
       const form = await req.formData();
       const file = form.get("file") as File | null;
@@ -106,7 +106,7 @@ export async function DELETE(req: NextRequest) {
   if (auth.response) return auth.response;
 
   return runWithTenant(auth.user, async () => {
-    const traceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
+    const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id")) || createTraceId();
     const store = getMediaStore();
     for (const ext of REF_EXTENSIONS) {
       try {

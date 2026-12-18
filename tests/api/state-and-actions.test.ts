@@ -24,7 +24,16 @@ import {
   insertGarmentsBatch,
   saveLookbookEntry,
 } from "@/lib/db";
-import { getJob } from "@/lib/job-queue";
+import {
+  ensureJobSchedulerStarted,
+  getJob,
+  getJobsDb,
+  importLegacyJobRecord,
+  unregisterExternalJobReconciler,
+  unregisterJobHandler,
+  waitForJob,
+} from "@/lib/job-queue";
+import { registerDefaultJobHandlers } from "@/lib/job-handlers";
 import { getMediaStore } from "@/lib/media-store";
 import { runWithTenant } from "@/lib/tenant-context";
 import type { AuthUser, Garment } from "@/lib/types";
@@ -37,8 +46,10 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
   let aliceCookie: string;
   let wardrobe: Garment[];
   let fetchStub: ReturnType<typeof stubFetch> | null = null;
+  let getConvCalls = 0;
 
   beforeEach(async () => {
+    getConvCalls = 0;
     ws = createTestWorkspace();
     boss = createUser({
       slug: "boss",
@@ -82,6 +93,13 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     )!;
 
     fetchStub = stubFetch((url) => {
+      if (url.includes("/GetConversation")) {
+        getConvCalls += 1;
+        return jsonResponse({ conversation: { id: "conv_1", state: { runState: "RUN_STATE_RUNNING" } } });
+      }
+      if (url.includes("/ListConversations")) {
+        return jsonResponse({ conversations: [] });
+      }
       if (url.includes("open-meteo.com")) {
         return jsonResponse({ error: "offline" }, 503);
       }
@@ -95,6 +113,11 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
   afterEach(async () => {
     fetchStub?.restore();
     fetchStub = null;
+    unregisterJobHandler("antigravity.bake");
+    unregisterExternalJobReconciler("antigravity.bake");
+    unregisterJobHandler("bake_queue.flush");
+    unregisterJobHandler("triptych.run");
+    unregisterJobHandler("lookbook.render");
     await ws.cleanup();
   });
 
@@ -122,12 +145,51 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     assert.equal(aliceFull.adminDirectImgenMode, undefined);
     assert.equal(aliceFull.weekPlan.length, 5);
 
-    const bossFullRes = await stateGET(makeRequest("/api/state?includeWeek=0", { cookie: bossCookie }));
+    // Seed an active waiting_external job + bridge env to prove GET /api/state reads jobs.db without calling syncAntigravityJobs GetConversation RPCs
+    ws.setEnv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:41999");
+    ws.setEnv("ANTIGRAVITY_CSRF_TOKEN", "csrf_state_tok");
+    importLegacyJobRecord({
+      id: "ag_state_read_1",
+      user: boss,
+      type: "antigravity.bake",
+      pool: "antigravity_rpc",
+      stage: "wait",
+      status: "waiting_external",
+      externalRef: "conv_state_1",
+      nextPollAtMs: Date.now() + 60_000,
+      checkpoint: {
+        bakeJob: {
+          jobId: "ag_state_read_1",
+          conversationId: "conv_state_1",
+          mode: "direct_single",
+          title: "State check",
+          signatureHashes: ["statehash1234"],
+          completedHashes: [],
+          status: "running",
+          runState: "RUN_STATE_RUNNING",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    });
+
+    const bossFullRes = await stateGET(
+      makeRequest("/api/state?includeWeek=0", {
+        cookie: bossCookie,
+        headers: { "x-heimdall-trace-id": "bad/header?val=" + "a".repeat(120) },
+      })
+    );
     assert.equal(bossFullRes.status, 200);
+    assert.equal(getConvCalls, 0);
+    assert.match(String(bossFullRes.headers.get("x-heimdall-trace-id") || ""), /^tr_/);
     const bossFull = await bossFullRes.json();
     assert.equal(bossFull.weekPlan.length, 0);
     assert.ok(bossFull.adminDirectImgenMode);
     assert.equal(bossFull.config.integrations.imageGen.baseUrl, "http://internal-proxy.local:8317");
+    assert.equal(bossFull.antigravityJobs.length, 1);
+    assert.deepEqual(bossFull.activeBakingHashes, ["statehash1234"]);
   });
 
   it("executes wardrobe, analytics, render queue, calibration, and config actions with bug characterizations", async () => {
@@ -564,7 +626,6 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     assert.equal(packAutoJson.packSummary.estimatedCredits, 1);
     const autoJob = getJob(packAutoJson.job.id)!;
     assert.equal((autoJob.checkpoint.remainingTriplets as unknown[]).length, 1);
-    const { getJobsDb } = await import("@/lib/job-queue");
     getJobsDb().prepare("UPDATE jobs SET status = 'completed' WHERE id = ?").run(autoJob.id);
 
     // 2) Explicit packMode: "singles" override -> singles
@@ -632,7 +693,10 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     assert.equal(openAiJson.packSummary.fallbackReason, "openai_chat_protocol");
     getJobsDb().prepare("UPDATE jobs SET status = 'completed' WHERE id = ?").run(openAiJson.job.id);
 
-    // 6) antigravity_direct remains unchanged (dispatches directly without triptych packing)
+    // 6) antigravity_direct remains unchanged (dispatches via jobs.db without triptych packing)
+    ws.setEnv("HEIMDALL_DISABLE_JOB_WORKER", undefined);
+    registerDefaultJobHandlers();
+    ensureJobSchedulerStarted();
     ws.setEnv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:41999");
     ws.setEnv("ANTIGRAVITY_CSRF_TOKEN", "csrf_flush_tok");
     const agFlushRes = await actionsPOST(
@@ -647,5 +711,23 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     assert.equal(agFlushJson.engine, "antigravity_direct");
     assert.equal(agFlushJson.packSummary, undefined);
     assert.equal(agFlushJson.job.signatureHashes.length, 3);
+
+    // Async antigravity_direct flush returns 202 with queueJob
+    const agAsyncRes = await actionsPOST(
+      makeJsonRequest(
+        "/api/actions",
+        {
+          action: "flush_bake_queue_to_antigravity",
+          signatureHashes: queuedHashes,
+          async: true,
+        },
+        { cookie: bossCookie }
+      )
+    );
+    assert.equal(agAsyncRes.status, 202);
+    const agAsyncJson = await agAsyncRes.json();
+    assert.equal(agAsyncJson.async, true);
+    assert.equal(agAsyncJson.queueJob.type, "antigravity.bake");
+    await waitForJob(agAsyncJson.queueJob.id, { timeoutMs: 10_000, stopOnWaitingExternal: true });
   });
 });

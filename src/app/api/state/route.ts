@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAntigravityBridgeStatus, syncAntigravityJobs } from "@/lib/antigravity-bridge";
+import { getAntigravityBridgeStatus, loadAntigravityJobs } from "@/lib/antigravity-bridge";
 import { buildCurrentUserPayload, requireAuthUser } from "@/lib/auth";
 import { getBakeQueue } from "@/lib/bake-queue";
 import {
@@ -25,7 +25,7 @@ import {
   getTodayLiveRendersCount,
 } from "@/lib/db";
 import { generateRankedOutfits, solveFiveDayWeek } from "@/lib/engine";
-import { createTraceId, logEvent } from "@/lib/logger";
+import { createTraceId, logEvent, sanitizeTraceId } from "@/lib/logger";
 import { getOpenSearchSinkStats } from "@/lib/opensearch-sink";
 import { getVisionRetagQueue } from "@/lib/retag-queue";
 import {
@@ -49,7 +49,7 @@ export async function GET(req: NextRequest) {
 
   return runWithTenant(auth.user, async () => {
     const started = Date.now();
-    const traceId = req.headers.get("x-heimdall-trace-id")?.trim() || createTraceId();
+    const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id")) || createTraceId();
     const url = new URL(req.url);
     const mode = (url.searchParams.get("mode") || "office_smart") as DayMode;
     const lockedParam = url.searchParams.get("locked") || "";
@@ -64,11 +64,24 @@ export async function GET(req: NextRequest) {
 
     const isAdmin = auth.user.role === "admin";
     const config = loadConfig();
-    const [forecasts, antigravityBridge, syncedJobs] = await Promise.all([
+    const [forecasts, antigravityBridge] = await Promise.all([
       getFiveDayCommuteForecast(),
       slimPayload || !isAdmin ? Promise.resolve(null) : getAntigravityBridgeStatus(traceId),
-      slimPayload || !isAdmin ? Promise.resolve(null) : syncAntigravityJobs(traceId),
     ]);
+    const syncedJobs =
+      slimPayload || !isAdmin
+        ? null
+        : (() => {
+            const jobs = loadAntigravityJobs();
+            const activeHashes = Array.from(
+              new Set(
+                jobs
+                  .filter((j) => j.status === "running")
+                  .flatMap((j) => j.signatureHashes.filter((h) => !j.completedHashes.includes(h)))
+              )
+            );
+            return { jobs, activeHashes };
+          })();
     const garments = getAllGarments();
     const lookbooks = getAllLookbooks();
     const affinityMap = getPairwiseAffinityMap();

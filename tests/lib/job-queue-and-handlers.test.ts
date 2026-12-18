@@ -18,25 +18,42 @@ import {
   removeBakeQueueItem,
 } from "@/lib/bake-queue";
 import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/config";
-import { getAllLookbooks, insertGarmentsBatch, saveLookbookEntry } from "@/lib/db";
+import {
+  getAllGarments,
+  getAllLookbooks,
+  insertGarmentsBatch,
+  saveLookbookEntry,
+} from "@/lib/db";
+import {
+  createEnrichmentBatchRecord,
+  getEnrichmentJob,
+  handleEnrichmentImportJob,
+} from "@/lib/enrichment-jobs";
 import {
   handleBakeQueueFlushJob,
+  handleLogsBackfillJob,
+  handleLogsPruneJob,
   handleLookbookRenderJob,
+  handleUploadSingleJob,
   registerDefaultJobHandlers,
 } from "@/lib/job-handlers";
 import {
   assertSpoolBudget,
+  cancelJob,
+  claimNextJobForPool,
   cleanupSpoolDir,
   enqueueAndWait,
   enqueueJob,
   FatalJobError,
   findMissingSpoolPaths,
+  generateJobId,
   getJob,
   getJobsDb,
   getJobSpoolDir,
   getPoolStats,
   getSpoolUsageBytes,
   getUploadSpoolDir,
+  hasExternalJobReconciler,
   hasJobHandler,
   JOB_ID_RE,
   JOB_POOLS,
@@ -46,27 +63,43 @@ import {
   listJobs,
   PauseJobError,
   pruneTerminalJobsAndSpools,
+  reconcileDueExternalJobsOnce,
   recoverStaleRunningJobs,
+  registerExternalJobReconciler,
   registerJobHandler,
   resolveSpoolRelPath,
   resumeJob,
   retryJob,
+  shutdownJobScheduler,
   toPublicJobSummary,
   toSpoolRelPath,
+  unregisterExternalJobReconciler,
   unregisterJobHandler,
   waitForJob,
-  cancelJob,
+  type ExternalJobReconcilerContext,
   type JobHandlerContext,
 } from "@/lib/job-queue";
 import { getMediaStore } from "@/lib/media-store";
+import {
+  enqueueRetagItems,
+  getVisionRetagQueue,
+  handleRetagBatchJob,
+} from "@/lib/retag-queue";
+import {
+  formatLogBackfillJobOutcome,
+  formatLogBackfillQueuedNotice,
+  isActiveJobStatus,
+  isTerminalOrPausedJobStatus,
+} from "../../src/lib/log-backfill-format";
 import { runWithTenant } from "@/lib/tenant-context";
-import type { AuthUser } from "@/lib/types";
+import type { AuthUser, PublicJobSummary } from "@/lib/types";
 
 describe("job-queue, job-handlers, and bake-queue", () => {
   let ws: TestWorkspace;
   let alice: AuthUser;
   let bob: AuthUser;
   const customHandlers: string[] = [];
+  const customReconcilers: string[] = [];
 
   function registerTempHandler(
     type: string,
@@ -74,6 +107,16 @@ describe("job-queue, job-handlers, and bake-queue", () => {
   ) {
     customHandlers.push(type);
     registerJobHandler(type, fn);
+  }
+
+  function registerTempReconciler(
+    type: string,
+    fn: (
+      ctx: ExternalJobReconcilerContext
+    ) => ReturnType<Parameters<typeof registerExternalJobReconciler>[1]>
+  ) {
+    customReconcilers.push(type);
+    registerExternalJobReconciler(type, fn);
   }
 
   beforeEach(() => {
@@ -98,9 +141,22 @@ describe("job-queue, job-handlers, and bake-queue", () => {
     for (const t of customHandlers.splice(0)) {
       unregisterJobHandler(t);
     }
+    for (const t of customReconcilers.splice(0)) {
+      unregisterExternalJobReconciler(t);
+    }
     unregisterJobHandler("lookbook.render");
     unregisterJobHandler("bake_queue.flush");
     unregisterJobHandler("triptych.run");
+    unregisterJobHandler("enrichment.import");
+    unregisterJobHandler("enrichment.retag");
+    unregisterJobHandler("enrichment.transform_item");
+    unregisterJobHandler("enrichment.commit");
+    unregisterJobHandler("retag.batch");
+    unregisterJobHandler("upload.single");
+    unregisterJobHandler("antigravity.bake");
+    unregisterExternalJobReconciler("antigravity.bake");
+    unregisterJobHandler("logs.backfill");
+    unregisterJobHandler("logs.prune");
     await ws.cleanup();
   });
 
@@ -931,5 +987,955 @@ describe("job-queue, job-handlers, and bake-queue", () => {
         fetchStub.restore();
       }
     });
+  });
+
+  const TINY_PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const TINY_PNG = Buffer.from(TINY_PNG_B64, "base64");
+
+  function makeCtx(jobId: string, user: AuthUser): JobHandlerContext {
+    const job = getJob(jobId)!;
+    return {
+      job,
+      user,
+      spoolDir: getJobSpoolDir(jobId),
+      updateProgress: () => {},
+      updateCheckpoint: () => {},
+      isCancelRequested: () => Boolean(getJob(jobId)?.cancelRequested),
+    };
+  }
+
+  it("enrichment.import stage-hops normalize -> segment (1-2 items/claim), deletes upload spool, and yields to priority-100 cv_sidecar jobs", async () => {
+    const prevWorkerUrl = process.env.HEIMDALL_ENRICHMENT_WORKER_URL;
+    process.env.HEIMDALL_ENRICHMENT_WORKER_URL = "http://127.0.0.1:9999";
+    const fetchStub = stubFetch(async (url) => {
+      if (url.endsWith("/normalize-batch")) {
+        return jsonResponse({
+          ok: true,
+          totalItems: 3,
+          items: [
+            {
+              itemId: "item_1",
+              originalFilename: "a.png",
+              sheetIndex: 0,
+              cellLabel: "#01",
+              capturedAtIso: null,
+              deltaFromPrevSec: null,
+              width: 100,
+              height: 100,
+              cardWebpBase64: TINY_PNG_B64,
+            },
+            {
+              itemId: "item_2",
+              originalFilename: "b.png",
+              sheetIndex: 0,
+              cellLabel: "#02",
+              capturedAtIso: null,
+              deltaFromPrevSec: null,
+              width: 100,
+              height: 100,
+              cardWebpBase64: TINY_PNG_B64,
+            },
+            {
+              itemId: "item_3",
+              originalFilename: "c.png",
+              sheetIndex: 0,
+              cellLabel: "#03",
+              capturedAtIso: null,
+              deltaFromPrevSec: null,
+              width: 100,
+              height: 100,
+              cardWebpBase64: TINY_PNG_B64,
+            },
+          ],
+          sheets: [
+            {
+              sheetIndex: 0,
+              width: 300,
+              height: 300,
+              cellLabels: ["#01", "#02", "#03"],
+              itemIds: ["item_1", "item_2", "item_3"],
+              jpegBase64: TINY_PNG_B64,
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/segment-and-oklch")) {
+        return jsonResponse({
+          ok: true,
+          segmented: true,
+          segmentationMethod: "onnx",
+          fgRatio: 0.45,
+          cardWidth: 100,
+          cardHeight: 100,
+          cutoutWidth: 100,
+          cutoutHeight: 100,
+          cardWebpBase64: TINY_PNG_B64,
+          cutoutWebpBase64: TINY_PNG_B64,
+          dominantHex: "#1E293B",
+          oklch: { L: 0.28, C: 0.04, H: 250 },
+          undertone: "cool",
+          value: "dark",
+          swatches: [],
+          suggestedColorFamily: "navy",
+          suggestedPrimaryColor: "Navy",
+        });
+      }
+      return jsonResponse({ ok: false }, 404);
+    });
+
+    try {
+      await runWithTenant(alice, async () => {
+        const jobId = generateJobId();
+        const spoolDir = getUploadSpoolDir(jobId);
+        fs.mkdirSync(spoolDir, { recursive: true });
+        const paths = ["a.png", "b.png", "c.png"].map((name) => {
+          const abs = path.join(spoolDir, name);
+          fs.writeFileSync(abs, TINY_PNG);
+          return { name, relPath: toSpoolRelPath(abs), mimeType: "image/png" };
+        });
+        const manifestAbs = path.join(spoolDir, "manifest.json");
+        fs.writeFileSync(manifestAbs, JSON.stringify({ kind: "files", files: paths }), "utf8");
+        const manifestRel = toSpoolRelPath(manifestAbs);
+
+        const batch = createEnrichmentBatchRecord({
+          userSlug: alice.slug,
+          stylePack: "menswear",
+          status: "queued",
+          enableVlmTagging: false,
+          segMethod: "auto",
+          totalItems: 3,
+        });
+
+        enqueueJob({
+          id: jobId,
+          user: alice,
+          type: "enrichment.import",
+          pool: "cv_sidecar",
+          stage: "normalize",
+          priority: 50,
+          maxAttempts: 2,
+          idempotencyKey: `enr-import:${batch.jobId}`,
+          payload: { batchId: batch.jobId },
+          checkpoint: {
+            batchId: batch.jobId,
+            uploadSpool: { manifestRelPath: manifestRel, fileRelPaths: paths.map((p) => p.relPath) },
+          },
+        });
+
+        const claimNorm = claimNextJobForPool("cv_sidecar");
+        assert.equal(claimNorm?.id, jobId);
+        const normOutcome = await handleEnrichmentImportJob(makeCtx(jobId, alice));
+        assert.equal(normOutcome.outcome, "requeue");
+        assert.equal(normOutcome.stage, "segment");
+        assert.equal(fs.existsSync(spoolDir), false);
+        assert.deepEqual(
+          findMissingSpoolPaths({ batchId: batch.jobId }, normOutcome.checkpoint || {}),
+          []
+        );
+
+        // Simulate requeue into DB at segment stage and enqueue priority-100 preemption job
+        const db = getJobsDb();
+        db.prepare(
+          "UPDATE jobs SET status = 'queued', stage = 'segment', pool = 'cv_sidecar', checkpoint_json = ?, lease_owner = NULL, lease_expires_at_ms = NULL WHERE id = ?"
+        ).run(JSON.stringify(normOutcome.checkpoint || {}), jobId);
+
+        const urgentId = generateJobId();
+        enqueueJob({
+          id: urgentId,
+          user: alice,
+          type: "enrichment.transform_item",
+          pool: "cv_sidecar",
+          stage: "transform",
+          priority: 100,
+          maxAttempts: 1,
+          payload: { batchId: batch.jobId, itemId: "item_1", deltaCw: 90 },
+        });
+
+        const preemptiveClaim = claimNextJobForPool("cv_sidecar");
+        assert.equal(preemptiveClaim?.id, urgentId);
+        db.prepare("UPDATE jobs SET status = 'completed' WHERE id = ?").run(urgentId);
+
+        // First segment claim processes only 1-2 items, yielding before completion
+        const segClaim1 = claimNextJobForPool("cv_sidecar");
+        assert.equal(segClaim1?.id, jobId);
+        const segOutcome1 = await handleEnrichmentImportJob(makeCtx(jobId, alice));
+        assert.equal(segOutcome1.outcome, "requeue");
+        assert.equal(segOutcome1.stage, "segment");
+
+        // Second segment claim finishes remaining item
+        db.prepare(
+          "UPDATE jobs SET status = 'queued', stage = 'segment', checkpoint_json = ?, lease_owner = NULL, lease_expires_at_ms = NULL WHERE id = ?"
+        ).run(JSON.stringify(segOutcome1.checkpoint || {}), jobId);
+        const segClaim2 = claimNextJobForPool("cv_sidecar");
+        assert.equal(segClaim2?.id, jobId);
+        const segOutcome2 = await handleEnrichmentImportJob(makeCtx(jobId, alice));
+        assert.equal(segOutcome2.outcome, "completed");
+
+        const doneBatch = getEnrichmentJob(batch.jobId);
+        assert.equal(doneBatch?.status, "awaiting_review");
+        assert.equal(doneBatch?.items.length, 3);
+        assert.equal(doneBatch?.items.every((it) => it.cardRotated), true);
+
+        // Recover check ensures no false SPOOL_MISSING
+        db.prepare(
+          "UPDATE jobs SET status = 'completed', checkpoint_json = ? WHERE id = ?"
+        ).run(JSON.stringify(segOutcome2.checkpoint || {}), jobId);
+        recoverStaleRunningJobs({ isBoot: false });
+        assert.equal(getJob(jobId)?.errorCode ?? null, null);
+      });
+    } finally {
+      fetchStub.restore();
+      if (prevWorkerUrl === undefined) delete process.env.HEIMDALL_ENRICHMENT_WORKER_URL;
+      else process.env.HEIMDALL_ENRICHMENT_WORKER_URL = prevWorkerUrl;
+    }
+  });
+
+  it("upload.single segments when worker is up and gracefully falls back when worker is down", async () => {
+    const prevWorkerUrl = process.env.HEIMDALL_ENRICHMENT_WORKER_URL;
+    process.env.HEIMDALL_ENRICHMENT_WORKER_URL = "http://127.0.0.1:9999";
+    const fetchStub = stubFetch(async (url) => {
+      if (url.endsWith("/segment-and-oklch")) {
+        return jsonResponse({
+          ok: true,
+          segmented: true,
+          segmentationMethod: "onnx",
+          fgRatio: 0.5,
+          cardWidth: 100,
+          cardHeight: 100,
+          cutoutWidth: 100,
+          cutoutHeight: 100,
+          cardWebpBase64: TINY_PNG_B64,
+          cutoutWebpBase64: TINY_PNG_B64,
+          dominantHex: "#FFFFFF",
+          oklch: { L: 0.96, C: 0.01, H: 90 },
+          undertone: "neutral",
+          value: "light",
+          swatches: [],
+          suggestedColorFamily: "white",
+          suggestedPrimaryColor: "White",
+        });
+      }
+      return jsonResponse({ ok: false }, 500);
+    });
+
+    try {
+      await runWithTenant(alice, async () => {
+        // Worker UP (segment directly)
+        const upJobId = generateJobId();
+        const upSpool = getUploadSpoolDir(upJobId);
+        fs.mkdirSync(upSpool, { recursive: true });
+        const upAbs = path.join(upSpool, "upload.png");
+        fs.writeFileSync(upAbs, TINY_PNG);
+        enqueueJob({
+          id: upJobId,
+          user: alice,
+          type: "upload.single",
+          pool: "cv_sidecar",
+          stage: "segment",
+          priority: 100,
+          maxAttempts: 1,
+          payload: {
+            originalFilename: "oxford.png",
+            detectedExt: "png",
+            detectedMime: "image/png",
+            name: "White Oxford",
+            category: "shirt",
+            subcategory: "oxford_shirt",
+            colorFamily: "white",
+            autoTag: false,
+            runCutout: true,
+          },
+          checkpoint: { uploadSpool: { relPath: toSpoolRelPath(upAbs) } },
+        });
+        const upOutcome = await handleUploadSingleJob(makeCtx(upJobId, alice));
+        assert.equal(upOutcome.outcome, "completed");
+        assert.equal(fs.existsSync(upSpool), false);
+        assert.equal((upOutcome.result as { segmented?: boolean })?.segmented, true);
+      });
+    } finally {
+      fetchStub.restore();
+    }
+
+    // Worker DOWN + autoTag fallback queues retag_queue entry and cleans spool
+    const downStub = stubFetch(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    try {
+      await runWithTenant(alice, async () => {
+        const downJobId = generateJobId();
+        const downSpool = getUploadSpoolDir(downJobId);
+        fs.mkdirSync(downSpool, { recursive: true });
+        const downAbs = path.join(downSpool, "upload.png");
+        fs.writeFileSync(downAbs, TINY_PNG);
+        enqueueJob({
+          id: downJobId,
+          user: alice,
+          type: "upload.single",
+          pool: "vlm_tagger",
+          stage: "tag",
+          priority: 100,
+          maxAttempts: 1,
+          payload: {
+            originalFilename: "navy-chino.png",
+            detectedExt: "png",
+            detectedMime: "image/png",
+            autoTag: true,
+            runCutout: true,
+          },
+          checkpoint: { uploadSpool: { relPath: toSpoolRelPath(downAbs) } },
+        });
+
+        const tagStep = await handleUploadSingleJob(makeCtx(downJobId, alice));
+        assert.equal(tagStep.outcome, "requeue");
+        assert.equal(tagStep.stage, "segment");
+
+        const db = getJobsDb();
+        db.prepare(
+          "UPDATE jobs SET stage = 'segment', pool = 'cv_sidecar', checkpoint_json = ? WHERE id = ?"
+        ).run(JSON.stringify(tagStep.checkpoint || {}), downJobId);
+
+        const segStep = await handleUploadSingleJob(makeCtx(downJobId, alice));
+        assert.equal(segStep.outcome, "completed");
+        assert.equal(fs.existsSync(downSpool), false);
+        assert.equal((segStep.result as { segmented?: boolean })?.segmented, false);
+        assert.equal((segStep.result as { autoTagged?: boolean })?.autoTagged, false);
+
+        const garments = getAllGarments();
+        assert.equal(garments.length, 2);
+        const retag = getVisionRetagQueue(alice.slug);
+        assert.equal(retag.items.length, 1);
+      });
+    } finally {
+      downStub.restore();
+      if (prevWorkerUrl === undefined) delete process.env.HEIMDALL_ENRICHMENT_WORKER_URL;
+      else process.env.HEIMDALL_ENRICHMENT_WORKER_URL = prevWorkerUrl;
+    }
+  });
+
+  it("retag.batch processes 10 queued items as 9 + 1 checkpointed ticks and updates garments cleanly", async () => {
+    const prevWorkerUrl = process.env.HEIMDALL_ENRICHMENT_WORKER_URL;
+    process.env.HEIMDALL_ENRICHMENT_WORKER_URL = "http://127.0.0.1:9999";
+    saveSystemSecretField("geminiApiKey", "test-gemini-key");
+    const gCfg = loadGlobalConfig();
+    saveGlobalConfig({
+      integrations: {
+        ...gCfg.integrations,
+        imageGen: {
+          ...gCfg.integrations.imageGen,
+          provider: "gemini_direct",
+        },
+      },
+    });
+
+    let normalizeCalls = 0;
+    const fetchStub = stubFetch(async (url, init) => {
+      if (url.endsWith("/normalize-batch")) {
+        const formData = init?.body as FormData | undefined;
+        assert.equal(formData?.get("preserve_order"), "true");
+        normalizeCalls += 1;
+        const count = 9;
+        const items = Array.from({ length: count }, (_, idx) => ({
+          itemId: `norm_${idx}`,
+          originalFilename: `${String(idx + 1).padStart(2, "0")}_garment_${idx}.png`,
+          sheetIndex: 0,
+          cellLabel: `#${String(idx + 1).padStart(2, "0")}`,
+          capturedAtIso: null,
+          deltaFromPrevSec: null,
+          width: 100,
+          height: 100,
+          cardWebpBase64: TINY_PNG_B64,
+        }));
+        return jsonResponse({
+          ok: true,
+          totalItems: count,
+          items,
+          sheets: [
+            {
+              sheetIndex: 0,
+              width: 300,
+              height: 300,
+              cellLabels: items.map((i) => i.cellLabel),
+              itemIds: items.map((i) => i.itemId),
+              jpegBase64: TINY_PNG_B64,
+            },
+          ],
+        });
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        const bodyObj = JSON.parse(String(init?.body || "{}")) as {
+          contents?: Array<{ parts?: Array<{ text?: string }> }>;
+        };
+        const promptText = bodyObj.contents?.[0]?.parts?.find((p) => typeof p.text === "string")?.text || "";
+        const isSheet = promptText.includes("contact sheet");
+        if (isSheet) {
+          const tags = Array.from({ length: 9 }, (_, idx) => ({
+            cellLabel: `#${String(idx + 1).padStart(2, "0")}`,
+            name: `Retagged Shirt ${idx + 1}`,
+            category: "shirt",
+            subcategory: "oxford_shirt",
+            colorFamily: "light_blue",
+            primaryColor: "Sky Blue",
+            pattern: "solid",
+            fabric: "cotton_oxford",
+            fitSilhouette: "regular_tailored",
+            sleeveType: "long",
+            collarType: "button_down",
+            careLevel: "low_crease",
+            careTrack: "shirt",
+            formality: 3,
+            warmth: 2,
+            rainSafe: true,
+            suede: false,
+            officeFriendly: true,
+          }));
+          return jsonResponse({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(tags) }] } }],
+          });
+        }
+        return jsonResponse({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      name: "Retagged Shirt 10",
+                      category: "shirt",
+                      subcategory: "oxford_shirt",
+                      colorFamily: "light_blue",
+                      primaryColor: "Sky Blue",
+                      pattern: "solid",
+                      fabric: "cotton_oxford",
+                      fitSilhouette: "regular_tailored",
+                      sleeveType: "long",
+                      collarType: "button_down",
+                      careLevel: "low_crease",
+                      careTrack: "shirt",
+                      formality: 3,
+                      warmth: 2,
+                      rainSafe: true,
+                      suede: false,
+                      officeFriendly: true,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ ok: false }, 404);
+    });
+
+    try {
+      await runWithTenant(alice, async () => {
+        const garments = Array.from({ length: 10 }, (_, idx) =>
+          makeGarment({
+            id: `g_rt_${idx}`,
+            name: `Old Garment ${idx}`,
+            category: "shirt",
+            subcategory: "dress_shirt",
+            primaryColor: "White",
+            colorFamily: "white",
+            wearsSinceWash: 4,
+            totalWears: 12,
+            costEur: 85,
+            cardImage: `/api/media/garments/cards/rt_${idx}.png`,
+            cutoutImage: `/api/media/garments/cutouts/rt_${idx}.png`,
+          })
+        );
+        insertGarmentsBatch(garments);
+
+        const mediaRoot = path.join(ws.dataDir, "users", alice.slug, "garments", "cards");
+        fs.mkdirSync(mediaRoot, { recursive: true });
+        for (let idx = 0; idx < 10; idx += 1) {
+          fs.writeFileSync(path.join(mediaRoot, `rt_${idx}.png`), TINY_PNG);
+        }
+
+        await enqueueRetagItems(
+          alice.slug,
+          garments.map((g) => ({
+            targetType: "committed_garment" as const,
+            garmentId: g.id,
+            name: g.name,
+            currentCategory: g.category,
+            currentSubcategory: g.subcategory,
+            cardImage: g.cardImage,
+            reason: "fallback_test",
+          }))
+        );
+
+        const retagJobId = generateJobId();
+        enqueueJob({
+          id: retagJobId,
+          user: alice,
+          type: "retag.batch",
+          pool: "cv_sidecar",
+          stage: "prep",
+          priority: 40,
+          maxAttempts: 2,
+          idempotencyKey: "retag:batch",
+          payload: { scope: "fallback_queue" },
+          checkpoint: { scope: "fallback_queue", tick: 0 },
+        });
+
+        const db = getJobsDb();
+        // Tick 1 (9 items): prep -> tag
+        const prep1 = await handleRetagBatchJob(makeCtx(retagJobId, alice));
+        assert.equal(prep1.outcome, "requeue");
+        assert.equal(prep1.stage, "tag");
+        db.prepare(
+          "UPDATE jobs SET stage = 'tag', pool = 'vlm_tagger', checkpoint_json = ? WHERE id = ?"
+        ).run(JSON.stringify(prep1.checkpoint || {}), retagJobId);
+        const tag1 = await handleRetagBatchJob(makeCtx(retagJobId, alice));
+        assert.equal(tag1.outcome, "requeue");
+        assert.equal(tag1.stage, "prep");
+
+        // Tick 2 (1 remaining item): prep -> tag -> completed
+        db.prepare(
+          "UPDATE jobs SET stage = 'prep', pool = 'cv_sidecar', checkpoint_json = ? WHERE id = ?"
+        ).run(JSON.stringify(tag1.checkpoint || {}), retagJobId);
+        const prep2 = await handleRetagBatchJob(makeCtx(retagJobId, alice));
+        assert.equal(prep2.outcome, "requeue");
+        assert.equal(prep2.stage, "tag");
+        db.prepare(
+          "UPDATE jobs SET stage = 'tag', pool = 'vlm_tagger', checkpoint_json = ? WHERE id = ?"
+        ).run(JSON.stringify(prep2.checkpoint || {}), retagJobId);
+        const tag2 = await handleRetagBatchJob(makeCtx(retagJobId, alice));
+        assert.equal(tag2.outcome, "completed");
+
+        cleanupSpoolDir(retagJobId, "jobs");
+        assert.equal(normalizeCalls, 1);
+        assert.equal(fs.existsSync(getJobSpoolDir(retagJobId)), false);
+        assert.equal(getVisionRetagQueue(alice.slug).items.length, 0);
+        const updatedGarments = getAllGarments();
+        assert.equal(updatedGarments.every((g) => g.colorFamily === "light_blue"), true);
+        // Preserved wear counts/cost
+        assert.equal(updatedGarments.every((g) => g.totalWears === 12 && g.wearsSinceWash === 4), true);
+      });
+    } finally {
+      fetchStub.restore();
+      if (prevWorkerUrl === undefined) delete process.env.HEIMDALL_ENRICHMENT_WORKER_URL;
+      else process.env.HEIMDALL_ENRICHMENT_WORKER_URL = prevWorkerUrl;
+    }
+  });
+
+  it("wakes stopOnWaitingExternal waiters without dropping normal completion waiters", async () => {
+    await ws.cleanup();
+    ws = createTestWorkspace({ enableJobWorker: true });
+    alice = createUser({
+      slug: "alice",
+      displayName: "Alice",
+      password: "Password!2026",
+      role: "member",
+      dailyRenderQuota: 5,
+    });
+
+    registerTempHandler("ext.wait_test", async () => ({
+      outcome: "waiting_external",
+      externalRef: "ext_123",
+      nextPollAtMs: Date.now() + 60_000,
+      result: { dispatched: true },
+    }));
+
+    const { job } = enqueueJob({
+      user: alice,
+      type: "ext.wait_test",
+      pool: "antigravity_rpc",
+      stage: "dispatch",
+    });
+
+    const regularWait = waitForJob(job.id, { timeoutMs: 10_000 });
+    const dispatchWait = await waitForJob(job.id, {
+      timeoutMs: 10_000,
+      stopOnWaitingExternal: true,
+    });
+    assert.equal(dispatchWait.status, "waiting_external");
+    assert.equal((dispatchWait.result as { dispatched?: boolean })?.dispatched, true);
+
+    registerTempReconciler("ext.wait_test", async () => ({
+      outcome: "completed",
+      result: { done: true },
+    }));
+    getJobsDb().prepare("UPDATE jobs SET next_poll_at_ms = ? WHERE id = ?").run(Date.now() - 10, job.id);
+    const reconciledCount = await reconcileDueExternalJobsOnce(Date.now());
+    assert.equal(reconciledCount, 1);
+
+    const finalJob = await regularWait;
+    assert.equal(finalJob.status, "completed");
+    assert.equal((finalJob.result as { done?: boolean })?.done, true);
+  });
+
+  it("reconcileDueExternalJobsOnce handles due/non-due filtering, concurrency guard, transitions, cancel, disabled user, and boot safety", async () => {
+    const db = getJobsDb();
+    let resolveInFlight!: () => void;
+    let enteredInFlight!: () => void;
+    const inFlightGate = new Promise<void>((r) => {
+      resolveInFlight = r;
+    });
+    const inFlightStarted = new Promise<void>((r) => {
+      enteredInFlight = r;
+    });
+    let slowCalls = 0;
+
+    registerTempReconciler("ext.matrix", async (ctx) => {
+      const mode = String(ctx.job.payload?.mode || "");
+      if (mode === "slow_cancel") {
+        slowCalls += 1;
+        enteredInFlight();
+        await inFlightGate;
+        return { outcome: "waiting_external", nextPollAtMs: Date.now() + 5_000 };
+      }
+      if (mode === "requeue_me") {
+        return {
+          outcome: "requeue",
+          stage: "follow_up",
+          pool: "io_local",
+          checkpoint: { step: 2 },
+        };
+      }
+      if (mode === "pause_me") {
+        throw new PauseJobError("External quota paused", { code: "QUOTA_PAUSED" });
+      }
+      if (mode === "fail_me") {
+        throw new FatalJobError("External fatal failure", { code: "EXT_FATAL" });
+      }
+      return { outcome: "completed", result: { ok: true } };
+    });
+
+    const now = Date.now();
+    const mkExtJob = (idSuffix: string, mode: string, dueOffsetMs: number, opts?: { credit?: boolean; user?: AuthUser }) => {
+      const targetUser = opts?.user || alice;
+      const { job } = enqueueJob({
+        user: targetUser,
+        type: "ext.matrix",
+        pool: "antigravity_rpc",
+        stage: "wait",
+        payload: { mode },
+        checkpoint: opts?.credit
+          ? { reservedCreditDate: new Date().toISOString().slice(0, 10), creditSource: "shared" }
+          : {},
+      });
+      db.prepare(
+        "UPDATE jobs SET status = 'waiting_external', external_ref = ?, next_poll_at_ms = ? WHERE id = ?"
+      ).run(`ext_${idSuffix}`, now + dueOffsetMs, job.id);
+      return job.id;
+    };
+
+    // Future non-due job should stay waiting_external untouched
+    const futureId = mkExtJob("future", "complete_me", 60_000);
+    const requeueId = mkExtJob("req", "requeue_me", -500);
+    const pauseId = mkExtJob("pause", "pause_me", -400);
+    assert.equal(tryReserveRenderCredit(alice.id, "shared", 5).reserved, true);
+    assert.equal(tryReserveRenderCredit(bob.id, "shared", 5).reserved, true);
+    const failId = mkExtJob("fail", "fail_me", -300, { credit: true });
+    const inactiveId = mkExtJob("inactive", "complete_me", -200, { credit: true, user: bob });
+    updateUserAdminFields(bob.id, { status: "disabled" });
+
+    assert.equal(hasExternalJobReconciler("ext.matrix"), true);
+    const sweepCount = await reconcileDueExternalJobsOnce(now);
+    assert.equal(sweepCount, 4);
+
+    assert.equal(getJob(futureId)?.status, "waiting_external");
+    assert.equal(getJob(requeueId)?.status, "queued");
+    assert.equal(getJob(requeueId)?.stage, "follow_up");
+    assert.equal(getJob(requeueId)?.pool, "io_local");
+    assert.equal(getJob(pauseId)?.status, "paused");
+    assert.equal(getJob(failId)?.status, "failed");
+    assert.equal(getJob(failId)?.errorCode, "EXT_FATAL");
+    assert.equal(getJob(inactiveId)?.status, "cancelled");
+    assert.equal(getJob(inactiveId)?.errorCode, "USER_INACTIVE");
+    // Credits reserved for failId and inactiveId should be refunded cleanly
+    assert.equal(getTodayRenderUsage(alice.id).sharedCount, 0);
+    assert.equal(getTodayRenderUsage(bob.id).sharedCount, 0);
+
+    // Boot recovery leaves future waiting_external intact
+    recoverStaleRunningJobs({ isBoot: true });
+    assert.equal(getJob(futureId)?.status, "waiting_external");
+
+    // Concurrency guard + cancel_requested mid-reconcile + shutdownJobScheduler wait
+    const slowId = mkExtJob("slow", "slow_cancel", -100);
+    const sweepPromise = reconcileDueExternalJobsOnce(Date.now());
+    await inFlightStarted;
+    // Overlapping sweep must skip slowId while in-flight
+    const overlapCount = await reconcileDueExternalJobsOnce(Date.now());
+    assert.equal(overlapCount, 0);
+    assert.equal(slowCalls, 1);
+
+    // Cancel slowId directly via cancelJob and verify concurrent reconcile CAS guard preserves cancelled
+    cancelJob(slowId, { userSlug: alice.slug });
+    const shutdownPromise = shutdownJobScheduler(5_000);
+    resolveInFlight();
+    await sweepPromise;
+    await shutdownPromise;
+    assert.equal(getJob(slowId)?.status, "cancelled");
+
+    // Also verify cancel_requested=1 set on waiting_external mid-reconcile transitions cleanly without overwriting
+    const midCancelId = mkExtJob("midcancel", "complete_me", -50);
+    db.prepare("UPDATE jobs SET cancel_requested = 1 WHERE id = ?").run(midCancelId);
+    await reconcileDueExternalJobsOnce(Date.now());
+    assert.equal(getJob(midCancelId)?.status, "cancelled");
+  });
+
+  it("handles logs.backfill and logs.prune job handlers directly", async () => {
+    await runWithTenant(alice, async () => {
+      // logs.prune
+      const pruneJob = enqueueJob({
+        user: alice,
+        type: "logs.prune",
+        pool: "io_local",
+        stage: "prune",
+        priority: 20,
+        payload: { retentionDays: 7 },
+      }).job;
+      const pruneOut = await handleLogsPruneJob(makeCtx(pruneJob.id, alice));
+      assert.equal(pruneOut.outcome, "completed");
+      assert.equal((pruneOut.result as { ok?: boolean })?.ok, true);
+    });
+
+    // logs.backfill success & template failure
+    const gCfg = loadGlobalConfig();
+    saveGlobalConfig({
+      ...gCfg,
+      logging: {
+        ...gCfg.logging,
+        opensearch: {
+          ...gCfg.logging.opensearch,
+          enabled: true,
+          url: "http://127.0.0.1:9200",
+        },
+      },
+    });
+    const http = (await import("node:http")).default;
+    const { EventEmitter } = await import("node:events");
+    type HttpRequestFn = typeof http.request;
+    type HttpIncomingMessage = import("node:http").IncomingMessage;
+    type HttpRequestOptions = import("node:http").RequestOptions;
+    type HttpClientRequest = import("node:http").ClientRequest;
+    const makeOsHttpStub = (mode: "ok" | "fail") => {
+      const origReq = http.request;
+      (http as unknown as { request: HttpRequestFn }).request = ((...args: unknown[]) => {
+        const first = args[0] as string | URL | HttpRequestOptions;
+        const second = args[1];
+        const third = args[2];
+        const cb = (typeof second === "function" ? second : third) as
+          | ((res: HttpIncomingMessage) => void)
+          | undefined;
+        const opts = (
+          typeof second === "object" && second !== null
+            ? second
+            : typeof first === "object" && !(first instanceof URL)
+              ? first
+              : {}
+        ) as HttpRequestOptions;
+        const reqPath =
+          typeof first === "string"
+            ? new URL(first).pathname
+            : first instanceof URL
+              ? first.pathname
+              : String(opts.path || "");
+        const reqEmitter = new EventEmitter() as InstanceType<typeof EventEmitter> & {
+          setTimeout: () => typeof reqEmitter;
+          write: () => boolean;
+          end: () => typeof reqEmitter;
+          destroy: () => typeof reqEmitter;
+        };
+        reqEmitter.setTimeout = () => reqEmitter;
+        reqEmitter.write = () => true;
+        reqEmitter.destroy = () => reqEmitter;
+        reqEmitter.end = () => {
+          queueMicrotask(() => {
+            const resEmitter = new EventEmitter() as HttpIncomingMessage;
+            resEmitter.statusCode = mode === "fail" ? 500 : 200;
+            const body =
+              mode === "fail"
+                ? JSON.stringify({ error: "boom" })
+                : reqPath.includes("_index_template")
+                  ? JSON.stringify({ acknowledged: true })
+                  : reqPath.includes("_bulk")
+                    ? JSON.stringify({ errors: false, items: [] })
+                    : JSON.stringify({ ok: true });
+            cb?.(resEmitter);
+            resEmitter.emit("data", Buffer.from(body, "utf8"));
+            resEmitter.emit("end");
+          });
+          return reqEmitter;
+        };
+        return reqEmitter as unknown as HttpClientRequest;
+      }) as HttpRequestFn;
+      return {
+        restore: () => {
+          (http as unknown as { request: HttpRequestFn }).request = origReq;
+        },
+      };
+    };
+
+    const okStub = makeOsHttpStub("ok");
+    try {
+      const bfOkJob = enqueueJob({
+        user: alice,
+        type: "logs.backfill",
+        pool: "io_local",
+        stage: "backfill",
+        priority: 20,
+        payload: {},
+      }).job;
+      const bfOkOut = await runWithTenant(alice, () =>
+        handleLogsBackfillJob(makeCtx(bfOkJob.id, alice))
+      );
+      assert.equal(bfOkOut.outcome, "completed");
+    } finally {
+      okStub.restore();
+    }
+
+    const failStub = makeOsHttpStub("fail");
+    try {
+      const bfFailJob = enqueueJob({
+        user: alice,
+        type: "logs.backfill",
+        pool: "io_local",
+        stage: "backfill",
+        priority: 20,
+        payload: {},
+      }).job;
+      await assert.rejects(
+        () => runWithTenant(alice, () => handleLogsBackfillJob(makeCtx(bfFailJob.id, alice))),
+        (err: unknown) => err instanceof FatalJobError && err.code === "OPENSEARCH_TEMPLATE_FAILED"
+      );
+    } finally {
+      failStub.restore();
+    }
+    void registerDefaultJobHandlers;
+  });
+
+  it("formats queued and terminal log backfill job notifications deterministically", () => {
+    assert.equal(isActiveJobStatus("queued"), true);
+    assert.equal(isActiveJobStatus("running"), true);
+    assert.equal(isActiveJobStatus("waiting_external"), true);
+    assert.equal(isActiveJobStatus("completed"), false);
+    assert.equal(isActiveJobStatus("paused"), false);
+
+    assert.equal(isTerminalOrPausedJobStatus("completed"), true);
+    assert.equal(isTerminalOrPausedJobStatus("failed"), true);
+    assert.equal(isTerminalOrPausedJobStatus("cancelled"), true);
+    assert.equal(isTerminalOrPausedJobStatus("paused"), true);
+    assert.equal(isTerminalOrPausedJobStatus("running"), false);
+
+    const queuedNew = formatLogBackfillQueuedNotice({
+      jobId: "job_bf_1",
+      deduplicated: false,
+      date: "2026-12-18",
+    });
+    assert.equal(queuedNew.ticketTone, "queued");
+    assert.equal(queuedNew.diagTone, "queued");
+    assert.equal(queuedNew.title, "OPENSEARCH BACKFILL QUEUED");
+    assert.match(queuedNew.message, /2026-12-18/);
+    assert.match(queuedNew.detail, /job_bf_1/);
+
+    const queuedDup = formatLogBackfillQueuedNotice({ deduplicated: true });
+    assert.equal(queuedDup.title, "OPENSEARCH BACKFILL ALREADY QUEUED");
+    assert.match(queuedDup.message, /latest local logs/);
+
+    const baseJob: PublicJobSummary = {
+      id: "job_bf_test",
+      userId: "u1",
+      userSlug: "alice",
+      type: "logs.backfill",
+      pool: "io_local",
+      stage: "backfill",
+      priority: 20,
+      status: "completed",
+      idempotencyKey: "logs:backfill:latest",
+      result: { ok: true, indexed: 12, failed: 0, total: 12 },
+      progressDone: 12,
+      progressTotal: 12,
+      progressLabel: "Backfilled 12 log event(s)",
+      attempts: 1,
+      maxAttempts: 3,
+      runAfterMs: 1000,
+      leaseExpiresAtMs: null,
+      nextPollAtMs: null,
+      cancelRequested: false,
+      errorCode: null,
+      errorMessage: null,
+      traceId: "tr_bf_1",
+      createdAtMs: 1000,
+      updatedAtMs: 2500,
+      startedAtMs: 1200,
+      finishedAtMs: 2500,
+    };
+
+    const doneMany = formatLogBackfillJobOutcome(baseJob);
+    assert.equal(doneMany.ticketTone, "done");
+    assert.equal(doneMany.diagTone, "ok");
+    assert.equal(doneMany.title, "BACKFILLED 12 LOG EVENTS TO OPENSEARCH");
+    assert.equal(doneMany.durationMs, 1300);
+
+    const doneOne = formatLogBackfillJobOutcome({
+      ...baseJob,
+      result: { ok: true, indexed: 1, failed: 0, total: 1 },
+    });
+    assert.equal(doneOne.title, "BACKFILLED 1 LOG EVENT TO OPENSEARCH");
+    assert.match(doneOne.message, /1 log event\b/);
+
+    const doneZero = formatLogBackfillJobOutcome({
+      ...baseJob,
+      result: { ok: true, indexed: 0, failed: 0, total: 0 },
+    });
+    assert.equal(doneZero.title, "BACKFILLED 0 LOG EVENTS TO OPENSEARCH");
+    assert.match(doneZero.message, /0 local log events/);
+
+    const partialWarn = formatLogBackfillJobOutcome({
+      ...baseJob,
+      result: { ok: false, indexed: 4, failed: 2, error: "Bulk partial failure" },
+    });
+    assert.equal(partialWarn.ticketTone, "warn");
+    assert.equal(partialWarn.diagTone, "warn");
+    assert.equal(partialWarn.title, "BACKFILL INCOMPLETE (4 INDEXED, 2 FAILED)");
+    assert.equal(partialWarn.detail, "Bulk partial failure");
+
+    const tplFail = formatLogBackfillJobOutcome({
+      ...baseJob,
+      status: "failed",
+      result: null,
+      errorCode: "OPENSEARCH_TEMPLATE_FAILED",
+      errorMessage: "Cluster refused connection",
+    });
+    assert.equal(tplFail.ticketTone, "fault");
+    assert.equal(tplFail.diagTone, "error");
+    assert.equal(tplFail.title, "OPENSEARCH TEMPLATE INIT FAILED");
+    assert.equal(tplFail.message, "Cluster refused connection");
+
+    const genericFail = formatLogBackfillJobOutcome({
+      ...baseJob,
+      status: "failed",
+      result: null,
+      errorCode: "UNHANDLED_ERROR",
+      errorMessage: null,
+    });
+    assert.equal(genericFail.title, "OPENSEARCH BACKFILL FAILED");
+
+    const cancelled = formatLogBackfillJobOutcome({
+      ...baseJob,
+      status: "cancelled",
+      result: null,
+      errorMessage: "Stopped by admin",
+    });
+    assert.equal(cancelled.ticketTone, "warn");
+    assert.equal(cancelled.diagTone, "warn");
+    assert.equal(cancelled.title, "OPENSEARCH BACKFILL CANCELLED");
+    assert.equal(cancelled.detail, "Stopped by admin");
+
+    const paused = formatLogBackfillJobOutcome({
+      ...baseJob,
+      status: "paused",
+      result: null,
+      errorMessage: "Paused manually",
+    });
+    assert.equal(paused.ticketTone, "warn");
+    assert.equal(paused.diagTone, "warn");
+    assert.equal(paused.title, "OPENSEARCH BACKFILL PAUSED");
+    assert.equal(paused.message, "Paused manually");
   });
 });

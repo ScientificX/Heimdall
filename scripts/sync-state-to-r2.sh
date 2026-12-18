@@ -255,11 +255,6 @@ echo "[2/6] Staging per-tenant SQLite snapshots and allowlisted state JSONs..."
 STATE_FILES=(
   "config.json"
   "seed_catalog.json"
-  "bake_queue.json"
-  "antigravity_jobs.json"
-  "enrichment_jobs.json"
-  "triptych_jobs.json"
-  "retag_queue.json"
 )
 
 TENANT_SLUGS=()

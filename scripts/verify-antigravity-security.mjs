@@ -86,7 +86,11 @@ async function main() {
 
   const origCwd = process.cwd();
   const origEnvDataDir = process.env.HEIMDALL_DATA_DIR;
+  const origDisableWorker = process.env.HEIMDALL_DISABLE_JOB_WORKER;
+  process.env.HEIMDALL_DISABLE_JOB_WORKER = "1";
   let dbMod = null;
+  let jqMod = null;
+  let authMod = null;
 
   try {
     const compileFiles = [
@@ -133,6 +137,8 @@ async function main() {
     const mediaMod = require(path.join(libDir, "media-store.js"));
     const tenantMod = require(path.join(libDir, "tenant-context.js"));
     dbMod = require(path.join(libDir, "db.js"));
+    jqMod = require(path.join(libDir, "job-queue.js"));
+    authMod = require(path.join(libDir, "auth.js"));
 
     const defaultSec = cfgMod.DEFAULT_ANTIGRAVITY_SECURITY;
     assert(defaultSec.enabled === true);
@@ -384,6 +390,10 @@ async function main() {
         q.map((x) => x.signatureHash),
         ["goodhash1234"]
       );
+      assert(
+        fs.existsSync(path.join(tenantDir, "bake_queue.json.migrated")),
+        "Legacy bake_queue.json must rename to .migrated after SQLite import"
+      );
     });
     console.log("[PASS] Test 3: Worker prompt structure, nonce isolation, & queue hash filter verified");
 
@@ -519,6 +529,10 @@ async function main() {
       );
 
       await bridgeMod.syncAntigravityJobs("tr_test_sec");
+      assert(
+        fs.existsSync(path.join(tenantDir, "antigravity_jobs.json.migrated")),
+        "Legacy antigravity_jobs.json must rename to .migrated after jobs.db import"
+      );
       const ingested = dbMod.getAllLookbooks();
       assert.equal(
         ingested.length,
@@ -530,9 +544,24 @@ async function main() {
     console.log("ALL ANTIGRAVITY SECURITY VERIFICATION CHECKS PASSED.");
   } finally {
     try {
+      jqMod?.closeJobQueue?.();
+    } catch {
+      // ignore
+    }
+    try {
+      authMod?.closeUsersDb?.();
+    } catch {
+      // ignore
+    }
+    try {
       dbMod?.closeAllTenantDbs?.();
     } catch {
       // ignore
+    }
+    if (origDisableWorker === undefined) {
+      delete process.env.HEIMDALL_DISABLE_JOB_WORKER;
+    } else {
+      process.env.HEIMDALL_DISABLE_JOB_WORKER = origDisableWorker;
     }
     if (origEnvDataDir === undefined) {
       delete process.env.HEIMDALL_DATA_DIR;

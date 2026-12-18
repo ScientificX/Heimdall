@@ -2,12 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import {
-  dispatchBakeToAntigravity,
-  loadAntigravityJobs,
-  markHashCompletedInJobs,
-  syncAntigravityJobs,
-} from "@/lib/antigravity-bridge";
+import { loadAntigravityJobs, markHashCompletedInJobs, syncAntigravityJobs } from "@/lib/antigravity-bridge";
 import { getClientIp, requireAuthUser } from "@/lib/auth";
 import {
   buildBakeQueueItem,
@@ -76,6 +71,8 @@ import {
   STYLE_LANE_IDS,
 } from "@/lib/taste-lanes";
 import type {
+  AntigravityBakeJob,
+  AuthUser,
   BakeQueueItem,
   CalibrationLaneId,
   ClosetAnalyticsReport,
@@ -119,6 +116,80 @@ import { runWithTenant } from "@/lib/tenant-context";
 import { getFiveDayCommuteForecast } from "@/lib/weather";
 
 const analyticsCache = new Map<string, ClosetAnalyticsReport>();
+
+async function dispatchAntigravityViaQueue(opts: {
+  user: AuthUser;
+  items: BakeQueueItem[];
+  mode: "flush_queue" | "direct_single";
+  traceId: string;
+  priority: number;
+  asyncMode?: boolean;
+  replaceExisting?: boolean;
+  rotationSalt?: string;
+}) {
+  registerDefaultJobHandlers();
+  ensureJobSchedulerStarted();
+
+  const { job: queueJob } = enqueueJob({
+    user: opts.user,
+    type: "antigravity.bake",
+    pool: "antigravity_rpc",
+    stage: "dispatch",
+    priority: opts.priority,
+    maxAttempts: 1,
+    payload: {
+      items: opts.items,
+      mode: opts.mode,
+      ...(opts.replaceExisting ? { replaceExisting: true } : {}),
+      ...(opts.rotationSalt ? { rotationSalt: opts.rotationSalt } : {}),
+    },
+    progressTotal: Math.max(1, opts.items.length),
+    progressLabel:
+      opts.mode === "direct_single"
+        ? "Dispatching single render to Antigravity"
+        : "Dispatching bake queue to Antigravity",
+    traceId: opts.traceId,
+  });
+
+  if (opts.asyncMode) {
+    return { async: true as const, queueJob };
+  }
+
+  const done = await waitForJob(queueJob.id, {
+    timeoutMs: 60_000,
+    stopOnWaitingExternal: true,
+  });
+  if (done.status === "failed") {
+    return {
+      async: false as const,
+      queueJob: done,
+      dispatch: {
+        ok: false as const,
+        reason: done.errorMessage || "Failed to dispatch bake job to Antigravity.",
+        ...(Array.isArray(done.checkpoint?.skippedHashes)
+          ? { skippedHashes: done.checkpoint.skippedHashes as string[] }
+          : {}),
+      },
+    };
+  }
+
+  const resObj = (done.result || {}) as {
+    ok?: boolean;
+    job?: AntigravityBakeJob;
+    skippedHashes?: string[];
+    reason?: string;
+  };
+  return {
+    async: false as const,
+    queueJob: done,
+    dispatch: {
+      ok: Boolean(resObj.ok ?? true),
+      ...(resObj.job ? { job: resObj.job } : {}),
+      ...(resObj.skippedHashes ? { skippedHashes: resObj.skippedHashes } : {}),
+      ...(resObj.reason ? { reason: resObj.reason } : {}),
+    },
+  };
+}
 
 type ResolvedImgenEngine =
   | { ok: false; status: number; reason: string }
@@ -894,10 +965,31 @@ export async function POST(req: NextRequest) {
         });
         return jsonTraced({ ok: false, reason: "Bake queue is empty.", traceId }, traceId, 400);
       }
-      const dispatch = await dispatchBakeToAntigravity(targetItems, "flush_queue", traceId);
+      const dispatched = await dispatchAntigravityViaQueue({
+        user: auth.user,
+        items: targetItems,
+        mode: "flush_queue",
+        traceId,
+        priority: 50,
+        asyncMode: body.async === true,
+      });
+      if (dispatched.async) {
+        return jsonTraced(
+          {
+            ok: true,
+            async: true,
+            queueJob: toPublicJobSummary(dispatched.queueJob),
+            bakeQueue: getBakeQueue(),
+            antigravityJobs: loadAntigravityJobs(),
+            traceId,
+          },
+          traceId,
+          202
+        );
+      }
       return jsonTraced(
         {
-          ...dispatch,
+          ...dispatched.dispatch,
           bakeQueue: getBakeQueue(),
           antigravityJobs: loadAntigravityJobs(),
           traceId,
@@ -948,10 +1040,32 @@ export async function POST(req: NextRequest) {
       });
 
       if (resolved.targetEngine === "antigravity_direct") {
-        const dispatch = await dispatchBakeToAntigravity(targetItems, "flush_queue", traceId);
+        const dispatched = await dispatchAntigravityViaQueue({
+          user: auth.user,
+          items: targetItems,
+          mode: "flush_queue",
+          traceId,
+          priority: 50,
+          asyncMode: body.async === true,
+        });
+        if (dispatched.async) {
+          return jsonTraced(
+            {
+              ok: true,
+              async: true,
+              engine: "antigravity_direct",
+              queueJob: toPublicJobSummary(dispatched.queueJob),
+              bakeQueue: getBakeQueue(),
+              antigravityJobs: loadAntigravityJobs(),
+              traceId,
+            },
+            traceId,
+            202
+          );
+        }
         return jsonTraced(
           {
-            ...dispatch,
+            ...dispatched.dispatch,
             engine: "antigravity_direct",
             bakeQueue: getBakeQueue(),
             antigravityJobs: loadAntigravityJobs(),
@@ -1182,13 +1296,33 @@ export async function POST(req: NextRequest) {
         rotationSalt,
         excludeBackdropIds,
       });
-      const dispatch = await dispatchBakeToAntigravity([transientItem], "direct_single", traceId, {
+      const dispatched = await dispatchAntigravityViaQueue({
+        user: auth.user,
+        items: [transientItem],
+        mode: "direct_single",
+        traceId,
+        priority: 90,
+        asyncMode: body.async === true,
         replaceExisting: regenerate,
         rotationSalt,
       });
+      if (dispatched.async) {
+        return jsonTraced(
+          {
+            ok: true,
+            async: true,
+            engine: "antigravity_direct",
+            queueJob: toPublicJobSummary(dispatched.queueJob),
+            antigravityJobs: loadAntigravityJobs(),
+            traceId,
+          },
+          traceId,
+          202
+        );
+      }
       return jsonTraced(
         {
-          ...dispatch,
+          ...dispatched.dispatch,
           engine: "antigravity_direct",
           antigravityJobs: loadAntigravityJobs(),
           traceId,
@@ -1781,6 +1915,15 @@ export async function POST(req: NextRequest) {
     });
     return jsonTraced({ ok: false, error: "Unknown action", traceId }, traceId, 400);
   } catch (err) {
+    if (err instanceof JobQueueBackpressureError) {
+      return jsonTraced({ ok: false, error: err.message, code: err.code, traceId }, traceId, 429);
+    }
+    if (err instanceof JobConflictError) {
+      return jsonTraced({ ok: false, error: err.message, code: "JOB_CONFLICT", traceId }, traceId, 409);
+    }
+    if (err instanceof JobWaitTimeoutError) {
+      return jsonTraced({ ok: false, error: err.message, code: "JOB_TIMEOUT", traceId }, traceId, 504);
+    }
     const errMsg = err instanceof Error ? err.message : "Server error";
     const isClientErr = err instanceof Error && err.name === "ZodError";
     logError({

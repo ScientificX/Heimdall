@@ -2,11 +2,19 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
+import { useSharedJobsPoller } from "@/hooks/useJobsPoller";
+import {
+  type BackfillDiagTone,
+  formatLogBackfillJobOutcome,
+  formatLogBackfillQueuedNotice,
+  isActiveJobStatus,
+} from "@/lib/log-backfill-format";
 import type {
   AppConfig,
   LogLevel,
   OpenSearchAuthType,
   OpenSearchSinkStats,
+  PublicJobSummary,
   StructuredLogEntry,
 } from "@/lib/types";
 
@@ -33,8 +41,16 @@ interface LogViewerPanelProps {
   initialSinkStats?: OpenSearchSinkStats;
   initialTraceId?: string | null;
   onClearInitialTraceId?: () => void;
+  onBackfillQueued?: (job: PublicJobSummary, deduplicated: boolean, date?: string) => void;
   onUpdateConfig: (patch: Partial<AppConfig>) => Promise<void>;
 }
+
+const DIAG_TONE_CLS: Record<BackfillDiagTone, string> = {
+  ok: "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]",
+  queued: "border-[var(--signal-cyan)] bg-[var(--signal-cyan-tint)] text-[var(--signal-cyan)]",
+  warn: "border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] text-[var(--signal-orange)]",
+  error: "border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] text-[var(--signal-crimson)]",
+};
 
 const CATEGORY_CHIPS = [
   { id: "", label: "ALL", level: "" },
@@ -77,6 +93,7 @@ export function LogViewerPanel({
   initialSinkStats,
   initialTraceId,
   onClearInitialTraceId,
+  onBackfillQueued,
   onUpdateConfig,
 }: LogViewerPanelProps) {
   const osCfg = config.logging.opensearch;
@@ -96,11 +113,21 @@ export function LogViewerPanel({
   }, []);
 
   const [osBusy, setOsBusy] = useState(false);
+  const [submittingBackfill, setSubmittingBackfill] = useState(false);
+  const [pendingBackfillId, setPendingBackfillId] = useState<string | null>(null);
   const [osDiag, setOsDiag] = useState<{
-    ok: boolean;
+    tone: BackfillDiagTone;
     title: string;
     detail?: string;
   } | null>(null);
+
+  const jobsPoller = useSharedJobsPoller();
+  const polledJobs = jobsPoller?.jobs;
+  const polledRefreshNow = jobsPoller?.refreshNow;
+  const watchedBackfillIdsRef = useRef<Set<string>>(new Set());
+  const activeBackfillJob =
+    jobsPoller?.activeJobs.find((j) => j.type === "logs.backfill") ?? null;
+  const backfillActive = Boolean(activeBackfillJob) || Boolean(pendingBackfillId);
 
   const [sourcePref, setSourcePref] = useState<"auto" | "opensearch" | "local">("auto");
   const [catFilter, setCatFilter] = useState<string>("");
@@ -176,6 +203,26 @@ export function LogViewerPanel({
     void fetchLogs();
   }, [fetchLogs]);
 
+  useEffect(() => {
+    if (!polledJobs) return;
+    for (const job of polledJobs) {
+      if (job.type !== "logs.backfill") continue;
+      if (isActiveJobStatus(job.status)) {
+        watchedBackfillIdsRef.current.add(job.id);
+      } else if (watchedBackfillIdsRef.current.has(job.id)) {
+        watchedBackfillIdsRef.current.delete(job.id);
+        setPendingBackfillId((cur) => (cur === job.id ? null : cur));
+        const outcome = formatLogBackfillJobOutcome(job);
+        setOsDiag({
+          tone: outcome.diagTone,
+          title: outcome.title,
+          detail: outcome.detail,
+        });
+        void fetchLogs();
+      }
+    }
+  }, [polledJobs, fetchLogs]);
+
   async function handleProbeAndInit() {
     setOsBusy(true);
     try {
@@ -200,13 +247,13 @@ export function LogViewerPanel({
           ? `Template "${json.template.templateName}" ready (0 replicas · green single-node).`
           : `Cluster reachable, template warning: ${json.template?.error || "failed"}`;
         setOsDiag({
-          ok: true,
+          tone: "ok",
           title: `CONNECTED · ${json.clusterName} (OpenSearch ${json.version}) · ${json.latencyMs}ms`,
           detail: tplNote,
         });
       } else {
         setOsDiag({
-          ok: false,
+          tone: "error",
           title: "OPENSEARCH UNREACHABLE",
           detail: json.error || `Failed to reach ${json.endpoint}`,
         });
@@ -218,7 +265,7 @@ export function LogViewerPanel({
   }
 
   async function handleBackfill() {
-    setOsBusy(true);
+    setSubmittingBackfill(true);
     try {
       const res = await fetch("/api/logs", {
         method: "POST",
@@ -235,17 +282,63 @@ export function LogViewerPanel({
           },
         }),
       });
-      const json = await res.json();
+      if (res.status === 401) {
+        if (typeof window !== "undefined") window.location.assign("/login?next=/admin");
+        return;
+      }
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        setOsDiag({
+          tone: "error",
+          title: "OPENSEARCH BACKFILL FAILED",
+          detail: json?.error || `HTTP ${res.status}`,
+        });
+        return;
+      }
+
+      if (res.status === 202 || json.async) {
+        const queuedJob = json.queueJob as PublicJobSummary | undefined;
+        if (queuedJob?.id && jobsPoller) {
+          watchedBackfillIdsRef.current.add(queuedJob.id);
+          setPendingBackfillId(queuedJob.id);
+        }
+        const queued = formatLogBackfillQueuedNotice({
+          jobId: queuedJob?.id,
+          deduplicated: Boolean(json.deduplicated),
+          date: selectedDate || undefined,
+        });
+        setOsDiag({
+          tone: "queued",
+          title: queued.title,
+          detail: queued.detail,
+        });
+        if (queuedJob && onBackfillQueued) {
+          onBackfillQueued(queuedJob, Boolean(json.deduplicated), selectedDate || undefined);
+        } else {
+          void polledRefreshNow?.();
+        }
+        return;
+      }
+
+      const indexed = Number(json.indexed ?? 0);
+      const failed = Number(json.failed ?? 0);
       setOsDiag({
-        ok: Boolean(json.ok),
-        title: json.ok
-          ? `BACKFILLED ${json.indexed} LOG EVENTS TO OPENSEARCH`
-          : `BACKFILL INCOMPLETE (${json.indexed} INDEXED, ${json.failed} FAILED)`,
+        tone: json.ok && failed === 0 ? "ok" : json.ok ? "warn" : "error",
+        title:
+          json.ok && failed === 0
+            ? `BACKFILLED ${indexed} LOG EVENT${indexed === 1 ? "" : "S"} TO OPENSEARCH`
+            : `BACKFILL INCOMPLETE (${indexed} INDEXED, ${failed} FAILED)`,
         detail: json.error || "Idempotent _id sync guarantees zero duplicate documents.",
       });
       await fetchLogs();
+    } catch {
+      setOsDiag({
+        tone: "error",
+        title: "OPENSEARCH BACKFILL FAILED",
+        detail: "Network error queueing OpenSearch backfill.",
+      });
     } finally {
-      setOsBusy(false);
+      setSubmittingBackfill(false);
     }
   }
 
@@ -259,7 +352,7 @@ export function LogViewerPanel({
       });
       const json = await res.json();
       setOsDiag({
-        ok: Boolean(json.ok),
+        tone: json.ok ? "ok" : "error",
         title: json.ok ? `FLUSHED ${json.shipped} BUFFERED EVENTS` : "FLUSH FAILED",
         detail: json.error,
       });
@@ -284,7 +377,7 @@ export function LogViewerPanel({
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.ok) {
         setOsDiag({
-          ok: false,
+          tone: "error",
           title: "OPENSEARCH SECRET UPDATE FAILED",
           detail: json?.error || `HTTP ${res.status}`,
         });
@@ -297,7 +390,7 @@ export function LogViewerPanel({
       savedSecretTimerRef.current = setTimeout(() => setSavedSecretMsg(false), 2200);
     } catch {
       setOsDiag({
-        ok: false,
+        tone: "error",
         title: "OPENSEARCH SECRET UPDATE FAILED",
         detail: "Network error saving OpenSearch credentials.",
       });
@@ -305,6 +398,20 @@ export function LogViewerPanel({
       setOsBusy(false);
     }
   }
+
+  const displayedDiag =
+    activeBackfillJob && (!osDiag || osDiag.tone === "queued")
+      ? {
+          tone: "queued" as const,
+          title:
+            activeBackfillJob.status === "running"
+              ? "OPENSEARCH BACKFILL IN PROGRESS"
+              : "OPENSEARCH BACKFILL QUEUED",
+          detail: `${
+            activeBackfillJob.progressLabel || "Running in background io_local queue."
+          } (${activeBackfillJob.id})`,
+        }
+      : osDiag;
 
   const sinkStats = data?.sinkStats || initialSinkStats;
   const stats = data?.stats;
@@ -493,11 +600,20 @@ export function LogViewerPanel({
 
                 <button
                   type="button"
-                  disabled={osBusy}
+                  disabled={osBusy || submittingBackfill || backfillActive}
                   onClick={handleBackfill}
                   className="action-cell py-1.5 px-3 text-xs disabled:opacity-50"
                 >
-                  BACKFILL LOCAL -&gt; OS
+                  {submittingBackfill ? (
+                    <HeimdallActionBusy label="QUEUEING" tone="cyan" />
+                  ) : backfillActive ? (
+                    <HeimdallActionBusy
+                      label={activeBackfillJob?.status === "running" ? "BACKFILLING" : "QUEUED"}
+                      tone="cyan"
+                    />
+                  ) : (
+                    "BACKFILL LOCAL -> OS"
+                  )}
                 </button>
 
                 {sinkStats && sinkStats.bufferedCount > 0 && (
@@ -536,16 +652,16 @@ export function LogViewerPanel({
               )}
             </div>
 
-            {osDiag && (
+            {displayedDiag && (
               <div
-                className={`border p-3 text-xs space-y-1 ${
-                  osDiag.ok
-                    ? "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
-                    : "border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] text-[var(--signal-crimson)]"
-                }`}
+                role={displayedDiag.tone === "error" ? "alert" : "status"}
+                aria-live="polite"
+                className={`border p-3 text-xs space-y-1 ${DIAG_TONE_CLS[displayedDiag.tone]}`}
               >
-                <div className="font-semibold uppercase break-words">{osDiag.title}</div>
-                {osDiag.detail && <p className="text-[0.6875rem] opacity-90 break-words">{osDiag.detail}</p>}
+                <div className="font-semibold uppercase break-words">{displayedDiag.title}</div>
+                {displayedDiag.detail && (
+                  <p className="text-[0.6875rem] opacity-90 break-words">{displayedDiag.detail}</p>
+                )}
               </div>
             )}
           </div>

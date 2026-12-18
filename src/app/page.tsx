@@ -19,6 +19,7 @@ import { OutfitCard } from "@/components/OutfitCard";
 import { QueuesHubView } from "@/components/QueuesHubView";
 import { TasteCalibratorModal } from "@/components/TasteCalibratorModal";
 import { WeekAndTripView } from "@/components/WeekAndTripView";
+import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
 import {
   type ActiveTab,
   parseRouteFromSearch,
@@ -489,145 +490,22 @@ export default function HomePage() {
   const activeBakingHashes = state?.activeBakingHashes || [];
   const antigravityJobs = state?.antigravityJobs || [];
   const antigravityBridge = state?.antigravityBridge || { connected: false };
-  const hasRunningJobs =
-    activeBakingHashes.length > 0 || antigravityJobs.some((j) => j.status === "running");
-  const prevLookbooksCountRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (state?.lookbooksCount !== undefined) {
-      prevLookbooksCountRef.current = state.lookbooksCount;
-    }
-  }, [state?.lookbooksCount]);
-
-  useEffect(() => {
-    if (!hasRunningJobs) return;
-    const timer = setInterval(async () => {
-      try {
-        const res = await fetch("/api/actions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "poll_antigravity_jobs" }),
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        const prevCount = prevLookbooksCountRef.current;
-        const newCount =
-          typeof data.lookbooksCount === "number" ? data.lookbooksCount : prevCount;
-        const stillRunning = Array.isArray(data.jobs)
-          ? data.jobs.some((j: AntigravityBakeJob) => j.status === "running")
-          : false;
-
-        setState((prev) =>
-          prev
-            ? {
-                ...prev,
-                antigravityJobs: data.jobs || prev.antigravityJobs,
-                activeBakingHashes: data.activeHashes || [],
-                bakeQueue: data.bakeQueue || prev.bakeQueue,
-                lookbooksCount: newCount ?? prev.lookbooksCount,
-              }
-            : prev
-        );
-
-        if ((prevCount !== null && newCount !== null && newCount > prevCount) || !stillRunning) {
-          mutationEpochRef.current += 1;
-          clientCacheRef.current.clear();
-          await fetchFullState();
-          if (prevCount !== null && newCount !== null && newCount > prevCount) {
-            notify("New 1:1 full-body lookbook baked & ready!", {
-              tone: "done",
-              category: "LOOKBOOK",
-              actionLabel: "View Today",
-              onAction: () => navigate({ tab: "today" }, { scrollTop: true }),
-            });
-          }
-        }
-      } catch {
-        // Ignore transient poll errors
-      }
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [hasRunningJobs, fetchFullState, notify]);
-
   const isAdminUser = state?.currentUser?.role === "admin";
+  const lastAgDoneRef = useRef<Map<string, number>>(new Map());
 
-  useEffect(() => {
-    if (!state?.currentUser?.id) return;
-    let cancelled = false;
-    const ctrl = new AbortController();
-    fetch("/api/jobs?type=bake_queue.flush&status=active&limit=1", {
-      cache: "no-store",
-      signal: ctrl.signal,
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (cancelled || !data?.ok || !Array.isArray(data.jobs)) return;
-        const job = (data.jobs as PublicJobSummary[]).find(
-          (j) => j.status === "queued" || j.status === "running"
-        );
-        if (!job) return;
-        const resObj = (job.result || {}) as {
-          renderedCount?: number;
-          activeHash?: string | null;
-        };
-        flushLastRenderedRef.current = Number(resObj.renderedCount || 0);
-        flushStartedAtRef.current = job.startedAtMs || job.createdAtMs || Date.now();
-        setActiveFlushJobId(job.id);
-        setFlushingProgress({
-          done: job.progressDone,
-          total: Math.max(1, job.progressTotal),
-          activeHash: typeof resObj.activeHash === "string" ? resObj.activeHash : undefined,
-        });
-      })
-      .catch(() => {
-        // Ignore transient poll error
-      });
-    return () => {
-      cancelled = true;
-      ctrl.abort();
-    };
-  }, [state?.currentUser?.id]);
-
-  useEffect(() => {
-    if (!activeFlushJobId) return;
-    let cancelled = false;
-    let timerId: ReturnType<typeof setTimeout> | null = null;
-    let ctrl: AbortController | null = null;
-
-    const pollOnce = async () => {
-      if (cancelled) return;
-      if (typeof document !== "undefined" && document.hidden) return;
-      ctrl?.abort();
-      ctrl = new AbortController();
-      try {
-        const res = await fetch("/api/jobs?type=bake_queue.flush&limit=5", {
-          cache: "no-store",
-          signal: ctrl.signal,
-        });
-        if (res.status === 401) {
-          if (typeof window !== "undefined") window.location.assign("/login");
-          return;
-        }
-        if (!res.ok) {
-          if (!cancelled && !(typeof document !== "undefined" && document.hidden)) {
-            timerId = setTimeout(() => void pollOnce(), 2000);
-          }
-          return;
-        }
-        const data = await res.json().catch(() => null);
-        if (cancelled || !data?.ok || !Array.isArray(data.jobs)) return;
-        const job = (data.jobs as PublicJobSummary[]).find((j) => j.id === activeFlushJobId);
-        if (!job) {
-          setActiveFlushJobId(null);
-          setFlushingProgress(null);
-          return;
-        }
+  const handlePolledJobTransition = useCallback(
+    (job: PublicJobSummary, prevStatus: string) => {
+      if (job.type === "bake_queue.flush") {
+        setActiveFlushJobId((cur) => (cur === job.id ? null : cur));
+        setFlushingProgress(null);
+        mutationEpochRef.current += 1;
+        clientCacheRef.current.clear();
+        void fetchFullState();
 
         const resObj = (job.result || {}) as {
           requestedCount?: number;
           renderedCount?: number;
           failedCount?: number;
-          activeHash?: string | null;
           stoppedReason?: string;
           failed?: Array<{ reason?: string }>;
         };
@@ -637,32 +515,11 @@ export default function HomePage() {
           1,
           Number(resObj.requestedCount || job.progressTotal || 1)
         );
-
-        if (job.status === "queued" || job.status === "running") {
-          setFlushingProgress({
-            done: job.progressDone,
-            total: requestedTotal,
-            activeHash: typeof resObj.activeHash === "string" ? resObj.activeHash : undefined,
-          });
-          if (renderedCount > flushLastRenderedRef.current) {
-            flushLastRenderedRef.current = renderedCount;
-            mutationEpochRef.current += 1;
-            clientCacheRef.current.clear();
-            void fetchFullState();
-          }
-          if (!cancelled && !(typeof document !== "undefined" && document.hidden)) {
-            timerId = setTimeout(() => void pollOnce(), 2000);
-          }
-          return;
-        }
-
-        setActiveFlushJobId(null);
-        setFlushingProgress(null);
-        mutationEpochRef.current += 1;
-        clientCacheRef.current.clear();
-        await fetchFullState();
-
-        const flushElapsed = Math.max(0, Date.now() - flushStartedAtRef.current);
+        const startedAt =
+          flushStartedAtRef.current > 0
+            ? flushStartedAtRef.current
+            : job.startedAtMs || job.createdAtMs;
+        const flushElapsed = Math.max(0, Date.now() - startedAt);
         const lastError =
           job.errorMessage ||
           resObj.stoppedReason ||
@@ -705,41 +562,113 @@ export default function HomePage() {
               : undefined,
           });
         }
-      } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") return;
-        if (!cancelled && !(typeof document !== "undefined" && document.hidden)) {
-          timerId = setTimeout(() => void pollOnce(), 2000);
-        }
+        return;
       }
-    };
 
-    const onVisibilityChange = () => {
-      if (cancelled) return;
-      if (document.hidden) {
-        if (timerId !== null) {
-          clearTimeout(timerId);
-          timerId = null;
+      if (job.type === "antigravity.bake") {
+        lastAgDoneRef.current.delete(job.id);
+        mutationEpochRef.current += 1;
+        clientCacheRef.current.clear();
+        void fetchFullState();
+        if (job.status === "completed") {
+          notify("New 1:1 full-body lookbook baked & ready!", {
+            tone: "done",
+            category: "LOOKBOOK",
+            actionLabel: "View Today",
+            onAction: () => navigate({ tab: "today" }, { scrollTop: true }),
+          });
+        } else if (job.status === "failed" || (job.status === "cancelled" && prevStatus !== "cancelled")) {
+          const canInspect = isAdminUser && Boolean(job.traceId);
+          notify(job.errorMessage || "Antigravity bake job failed.", {
+            tone: "fault",
+            category: "BAKE",
+            actionLabel: canInspect ? "Inspect Trace" : undefined,
+            onAction: canInspect
+              ? () =>
+                  window.location.assign(
+                    `/admin?tab=observability&trace=${encodeURIComponent(job.traceId)}`
+                  )
+              : undefined,
+          });
         }
-        ctrl?.abort();
-      } else {
-        if (timerId !== null) clearTimeout(timerId);
-        timerId = setTimeout(() => void pollOnce(), 200);
+        return;
       }
-    };
 
-    timerId = setTimeout(() => void pollOnce(), 2000);
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
+      if (
+        job.type === "triptych.run" ||
+        job.type === "enrichment.commit" ||
+        job.type === "retag.batch" ||
+        job.type === "upload.single" ||
+        job.type === "lookbook.render"
+      ) {
+        mutationEpochRef.current += 1;
+        clientCacheRef.current.clear();
+        void fetchFullState();
+      }
+    },
+    [fetchFullState, isAdminUser, navigate, notify]
+  );
+
+  const jobsPoller = useJobsPoller({
+    enabled: Boolean(state?.currentUser?.id),
+    limit: 50,
+    onJobTransition: handlePolledJobTransition,
+  });
+
+  useEffect(() => {
+    const activeFlush = jobsPoller.jobs.find(
+      (j) =>
+        j.type === "bake_queue.flush" &&
+        (j.id === activeFlushJobId || j.status === "queued" || j.status === "running") &&
+        (j.status === "queued" || j.status === "running")
+    );
+    if (activeFlush) {
+      const resObj = (activeFlush.result || {}) as {
+        requestedCount?: number;
+        renderedCount?: number;
+        activeHash?: string | null;
+      };
+      if (activeFlushJobId !== activeFlush.id) {
+        flushLastRenderedRef.current = Number(resObj.renderedCount || 0);
+        flushStartedAtRef.current =
+          activeFlush.startedAtMs || activeFlush.createdAtMs || Date.now();
+        setActiveFlushJobId(activeFlush.id);
+      }
+      const nextDone = activeFlush.progressDone;
+      const nextTotal = Math.max(1, Number(resObj.requestedCount || activeFlush.progressTotal || 1));
+      const nextHash = typeof resObj.activeHash === "string" ? resObj.activeHash : undefined;
+      setFlushingProgress((prev) =>
+        prev && prev.done === nextDone && prev.total === nextTotal && prev.activeHash === nextHash
+          ? prev
+          : { done: nextDone, total: nextTotal, activeHash: nextHash }
+      );
+      const renderedCount = Number(resObj.renderedCount || 0);
+      if (renderedCount > flushLastRenderedRef.current) {
+        flushLastRenderedRef.current = renderedCount;
+        mutationEpochRef.current += 1;
+        clientCacheRef.current.clear();
+        void fetchFullState();
+      }
+    } else {
+      setActiveFlushJobId((prev) => (prev === null ? prev : null));
+      setFlushingProgress((prev) => (prev === null ? prev : null));
     }
-    return () => {
-      cancelled = true;
-      if (timerId !== null) clearTimeout(timerId);
-      ctrl?.abort();
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
+
+    for (const j of jobsPoller.jobs) {
+      if (j.type !== "antigravity.bake") continue;
+      if (j.status === "waiting_external" || j.status === "running") {
+        const prevDone = lastAgDoneRef.current.get(j.id);
+        if (prevDone !== undefined && j.progressDone > prevDone) {
+          mutationEpochRef.current += 1;
+          clientCacheRef.current.clear();
+          void fetchFullState();
+        }
+        lastAgDoneRef.current.set(j.id, j.progressDone);
+      } else {
+        lastAgDoneRef.current.delete(j.id);
       }
-    };
-  }, [activeFlushJobId, fetchFullState, isAdminUser, notify]);
+    }
+  }, [activeFlushJobId, fetchFullState, jobsPoller.jobs]);
 
   const autoRelaxedCasualRef = useRef(false);
   useEffect(() => {
@@ -1088,6 +1017,7 @@ export default function HomePage() {
     );
     const renderElapsed = Date.now() - renderStarted;
     if (res.ok && res.engine === "antigravity_direct") {
+      void jobsPoller.refreshNow();
       notify("Dispatched directly to Antigravity Nano Banana ($0)!", {
         tone: "queued",
         category: "BAKE",
@@ -1135,6 +1065,7 @@ export default function HomePage() {
     );
     const renderElapsed = Date.now() - renderStarted;
     if (res.ok && res.engine === "antigravity_direct") {
+      void jobsPoller.refreshNow();
       notify("Regen dispatched to Antigravity Nano Banana — polling for result...", {
         tone: "queued",
         category: "BAKE",
@@ -1216,6 +1147,7 @@ export default function HomePage() {
     );
     const renderElapsed = Date.now() - renderStarted;
     if (res.ok && res.engine === "antigravity_direct") {
+      void jobsPoller.refreshNow();
       notify("Sent directly to Antigravity Nano Banana — polling for result...", {
         tone: "queued",
         category: "BAKE",
@@ -1261,6 +1193,7 @@ export default function HomePage() {
       const flushElapsed = Date.now() - flushStarted;
       if (res.ok && res.job) {
         const count = Array.isArray(res.job.signatureHashes) ? res.job.signatureHashes.length : 1;
+        void jobsPoller.refreshNow();
         notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`, {
           tone: "queued",
           category: "BAKE",
@@ -1319,6 +1252,7 @@ export default function HomePage() {
         const count = Array.isArray(data?.job?.signatureHashes)
           ? data.job.signatureHashes.length
           : 1;
+        void jobsPoller.refreshNow();
         notify(`Flushed ${count} look${count === 1 ? "" : "s"} to Antigravity Nano Banana!`, {
           tone: "queued",
           category: "BAKE",
@@ -1362,6 +1296,7 @@ export default function HomePage() {
             ? resObj.activeHash
             : targets[0]?.signatureHash,
       });
+      void jobsPoller.refreshNow();
       const packSum = data.packSummary as
         | { mode?: string; tripletCount?: number; singleCount?: number; estimatedCredits?: number }
         | undefined;
@@ -1440,7 +1375,8 @@ export default function HomePage() {
   ];
 
   return (
-    <div className="h-[100dvh] flex flex-col overflow-hidden md:h-auto md:min-h-screen md:block md:overflow-visible md:pb-12 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <JobsPollerProvider value={jobsPoller}>
+      <div className="h-[100dvh] flex flex-col overflow-hidden md:h-auto md:min-h-screen md:block md:overflow-visible md:pb-12 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       {/* Bottom-Right Thermal Dispatch Completion Dock */}
       <HeimdallCompletionDock tickets={tickets} onDismiss={dismissTicket} />
 
@@ -2671,6 +2607,7 @@ export default function HomePage() {
           notify(`Taste calibrated: ${res.archetype}`, { tone: "done", category: "TASTE" });
         }}
       />
-    </div>
+      </div>
+    </JobsPollerProvider>
   );
 }

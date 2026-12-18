@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { OnboardingEnrichmentView } from "@/components/OnboardingEnrichmentView";
+import { useSharedJobsPoller } from "@/hooks/useJobsPoller";
 import { extractGarmentProfileFromFile, type ExtractedScreenshotProfile } from "@/lib/screenshot-oklch";
 import type {
   CalibrationLaneId,
@@ -306,6 +307,7 @@ export function ClosetAndSimulator({
   onOpenCalibrator,
 }: ClosetAndSimulatorProps) {
   const { openLightbox } = useImageLightbox();
+  const jobsPoller = useSharedJobsPoller();
   const [closetSection, setClosetSection] = useState<
     "wardrobe" | "analytics" | "simulator" | "enrich"
   >(
@@ -584,6 +586,11 @@ export function ClosetAndSimulator({
         setRetagMsg(
           `Queued items into Vision Re-Tag Queue (${data.queue?.items?.length || 0} total queued).`
         );
+      } else if (res.status === 202 || data.async) {
+        setRetagMsg(
+          `Vision AI re-tag batch queued (${data.queue?.items?.length || 0} in queue).`
+        );
+        void jobsPoller?.refreshNow();
       } else {
         const totalUpdated =
           Number(data.updatedGarmentsCount || 0) + Number(data.updatedDraftsCount || 0);

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
+import { useSharedJobsPoller } from "@/hooks/useJobsPoller";
 import type {
   CalibrationLaneId,
   EnrichmentWorkerHealth,
@@ -68,6 +69,7 @@ export function StarterTriptychPanel({
   const stateReqSeqRef = useRef(0);
   const packEligibilityCbRef = useRef(onPackEligibilityChange);
   packEligibilityCbRef.current = onPackEligibilityChange;
+  const jobsPoller = useSharedJobsPoller();
 
   const fetchTriptychState = useCallback(
     async (
@@ -129,32 +131,20 @@ export function StarterTriptychPanel({
     return () => controller.abort();
   }, [fetchTriptychState, tripletCount, refreshVersion]);
 
+  const triptychQueueSig = (jobsPoller?.jobs || [])
+    .filter((j) => j.type === "triptych.run")
+    .map((j) => `${j.id}:${j.status}:${j.stage}:${j.progressDone}:${j.updatedAtMs}`)
+    .join("|");
+  const prevTriptychSigRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isRunning) return;
-    let cancelled = false;
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    let pollController: AbortController | null = null;
-
-    const scheduleNext = (delayMs: number) => {
-      if (cancelled) return;
-      timeoutId = setTimeout(async () => {
-        if (cancelled) return;
-        pollController = new AbortController();
-        await fetchTriptychState(tripletCount, {
-          includePreview: false,
-          signal: pollController.signal,
-        });
-        scheduleNext(2500);
-      }, delayMs);
-    };
-
-    scheduleNext(2000);
-    return () => {
-      cancelled = true;
-      if (timeoutId !== null) clearTimeout(timeoutId);
-      pollController?.abort();
-    };
-  }, [isRunning, fetchTriptychState, tripletCount]);
+    if (prevTriptychSigRef.current === null) {
+      prevTriptychSigRef.current = triptychQueueSig;
+      return;
+    }
+    if (prevTriptychSigRef.current === triptychQueueSig) return;
+    prevTriptychSigRef.current = triptychQueueSig;
+    void fetchTriptychState(tripletCount, { includePreview: false });
+  }, [fetchTriptychState, triptychQueueSig, tripletCount]);
 
   // Trigger parent refresh and reload preview when active job transitions to completed or quota_paused
   const prevStatusRef = React.useRef<string | undefined>(activeJob?.status);
@@ -224,6 +214,7 @@ export function StarterTriptychPanel({
       if (data.job) {
         setJobs((prev) => [data.job, ...prev.filter((j) => j.jobId !== data.job.jobId)]);
       }
+      void jobsPoller?.refreshNow();
       const actualCount = Number(data.job?.totalTriplets || tripletCount);
       setNotice(
         `Dispatched ${actualCount} triptych${actualCount === 1 ? "" : "s"} (${actualCount * 3} full-body 9:16 lookbooks for ${actualCount} credit${actualCount === 1 ? "" : "s"}).`
@@ -256,6 +247,7 @@ export function StarterTriptychPanel({
       if (data.job) {
         setJobs((prev) => [data.job, ...prev.filter((j) => j.jobId !== data.job.jobId)]);
       }
+      void jobsPoller?.refreshNow();
       setNotice("Baking top 3 queued outfits as a single 16:9 triptych (1 credit -> 3 lookbooks)...");
     } catch {
       setError("Network error starting queue triptych.");
@@ -287,6 +279,7 @@ export function StarterTriptychPanel({
       } else {
         await fetchTriptychState(tripletCount, { includePreview: false });
       }
+      void jobsPoller?.refreshNow();
     } catch {
       setError("Network error resuming triptych job.");
     } finally {

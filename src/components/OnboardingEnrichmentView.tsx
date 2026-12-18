@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { StarterTriptychPanel } from "@/components/StarterTriptychPanel";
+import { useSharedJobsPoller } from "@/hooks/useJobsPoller";
 import type {
   CalibrationLaneId,
   ColorFamily,
@@ -93,7 +94,8 @@ function isJobActive(job: EnrichmentJobRecord | null): boolean {
     job.status === "queued" ||
     job.status === "normalizing" ||
     job.status === "tagging" ||
-    job.status === "segmenting"
+    job.status === "segmenting" ||
+    job.status === "committing"
   );
 }
 
@@ -104,6 +106,7 @@ export function OnboardingEnrichmentView({
   onViewWardrobe,
 }: OnboardingEnrichmentViewProps) {
   const { openLightbox } = useImageLightbox();
+  const jobsPoller = useSharedJobsPoller();
 
   const [workerHealth, setWorkerHealth] = useState<EnrichmentWorkerHealth | null>(null);
   const [jobs, setJobs] = useState<EnrichmentJobRecord[]>([]);
@@ -159,14 +162,20 @@ export function OnboardingEnrichmentView({
     fetchState();
   }, [fetchState]);
 
-  const hasActiveJob = jobs.some(isJobActive);
+  const enrichmentQueueSig = (jobsPoller?.jobs || [])
+    .filter((j) => j.type.startsWith("enrichment.") || j.type === "retag.batch")
+    .map((j) => `${j.id}:${j.status}:${j.stage}:${j.progressDone}:${j.updatedAtMs}`)
+    .join("|");
+  const prevEnrichmentSigRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!hasActiveJob) return;
-    const timer = setInterval(() => {
-      void fetchState();
-    }, 1500);
-    return () => clearInterval(timer);
-  }, [hasActiveJob, fetchState]);
+    if (prevEnrichmentSigRef.current === null) {
+      prevEnrichmentSigRef.current = enrichmentQueueSig;
+      return;
+    }
+    if (prevEnrichmentSigRef.current === enrichmentQueueSig) return;
+    prevEnrichmentSigRef.current = enrichmentQueueSig;
+    void fetchState();
+  }, [enrichmentQueueSig, fetchState]);
 
   function handlePickedFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
@@ -241,6 +250,7 @@ export function OnboardingEnrichmentView({
       setSelectedFiles([]);
       setSelectedJobId(data.job.jobId);
       await fetchState();
+      void jobsPoller?.refreshNow();
       setNotice("Enrichment job started.");
     } catch {
       setError("Network error launching enrichment batch.");
@@ -280,6 +290,9 @@ export function OnboardingEnrichmentView({
         });
       } else {
         await fetchState();
+      }
+      if (payload.action && payload.action !== "update_item") {
+        void jobsPoller?.refreshNow();
       }
       return data;
     } catch {
@@ -335,11 +348,15 @@ export function OnboardingEnrichmentView({
       `retag:${activeJob.jobId}`
     );
     if (res?.ok) {
-      setNotice(
-        `Re-tagged ${res.retagCount || 0} item(s) via ${res.modelUsed || "Vision AI"}${
-          res.retagError ? ` (${res.retagError})` : ""
-        }.`
-      );
+      if (res.async) {
+        setNotice("Vision AI re-tag queued for this batch...");
+      } else {
+        setNotice(
+          `Re-tagged ${res.retagCount || 0} item(s) via ${res.modelUsed || "Vision AI"}${
+            res.retagError ? ` (${res.retagError})` : ""
+          }.`
+        );
+      }
     }
   }
 
@@ -373,7 +390,7 @@ export function OnboardingEnrichmentView({
           <form onSubmit={handleStartBatch} className="p-4 sm:p-5 space-y-4">
             {workerHealth && !workerHealth.ok && (
               <div className="border border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] px-3 py-2 text-xs text-[var(--signal-orange)]">
-                WORKER OFFLINE // {workerHealth.error || workerHealth.workerUrl} — start{" "}
+                WORKER OFFLINE // {workerHealth.error || workerHealth.workerUrl || "Worker unavailable"} — start{" "}
                 <code>docker compose up enrichment-worker</code> or local uvicorn worker on port 8090
                 to normalize &amp; segment batches.
               </div>

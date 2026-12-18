@@ -10,7 +10,15 @@ import {
   type CompletionTicket,
   type CompletionTone,
 } from "@/components/HeimdallLoader";
+import { AdminJobQueuePanel } from "@/components/AdminJobQueuePanel";
 import { LogViewerPanel } from "@/components/LogViewerPanel";
+import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
+import {
+  formatLogBackfillJobOutcome,
+  formatLogBackfillQueuedNotice,
+  isActiveJobStatus,
+  isTerminalOrPausedJobStatus,
+} from "@/lib/log-backfill-format";
 import type {
   AntigravityBridgeStatus,
   AntigravityInjectionAction,
@@ -23,6 +31,7 @@ import type {
   ImageGenProvider,
   MediaStoreDriver,
   OpenSearchSinkStats,
+  PublicJobSummary,
   StylePackId,
 } from "@/lib/types";
 
@@ -84,7 +93,7 @@ interface GatewayProbeResult {
   error?: string;
 }
 
-type AdminTab = "users" | "gateway" | "observability";
+type AdminTab = "users" | "gateway" | "observability" | "jobs";
 
 const MODEL_PRESETS = [
   "gemini-3.1-flash-image",
@@ -154,7 +163,7 @@ export default function AdminPage() {
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
       const t = sp.get("tab");
-      if (t === "gateway" || t === "observability" || t === "users") {
+      if (t === "gateway" || t === "observability" || t === "users" || t === "jobs") {
         setActiveTab(t);
       }
       const tr = sp.get("trace");
@@ -235,6 +244,8 @@ export default function AdminPage() {
       message: string;
       detail?: string;
       durationMs?: number;
+      actionLabel?: string;
+      onAction?: () => void;
     }) => {
       ticketSeqRef.current += 1;
       const id = `adm_${ticketSeqRef.current}_${Date.now().toString(36)}`;
@@ -247,6 +258,8 @@ export default function AdminPage() {
           message: opts.message,
           detail: opts.detail,
           durationMs: opts.durationMs,
+          actionLabel: opts.actionLabel,
+          onAction: opts.onAction,
         },
       ]);
     },
@@ -259,6 +272,111 @@ export default function AdminPage() {
       pushTicket({ tone: "done", category, message: msg });
     },
     [pushTicket]
+  );
+
+  const activeTabRef = useRef<AdminTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const trackedBackfillIdsRef = useRef<Set<string>>(new Set());
+  const notifiedBackfillIdsRef = useRef<Set<string>>(new Set());
+
+  const notifyBackfillOutcome = useCallback(
+    (job: PublicJobSummary) => {
+      if (job.type !== "logs.backfill" || notifiedBackfillIdsRef.current.has(job.id)) {
+        return;
+      }
+      notifiedBackfillIdsRef.current.add(job.id);
+      trackedBackfillIdsRef.current.delete(job.id);
+
+      const outcome = formatLogBackfillJobOutcome(job);
+      if (outcome.ticketTone === "done") {
+        setError(null);
+        setNotice(outcome.message);
+      } else {
+        setNotice(null);
+        setError(outcome.message);
+      }
+
+      let actionProps: { actionLabel?: string; onAction?: () => void } = {};
+      if ((outcome.ticketTone === "fault" || outcome.ticketTone === "warn") && job.traceId) {
+        const trace = job.traceId;
+        actionProps = {
+          actionLabel: "Inspect Trace",
+          onAction: () => {
+            setTraceIdFilter(trace);
+            setActiveTab("observability");
+          },
+        };
+      } else if (activeTabRef.current !== "observability") {
+        actionProps = {
+          actionLabel: "Open Logs",
+          onAction: () => setActiveTab("observability"),
+        };
+      }
+
+      pushTicket({
+        tone: outcome.ticketTone,
+        category: "OBSERVABILITY",
+        message: outcome.message,
+        detail: outcome.detail,
+        durationMs: outcome.durationMs,
+        ...actionProps,
+      });
+    },
+    [pushTicket]
+  );
+
+  const adminJobsPoller = useJobsPoller({
+    enabled: Boolean(data) && !forbidden,
+    scope: "all",
+    limit: 100,
+    onJobTransition: (job) => {
+      if (job.type === "logs.backfill") {
+        notifyBackfillOutcome(job);
+      }
+    },
+  });
+  const adminJobsRefreshNow = adminJobsPoller.refreshNow;
+
+  useEffect(() => {
+    for (const job of adminJobsPoller.jobs) {
+      if (job.type !== "logs.backfill") continue;
+      if (isActiveJobStatus(job.status)) {
+        notifiedBackfillIdsRef.current.delete(job.id);
+      } else if (
+        trackedBackfillIdsRef.current.has(job.id) &&
+        isTerminalOrPausedJobStatus(job.status)
+      ) {
+        notifyBackfillOutcome(job);
+      }
+    }
+  }, [adminJobsPoller.jobs, notifyBackfillOutcome]);
+
+  const handleBackfillQueued = useCallback(
+    (job: PublicJobSummary, deduplicated: boolean, date?: string) => {
+      notifiedBackfillIdsRef.current.delete(job.id);
+      trackedBackfillIdsRef.current.add(job.id);
+      const queued = formatLogBackfillQueuedNotice({
+        jobId: job.id,
+        deduplicated,
+        date,
+      });
+      setError(null);
+      setNotice(queued.message);
+      pushTicket({
+        tone: "queued",
+        category: "OBSERVABILITY",
+        message: queued.message,
+        detail: queued.detail,
+        ...(activeTabRef.current !== "jobs"
+          ? {
+              actionLabel: "View Queue",
+              onAction: () => setActiveTab("jobs"),
+            }
+          : {}),
+      });
+      void adminJobsRefreshNow();
+    },
+    [adminJobsRefreshNow, pushTicket]
   );
 
   useEffect(() => {
@@ -429,7 +547,8 @@ export default function AdminPage() {
   const policies = globalCfg?.policies;
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <JobsPollerProvider value={adminJobsPoller}>
+      <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <HeimdallCompletionDock
         tickets={tickets}
         onDismiss={dismissTicket}
@@ -466,7 +585,7 @@ export default function AdminPage() {
           </div>
         </div>
 
-        {/* 3-Tab Admin Navigation Strip */}
+        {/* 4-Tab Admin Navigation Strip */}
         <div className="border-t border-[var(--border-grid)] bg-[var(--bg-panel)]">
           <div className="max-w-6xl mx-auto px-3 sm:px-5">
             <div className="flex overflow-x-auto no-scrollbar divide-x divide-[var(--border-grid)] border-x border-[var(--border-grid)]">
@@ -475,6 +594,7 @@ export default function AdminPage() {
                   { id: "users", code: "01", label: "USERS & INVITES" },
                   { id: "gateway", code: "02", label: "GATEWAY & POLICIES" },
                   { id: "observability", code: "03", label: "OBSERVABILITY & HOST" },
+                  { id: "jobs", code: "04", label: "JOB QUEUE" },
                 ] as const
               ).map((t) => {
                 const active = activeTab === t.id;
@@ -1711,6 +1831,7 @@ export default function AdminPage() {
               initialSinkStats={data.openSearchSinkStats}
               initialTraceId={traceIdFilter}
               onClearInitialTraceId={() => setTraceIdFilter(null)}
+              onBackfillQueued={handleBackfillQueued}
               onUpdateConfig={async (patch) => {
                 if (patch.logging) {
                   await runAdminAction(
@@ -1762,7 +1883,19 @@ npm run start`}
             </div>
           </div>
         )}
+
+        {/* TAB 04: UNIFIED SQLITE JOB QUEUE MONITOR */}
+        {data && activeTab === "jobs" && (
+          <AdminJobQueuePanel
+            active={activeTab === "jobs"}
+            onInspectTrace={(traceId) => {
+              setTraceIdFilter(traceId);
+              setActiveTab("observability");
+            }}
+          />
+        )}
       </main>
-    </div>
+      </div>
+    </JobsPollerProvider>
   );
 }

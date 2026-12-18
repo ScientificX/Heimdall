@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { HeimdallActionBusy, HeimdallSyncBadge } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
+import { useSharedJobsPoller } from "@/hooks/useJobsPoller";
 import type {
   AntigravityBakeJob,
   AntigravityBridgeStatus,
@@ -116,6 +117,7 @@ export function QueuesHubView({
   onRetagCompleted,
 }: QueuesHubViewProps) {
   const { openLightbox } = useImageLightbox();
+  const jobsPoller = useSharedJobsPoller();
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [busyHash, setBusyHash] = useState<string | null>(null);
   const [flushing, setFlushing] = useState(false);
@@ -149,20 +151,25 @@ export function QueuesHubView({
         setRetagError(data?.error || `Batch re-tag failed (HTTP ${res.status})`);
         return;
       }
-      const totalUpdated = Number(data.updatedGarmentsCount || 0) + Number(data.updatedDraftsCount || 0);
-      const errDetail = data.lastError || data.queue?.lastError;
-      if (totalUpdated === 0 && Number(data.failedCount || 0) > 0) {
-        setRetagError(
-          errDetail || `All ${data.failedCount} item(s) failed Vision AI re-tag and remain queued.`
-        );
+      if (res.status === 202 || data.async) {
+        setRetagNotice("Vision AI re-tag batch queued...");
+        void jobsPoller?.refreshNow();
       } else {
-        setRetagNotice(
-          `Batch re-tagged ${totalUpdated} item(s) via ${data.modelUsed || "Vision AI"}${
-            data.failedCount
-              ? ` (${data.failedCount} still in queue${errDetail ? `: ${errDetail}` : ""})`
-              : ""
-          }.`
-        );
+        const totalUpdated = Number(data.updatedGarmentsCount || 0) + Number(data.updatedDraftsCount || 0);
+        const errDetail = data.lastError || data.queue?.lastError;
+        if (totalUpdated === 0 && Number(data.failedCount || 0) > 0) {
+          setRetagError(
+            errDetail || `All ${data.failedCount} item(s) failed Vision AI re-tag and remain queued.`
+          );
+        } else {
+          setRetagNotice(
+            `Batch re-tagged ${totalUpdated} item(s) via ${data.modelUsed || "Vision AI"}${
+              data.failedCount
+                ? ` (${data.failedCount} still in queue${errDetail ? `: ${errDetail}` : ""})`
+                : ""
+            }.`
+          );
+        }
       }
       await (onRetagCompleted ? onRetagCompleted() : onLookbooksGenerated?.());
     } catch {
@@ -235,7 +242,7 @@ export function QueuesHubView({
   });
 
   async function handleCopyAgentPrompt() {
-    const promptText = `Read ./data/bake_queue.json and generate full-body 9:16 studio lookbooks for each queued outfit using image-generator, saving to ./data/lookbooks/ and registering them in wardrobe.db + seed_catalog.json.`;
+    const promptText = `Inspect the pending entries in the Heimdall Bake Queue (stored in wardrobe.db's bake_queue table) and generate full-body 9:16 studio lookbooks for each queued outfit using image-generator, saving to MediaStore lookbooks/ and registering them in wardrobe.db + seed_catalog.json.`;
     try {
       await navigator.clipboard.writeText(promptText);
       setCopiedPrompt(true);

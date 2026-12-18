@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuthUser } from "@/lib/auth";
-import { logWarn } from "@/lib/logger";
-import { getMediaStore, MediaPathError, normalizeMediaRelPath } from "@/lib/media-store";
-import { runWithTenant } from "@/lib/tenant-context";
+import { requireAuthUser } from "@/lib/core/auth";
+import { logWarn } from "@/lib/observability/logger";
+import { getMediaStore, MediaPathError, normalizeMediaRelPath } from "@/lib/core/media-store";
+import { runWithTenant } from "@/lib/core/tenant-context";
 
 export async function GET(
   req: NextRequest,

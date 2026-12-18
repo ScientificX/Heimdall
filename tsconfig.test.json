@@ -11,6 +11,8 @@
   },
   "include": [
     "src/lib/**/*.ts",
+    "src/shared/**/*.ts",
+    "src/types/**/*.ts",
     "src/middleware.ts",
     "src/instrumentation.ts",
     "src/app/api/**/*.ts",

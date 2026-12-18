@@ -11,8 +11,8 @@ import {
   makeRequest,
   stubFetch,
   type TestWorkspace,
-} from "../helpers/env";
-import { makeMenswearWardrobe, makeMinimalZip, makeValidPng } from "../helpers/fixtures";
+} from "@/../tests/helpers/env";
+import { makeMenswearWardrobe, makeMinimalZip, makeValidPng } from "@/../tests/helpers/fixtures";
 import { POST as loginPOST } from "@/app/api/auth/login/route";
 import { GET as enrichmentGET, POST as enrichmentPOST } from "@/app/api/enrichment/route";
 import { POST as jobActionPOST } from "@/app/api/jobs/[id]/route";
@@ -21,14 +21,14 @@ import { DELETE as profilePhotoDELETE, POST as profilePhotoPOST } from "@/app/ap
 import { GET as stateGET } from "@/app/api/state/route";
 import { GET as triptychGET, POST as triptychPOST } from "@/app/api/triptych/route";
 import { POST as uploadPOST } from "@/app/api/upload/route";
-import { createUser } from "@/lib/auth";
+import { createUser } from "@/lib/core/auth";
 import { insertGarmentsBatch } from "@/lib/db";
-import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/config";
-import { enqueueJob, getJobsDb } from "@/lib/job-queue";
-import { getMediaStore } from "@/lib/media-store";
-import { buildTenantMediaUrl } from "@/lib/media-url";
-import { runWithTenant } from "@/lib/tenant-context";
-import type { AuthUser } from "@/lib/types";
+import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/core/config";
+import { enqueueJob, getJobsDb } from "@/lib/jobs/queue";
+import { getMediaStore } from "@/lib/core/media-store";
+import { buildTenantMediaUrl } from "@/shared/media-url";
+import { runWithTenant } from "@/lib/core/tenant-context";
+import type { AuthUser } from "@/types";
 
 describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", () => {
   let ws: TestWorkspace;

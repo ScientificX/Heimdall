@@ -1,18 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuthUser } from "@/lib/auth";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
+import { requireAuthUser } from "@/lib/core/auth";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import {
   cancelJob,
-  ensureJobSchedulerStarted,
   getJob,
   JOB_ID_RE,
   JobConflictError,
   resumeJob,
   retryJob,
   toPublicJobSummary,
-} from "@/lib/job-queue";
-import { sanitizeTraceId } from "@/lib/logger";
-import { runWithTenant } from "@/lib/tenant-context";
+} from "@/lib/jobs/queue";
+import { sanitizeTraceId } from "@/lib/observability/logger";
+import { runWithTenant } from "@/lib/core/tenant-context";
 
 function jsonTraced(data: unknown, traceId: string, status = 200) {
   return NextResponse.json(data, {
@@ -35,8 +34,7 @@ export async function POST(
   const { id } = await context.params;
 
   return runWithTenant(auth.user, async () => {
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
 
     if (!id || !JOB_ID_RE.test(id)) {
       return jsonTraced({ ok: false, error: "Job not found.", traceId }, traceId, 404);

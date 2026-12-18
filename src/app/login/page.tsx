@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { HeimdallActionBusy } from "@/components/HeimdallLoader";
+import { HeimdallActionBusy } from "@/components/ui/HeimdallLoader";
 
 function sanitizeNextPath(raw: string | null): string {
   if (!raw) return "/";

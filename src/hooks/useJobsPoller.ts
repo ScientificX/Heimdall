@@ -9,7 +9,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import type { JobPoolStats, PublicJobSummary, TenantJobPoolSummary } from "@/lib/types";
+import type { JobPoolStats, PublicJobSummary, TenantJobPoolSummary } from "@/types";
 
 const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "waiting_external"]);
 const TERMINAL_OR_PAUSED_STATUSES = new Set(["completed", "failed", "cancelled", "paused"]);

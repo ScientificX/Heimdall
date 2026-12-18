@@ -43,7 +43,7 @@
 - name: Sync R2 state sync, hydration, and snapshot scripts to {{ heimdall_root | default('/opt/heimdall') }}/scripts/
   become: true
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../../../scripts/{{ item }}"
+    src: "{{ playbook_dir }}/../../../scripts/ops/{{ item }}"
     dest: "{{ heimdall_root | default('/opt/heimdall') }}/scripts/{{ item }}"
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"

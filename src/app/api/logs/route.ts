@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuthUser } from "@/lib/auth";
+import { requireAuthUser } from "@/lib/core/auth";
 import {
   hasOpenSearchSecret,
   isMultiUserInitialized,
@@ -8,7 +8,7 @@ import {
   loadGlobalConfig,
   saveOpenSearchApiKey,
   saveOpenSearchPassword,
-} from "@/lib/config";
+} from "@/lib/core/config";
 import {
   createTraceId,
   getRawLogFilePath,
@@ -18,26 +18,25 @@ import {
   readLocalLogs,
   readLocalLogsForDate,
   sanitizeTraceId,
-} from "@/lib/logger";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
+} from "@/lib/observability/logger";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import {
   enqueueJob,
-  ensureJobSchedulerStarted,
   JobConflictError,
   JobQueueBackpressureError,
   JobWaitTimeoutError,
   toPublicJobSummary,
   waitForJob,
-} from "@/lib/job-queue";
+} from "@/lib/jobs/queue";
 import {
   ensureOpenSearchTemplate,
   flushOpenSearchBuffer,
   getOpenSearchSinkStats,
   probeOpenSearch,
   queryOpenSearchLogs,
-} from "@/lib/opensearch-sink";
-import { runWithTenant } from "@/lib/tenant-context";
-import type { OpenSearchAuthType } from "@/lib/types";
+} from "@/lib/observability/opensearch-sink";
+import { runWithTenant } from "@/lib/core/tenant-context";
+import type { OpenSearchAuthType } from "@/types";
 
 const ADMIN_LOG_ACTIONS = new Set([
   "probe_opensearch",
@@ -340,8 +339,7 @@ export async function POST(req: NextRequest) {
         );
       }
       const dateStr = body.date ? String(body.date).trim() : "";
-      registerDefaultJobHandlers();
-      ensureJobSchedulerStarted();
+      ensureJobSystemReady();
 
       const { job: queueJob, deduplicated } = enqueueJob({
         user: auth.user,
@@ -443,8 +441,7 @@ export async function POST(req: NextRequest) {
     if (action === "prune_logs") {
       const retentionDays =
         typeof body.retentionDays === "number" ? body.retentionDays : undefined;
-      registerDefaultJobHandlers();
-      ensureJobSchedulerStarted();
+      ensureJobSystemReady();
 
       const { job: queueJob, deduplicated } = enqueueJob({
         user: auth.user,

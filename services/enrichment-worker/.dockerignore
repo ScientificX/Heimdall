@@ -5,3 +5,5 @@
 !requirements.txt
 !pipeline.py
 !app.py
+!worker
+!worker/**

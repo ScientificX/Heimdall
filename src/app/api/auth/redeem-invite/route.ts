@@ -6,10 +6,10 @@ import {
   createSession,
   getClientIp,
   redeemInviteCode,
-} from "@/lib/auth";
-import { isMultiUserInitialized, loadGlobalConfig } from "@/lib/config";
-import { logInfo, logWarn } from "@/lib/logger";
-import type { StylePackId } from "@/lib/types";
+} from "@/lib/core/auth";
+import { isMultiUserInitialized, loadGlobalConfig } from "@/lib/core/config";
+import { logInfo, logWarn } from "@/lib/observability/logger";
+import type { StylePackId } from "@/types";
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req);

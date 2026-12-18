@@ -12,7 +12,7 @@ Treat every view as **printed archival stock clamped into a machined hardware fr
 2. **Zero Soft SaaS Polish:** No `backdrop-filter`, `backdrop-blur`, soft ambient `box-shadow`, neon outer glows, radial hero washes, or smooth opacity/scale transitions (`transition: none` / `0ms` snaps only).
 3. **Zero Sci-Fi Clichés:** No 45° chamfered `clip-path` octagons and no novelty sci-fi display fonts (`Orbitron`, `Rajdhani`). Keep geometry strictly orthogonal (`90deg`).
 4. **Offline-Safe Font Loading:** Fonts load exclusively via `<link>` in `src/app/layout.tsx` (`Instrument Serif`, `Barlow Condensed`, `IBM Plex Mono`). Do not add `@import url('https://fonts.googleapis.com/...')` in CSS or `next/font/google` in TS.
-5. **Heimdall Loader Contract:** Use the 4-tier architecture in `src/components/HeimdallLoader.tsx` (`HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallSyncBadge`, `HeimdallModuleLoader`, `HeimdallActionBusy`, `HeimdallFrameScanner`, and `CompletionTicket`) rather than ad-hoc spinners or toast libraries.
+5. **Heimdall Loader Contract:** Use the 4-tier architecture in `src/components/ui/HeimdallLoader.tsx` (`HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallSyncBadge`, `HeimdallModuleLoader`, `HeimdallActionBusy`, `HeimdallFrameScanner`, and `CompletionTicket`) rather than ad-hoc spinners or toast libraries.
 
 ---
 
@@ -40,7 +40,7 @@ Treat every view as **printed archival stock clamped into a machined hardware fr
 
 ---
 
-## 4. Reference Token & `@layer components` Guide (`src/app/tokens.css`)
+## 4. Reference Token & `@layer components` Guide (`src/styles/tokens.css`)
 
 To resolve `[H-22]` in `findings.md` without breaking Tailwind v4 utility overrides (`p-*`, `border-*`, `bg-*`), keep CSS custom properties on `:root` / dark-theme selectors, and place reusable structural/material classes inside `@layer components`:
 
@@ -318,7 +318,7 @@ To resolve `[H-22]` in `findings.md` without breaking Tailwind v4 utility overri
 }
 ```
 
-> **Migration Note for `[H-22]`:** When moving existing `src/app/tokens.css` classes into `@layer components`, audit call sites in `src/app/page.tsx` and `src/components/*` where Tailwind utilities (`p-*`, `bg-*`, `border-*`) sit on the same element as `.swiss-cell` or `.action-cell`—those Tailwind utilities will now win cleanly as intended.
+> **Migration Note for `[H-22]`:** When moving existing `src/styles/tokens.css` classes into `@layer components`, audit call sites in `src/app/page.tsx` and `src/components/**` where Tailwind utilities (`p-*`, `bg-*`, `border-*`) sit on the same element as `.swiss-cell` or `.action-cell`—those Tailwind utilities will now win cleanly as intended.
 
 ---
 

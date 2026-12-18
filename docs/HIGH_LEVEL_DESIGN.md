@@ -82,9 +82,9 @@ flowchart TB
 
 | Boundary | Responsibilities | Key Guarantees |
 | :--- | :--- | :--- |
-| **Presentation Tier** (`src/app/page.tsx`, `src/components/*`, `src/lib/url-router.ts`) | Tab/sub-view routing synced to URL search params, optimistic state mutations, client OKLCH screenshot sampling (`screenshot-oklch.ts`), and responsive (`320px+`) PWA rendering. | Full `pushState` / `popstate` browser navigation; client failure telemetry reported via `/api/logs`. |
+| **Presentation Tier** (`src/app/page.tsx`, `src/components/**`, `src/shared/**`, `src/hooks/useAtelierRouter.ts`) | Tab/sub-view routing synced to URL search params, optimistic state mutations, client OKLCH screenshot sampling (`src/components/closet/extract-garment-profile.ts`), and responsive (`320px+`) PWA rendering. | Full `pushState` / `popstate` browser navigation; client failure telemetry reported via `/api/logs`. |
 | **API & Orchestration Tier** (`src/app/api/*`) | Request validation, `traceId` issuance/propagation (`X-Heimdall-Trace-Id`), slim vs. full state assembly, server-side result caching (`todaySolveCache`, `cachedWeekPlan`, `cachedAnalyticsReport`). | Zero unhandled telemetry exceptions; uniform traced JSON responses. |
-| **Domain & Storage Tier** (`src/lib/*`, `./data/*`) | Pure outfit scoring (`engine.ts`), per-lane A/B calibration (`taste-calibrator.ts`, `taste-lanes.ts`), WAL SQLite persistence (`db.ts`), timed laundry transitions, media ETag caching, dual-engine lookbook rendering. | Seed catalog auto-hydration without overwriting live wear/laundry counters; exact + visual-twin combo suppression. |
+| **Domain & Storage Tier** (`src/lib/**`, `./data/*`) | Pure outfit scoring (`styling/engine.ts`), per-lane A/B calibration (`styling/taste-calibrator.ts`, `shared/taste-lanes.ts`), WAL SQLite persistence (`db/index.ts`), timed laundry transitions, media ETag caching, dual-engine lookbook rendering. Layered boundaries: `types → shared → lib`; `lib` is server-only and acyclic across `core/db/observability/styling/lookbook/antigravity/enrichment/jobs`. | Seed catalog auto-hydration without overwriting live wear/laundry counters; exact + visual-twin combo suppression; boundary/acyclicity enforced by `tests/invariants/architecture-boundaries.test.ts`. |
 
 ---
 
@@ -226,7 +226,7 @@ Key architectural invariants:
 
 ```mermaid
 flowchart LR
-  req["API / UI Request"] -->|"X-Heimdall-Trace-Id or createTraceId()"| emit["logEvent() in src/lib/logger.ts"]
+  req["API / UI Request"] -->|"X-Heimdall-Trace-Id or createTraceId()"| emit["logEvent() in src/lib/observability/logger.ts"]
   emit --> scrub["sanitizeForLog() (Secret Key Regex & Base64 Truncation)"]
   scrub --> levelGate{"level >= logging.level?"}
   levelGate -->|"No"| drop["No-op"]
@@ -255,7 +255,7 @@ Because `eventId` is indexed as `_id` in every `_bulk` action, streaming deliver
 ### 4.2 Always-On PC (Docker Compose Container Mode)
 - `Dockerfile` compiles Next.js in standalone mode (`DOCKER_BUILD=1`) onto `node:22-bookworm-slim` (`~0` native add-on compilation needed since `node:sqlite` is built into Node 22).
 - `docker-compose.yml` mounts `./data:/app/data`, configures `host.docker.internal:host-gateway`, and sets `DOCKER_CONTAINER=1`.
-- Both `resolveGatewayBaseUrl()` (`src/lib/lookbook-gen.ts`) and `resolveOpenSearchBaseUrl()` (`src/lib/opensearch-sink.ts`) detect `DOCKER_CONTAINER=1` and automatically translate configured `127.0.0.1` / `localhost` URLs to `host.docker.internal` so config remains portable across native and Docker deployments.
+- Both `resolveGatewayBaseUrl()` (`src/lib/lookbook/generator.ts`) and `resolveOpenSearchBaseUrl()` (`src/lib/observability/opensearch-sink.ts`) detect `DOCKER_CONTAINER=1` and automatically translate configured `127.0.0.1` / `localhost` URLs to `host.docker.internal` so config remains portable across native and Docker deployments.
 
 ### 4.3 Shared Single-Node OpenSearch Stack
 - Defined separately in `infra/opensearch/docker-compose.yml` so **one** lightweight OpenSearch (`Xms512m` / `Xmx512m`, `discovery.type=single-node`) and OpenSearch Dashboards instance can serve Heimdall alongside other personal self-hosted apps without duplicating JVM overhead.
@@ -268,7 +268,7 @@ Because `eventId` is indexed as `_id` in every `_bulk` action, streaming deliver
 | Domain | Mechanism | Implementation Location |
 | :--- | :--- | :--- |
 | **Path Traversal Prevention** | Resolves `[...slug]` against `path.resolve(getDataDir())` and rejects any path outside `dataRoot + path.sep` with HTTP `403`. Strict regex validation on `ingest_baked_lookbook` filenames (`^[a-zA-Z0-9_-]+\.(webp\|png\|jpg\|jpeg)$`). | `src/app/api/media/[...slug]/route.ts`, `src/app/api/actions/route.ts` |
-| **Secret Segregation & Redaction** | API keys and OpenSearch credentials live solely in `./data/secrets.local.json`. `sanitizeForLog()` masks keys matching `/password\|passwd\|secret\|token\|csrf\|cookie\|credential\|api[-_]?key\|^authorization$/i`, `sk-` / `AIza` / `Bearer` token strings, base64 `data:image/*` payloads, and strings `> 1200` chars. | `src/lib/config.ts`, `src/lib/logger.ts` |
-| **OpenSearch Transport** | Supports `none`, `basic`, and `api_key` auth, plus explicit `allowInsecureTls` flag via a per-request `https.Agent({ rejectUnauthorized: !cfg.allowInsecureTls })`. | `src/lib/opensearch-sink.ts` |
-| **SQLite Crash Resilience** | Uses `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = NORMAL` with multi-step transactions (`BEGIN` / `COMMIT` / `ROLLBACK`) for seed sync, session logging, and per-lane delta reversals. | `src/lib/db.ts` |
+| **Secret Segregation & Redaction** | API keys and OpenSearch credentials live solely in `./data/secrets.local.json`. `sanitizeForLog()` masks keys matching `/password\|passwd\|secret\|token\|csrf\|cookie\|credential\|api[-_]?key\|^authorization$/i`, `sk-` / `AIza` / `Bearer` token strings, base64 `data:image/*` payloads, and strings `> 1200` chars. | `src/lib/core/config.ts`, `src/lib/observability/logger.ts` |
+| **OpenSearch Transport** | Supports `none`, `basic`, and `api_key` auth, plus explicit `allowInsecureTls` flag via a per-request `https.Agent({ rejectUnauthorized: !cfg.allowInsecureTls })`. | `src/lib/observability/opensearch-sink.ts` |
+| **SQLite Crash Resilience** | Uses `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = NORMAL` with multi-step transactions (`BEGIN` / `COMMIT` / `ROLLBACK`) for seed sync, session logging, and per-lane delta reversals. | `src/lib/db/index.ts` |
 | **UI Overflow & Viewport Safety** | Tailwind v4 design tokens and flexbox `100dvh` layout guarantee zero horizontal overflow on narrow mobile devices (`320×740`) without disabling zoom/scroll ergonomics. | `src/app/layout.tsx`, `src/app/page.tsx` |

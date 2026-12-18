@@ -84,10 +84,10 @@ rollback: ## Roll back ENV=prod|uat to TAG=sha-XXXXXXX (optional FROM_DAILY=YYYY
 # Local R2 Multi-Tenant State Helpers
 # -----------------------------------------------------------------------------
 r2-sync: ## Snapshot local multi-tenant SQLite WAL DBs & state to r2:heimdall/live/ + backups/daily/
-	./scripts/sync-state-to-r2.sh --daily
+	./scripts/ops/sync-state-to-r2.sh --daily
 
 r2-list-daily: ## List dated daily state backups stored in r2:heimdall/backups/daily/
-	./scripts/hydrate-state-from-r2.sh --list-daily
+	./scripts/ops/hydrate-state-from-r2.sh --list-daily
 
 # -----------------------------------------------------------------------------
 # Local UAT Box (Lima Ubuntu 26.04 vz) & nektos/act CI/CD Parity

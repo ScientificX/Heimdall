@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit, getClientIp, inspectInviteCode } from "@/lib/auth";
-import { isMultiUserInitialized, loadGlobalConfig } from "@/lib/config";
+import { checkRateLimit, getClientIp, inspectInviteCode } from "@/lib/core/auth";
+import { isMultiUserInitialized, loadGlobalConfig } from "@/lib/core/config";
 
 export async function GET(req: NextRequest) {
   const ip = getClientIp(req);

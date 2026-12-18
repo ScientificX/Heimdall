@@ -481,5 +481,5 @@
   <rect x="724" y="841" width="14" height="6" fill="url(#hazard)" stroke="#D91636" stroke-width="0.75" />
   <text x="746" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9.5" font-weight="400" fill="#4A505C">UFW / air-gap</text>
 
-  <text x="1170" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#616875" text-anchor="end">GEN: scripts/generate-architecture-diagram.mjs</text>
+  <text x="1170" y="847" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="9" font-weight="400" fill="#616875" text-anchor="end">GEN: scripts/tools/generate-architecture-diagram.mjs</text>
 </svg>

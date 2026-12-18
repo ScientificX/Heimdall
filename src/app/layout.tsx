@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { ImageLightboxProvider } from "@/components/ImageLightbox";
-import "./globals.css";
+import { ImageLightboxProvider } from "@/components/ui/ImageLightbox";
+import "@/styles/globals.css";
 
 export const metadata: Metadata = {
   title: "Heimdall — Personal Wardrobe & Lookbook OS",

@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit, getClientIp, requireAuthUser } from "@/lib/auth";
-import { isMultiUserInitialized, loadConfig, loadGlobalConfig } from "@/lib/config";
+import { checkRateLimit, getClientIp, requireAuthUser } from "@/lib/core/auth";
+import { isMultiUserInitialized, loadConfig, loadGlobalConfig } from "@/lib/core/config";
 import { getGarmentById } from "@/lib/db";
-import { checkEnrichmentWorkerHealth } from "@/lib/enrichment-client";
+import { checkEnrichmentWorkerHealth } from "@/lib/enrichment/client";
 import {
   createEnrichmentBatchRecord,
   deleteEnrichmentJob,
@@ -14,13 +14,12 @@ import {
   updateEnrichmentBatchMeta,
   updateEnrichmentItem,
   type UploadSpoolManifest,
-} from "@/lib/enrichment-jobs";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
+} from "@/lib/enrichment/jobs";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import {
   assertSpoolBudget,
   cleanupSpoolDir,
   enqueueJob,
-  ensureJobSchedulerStarted,
   findLatestJobByIdempotencyKey,
   findMissingSpoolPaths,
   generateJobId,
@@ -32,16 +31,16 @@ import {
   toPublicJobSummary,
   toSpoolRelPath,
   waitForJob,
-} from "@/lib/job-queue";
-import { logError, logInfo, sanitizeTraceId } from "@/lib/logger";
-import { detectImageMagic, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
+} from "@/lib/jobs/queue";
+import { logError, logInfo, sanitizeTraceId } from "@/lib/observability/logger";
+import { detectImageMagic, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/core/media-store";
 import {
   enqueueScopedRetagItems,
   getVisionRetagQueue,
   removeRetagQueueItems,
-} from "@/lib/retag-queue";
-import { runWithTenant } from "@/lib/tenant-context";
-import type { EnrichmentSegmentationMethod, Garment, VisionRetagScope } from "@/lib/types";
+} from "@/lib/enrichment/retag-queue";
+import { runWithTenant } from "@/lib/core/tenant-context";
+import type { EnrichmentSegmentationMethod, Garment, VisionRetagScope } from "@/types";
 
 function getMaxZipUploadBytes(): { bytes: number; mb: number } {
   const mb = isMultiUserInitialized()
@@ -78,8 +77,7 @@ export async function GET(req: NextRequest) {
 
   const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id"));
   return runWithTenant(auth.user, async () => {
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
 
     const [workerHealth, jobs] = await Promise.all([
       checkEnrichmentWorkerHealth(),
@@ -113,8 +111,7 @@ export async function POST(req: NextRequest) {
   const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id"));
 
   return runWithTenant(auth.user, async () => {
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
     const contentType = req.headers.get("content-type") || "";
 
     try {

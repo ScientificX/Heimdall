@@ -26,11 +26,11 @@ This runbook deploys multi-tenant Heimdall (`v2.0` / Phase 4) to a **4 GB RAM Li
 ```text
 /opt/heimdall/data/
 ├── system/                                  # chmod 700
-│   ├── global_config.json                   # Seeded from deploy/templates/global_config.prod.json
+│   ├── global_config.json                   # Seeded from infra/templates/global_config.prod.json
 │   ├── secrets.local.json                   # chmod 600 — sessionSecret, R2 keys, cliProxyApiKey, optional geminiApiKey
 │   ├── users.db                             # Hydrated from r2:heimdall/live/system/users.db (WAL mode)
 │   └── cloudflared/                         # chown -R 65532:65532, chmod 700 (distroless cloudflared nonroot UID)
-│       ├── config.yml                       # chmod 644 — seeded from deploy/templates/cloudflared.config.example.yml
+│       ├── config.yml                       # chmod 644 — seeded from infra/templates/cloudflared.config.example.yml
 │       └── credentials.json                 # chmod 600 — Cloudflare Tunnel credentials file
 ├── users/
 │   └── magio/                               # Hydrated from r2:heimdall/live/users/magio/{db,state}/ (<2 MB)
@@ -49,7 +49,7 @@ This runbook deploys multi-tenant Heimdall (`v2.0` / Phase 4) to a **4 GB RAM Li
 
 1. **Snapshot latest multi-tenant DBs & state to R2 (`live/` + dated `backups/daily/`):**
    ```bash
-   ./scripts/sync-state-to-r2.sh --daily
+   ./scripts/ops/sync-state-to-r2.sh --daily
    ```
    *(All 432+ WebP/JPEG media files are already stored in `r2:heimdall/live/users/magio/media/` via `R2MediaStore`.)*
 
@@ -84,7 +84,7 @@ Copy `<TUNNEL_UUID>.json` securely to the VPS at `/opt/heimdall/data/system/clou
    - **Rule name:** `Heimdall Auth Rate Limit`
    - **When incoming requests match:** `Hostname equals heimdall.toesk.uk` **AND** (`URI Path starts with /api/auth/login` **OR** `URI Path starts with /api/auth/redeem-invite`)
    - **Then:** Block or Managed Challenge above `15 requests / 1 minute` per client IP (complements Heimdall's in-app rate limiter).
-4. **Upload Body Limit Alignment:** Cloudflare Free/Pro plans cap single HTTP request bodies at `100 MB`. `deploy/templates/global_config.prod.json` sets `"enrichment.maxZipMb": 95` so batch wardrobe ZIP uploads validate cleanly below Cloudflare's proxy cap.
+4. **Upload Body Limit Alignment:** Cloudflare Free/Pro plans cap single HTTP request bodies at `100 MB`. `infra/templates/global_config.prod.json` sets `"enrichment.maxZipMb": 95` so batch wardrobe ZIP uploads validate cleanly below Cloudflare's proxy cap.
 
 ---
 
@@ -227,15 +227,15 @@ mkdir -p /opt/heimdall/data/system/cloudflared \
 chmod 700 /opt/heimdall/data/system
 
 # 1. Production runtime config (workerUrl, forceSecureCookies: true, 120s ONNX idle unload, 95 MB ZIP cap)
-cp /opt/heimdall/deploy/templates/global_config.prod.json /opt/heimdall/data/system/global_config.json
+cp /opt/heimdall/infra/templates/global_config.prod.json /opt/heimdall/data/system/global_config.json
 
 # 2. Server secrets (generate a fresh 64-hex sessionSecret via `openssl rand -hex 32`)
-cp /opt/heimdall/deploy/templates/secrets.local.example.json /opt/heimdall/data/system/secrets.local.json
+cp /opt/heimdall/infra/templates/secrets.local.example.json /opt/heimdall/data/system/secrets.local.json
 chmod 600 /opt/heimdall/data/system/secrets.local.json
 nano /opt/heimdall/data/system/secrets.local.json
 
 # 3. Cloudflare Tunnel config + credentials (tunnel 6bfc3809-2890-4902-8044-d9edb9ce280b; group 65532 = distroless cloudflared)
-cp /opt/heimdall/deploy/templates/cloudflared.config.example.yml /opt/heimdall/data/system/cloudflared/config.yml
+cp /opt/heimdall/infra/templates/cloudflared.config.example.yml /opt/heimdall/data/system/cloudflared/config.yml
 # scp ~/.cloudflared/6bfc3809-2890-4902-8044-d9edb9ce280b.json from Mac -> /opt/heimdall/data/system/cloudflared/credentials.json
 sudo chown -R "$USER:65532" /opt/heimdall/data/system/cloudflared
 chmod 750 /opt/heimdall/data/system/cloudflared
@@ -248,7 +248,7 @@ chmod 640 /opt/heimdall/data/system/cloudflared/config.yml \
 cd /opt/heimdall
 
 # Pulls users.db + magio/wardrobe.db + state JSONs (<2 MB) while preserving your VPS global_config.json!
-./scripts/hydrate-state-from-r2.sh --yes
+./scripts/ops/hydrate-state-from-r2.sh --yes
 
 # Pre-download isnet-general-use.onnx (~170 MB) once onto the host bind-mount
 # (because enrichment-worker runs on an `internal: true` network with no outbound internet access!)
@@ -328,7 +328,7 @@ In Cloudflare Dashboard -> **R2 -> `heimdall` -> Settings -> Object lifecycle ru
 ### Redeploying Code Updates
 ```bash
 cd /opt/heimdall
-./scripts/sync-state-to-r2.sh
+./scripts/ops/sync-state-to-r2.sh
 git pull --ff-only origin main
 HEIMDALL_UID="$(id -u)" HEIMDALL_GID="$(id -g)" docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
@@ -420,7 +420,7 @@ make uat           # Auto-starts Lima VM + :5050 registry, checks R2 live, and r
 Standalone & day-to-day targets:
 - `make uat-up` — start/refresh the local `:5050` registry (with `REGISTRY_STORAGE_DELETE_ENABLED=true`), Lima VM, and `infra/uat/.act.secrets` standalone. Pass `SEED_LOCAL_MODELS=1` only if you intentionally want to pre-copy `./data/models/isnet-general-use.onnx` (verified by SHA-256) into the VM; default `0` keeps `make uat-clean` exercising the real ONNX download.
 - `make uat-seed-r2` — manually re-clone `r2:heimdall/live/` → `r2:heimdall/uat/` (excluding `/backups/**`) to refresh UAT data.
-- `make uat-fast` — fast inner-loop deploy (`scripts/image-context-hash.mjs` content-addressed tags, exact-tag `:5050` reuse, parallel BuildKit builds, isolated OpenTofu `init` + `output`, and `deploy.yml` with SSH multiplexing + timing receipt). Supports `FORCE_BUILD=1`, `NO_CACHE=1`, `ONLY=web|worker`, `VERIFY=1` (`typecheck` + `test:all`), `SYNC_R2=1` (default `0`), `VERIFY_WAL=1` (default `0`), `VERIFY_TUNNEL=0` (default `1`), `PROFILE=1`, and `TF_PLUGIN_CACHE_DIR`.
+- `make uat-fast` — fast inner-loop deploy (`scripts/tools/image-context-hash.mjs` content-addressed tags, exact-tag `:5050` reuse, parallel BuildKit builds, isolated OpenTofu `init` + `output`, and `deploy.yml` with SSH multiplexing + timing receipt). Supports `FORCE_BUILD=1`, `NO_CACHE=1`, `ONLY=web|worker`, `VERIFY=1` (`typecheck` + `test:all`), `SYNC_R2=1` (default `0`), `VERIFY_WAL=1` (default `0`), `VERIFY_TUNNEL=0` (default `1`), `PROFILE=1`, and `TF_PLUGIN_CACHE_DIR`.
 - `make uat` — bare-machine `nektos/act` CI/CD run (fresh ephemeral job containers, live R2 check, OpenTofu + Ansible end-to-end; reuses local `catthehacker/ubuntu:act-24.04` with `--pull=false` unless `ACT_PULL=1`, runs up to `ACT_JOBS=3` concurrent jobs, and reuses exact content-addressed `:5050` images unless `FORCE_BUILD=1`).
 - `make uat-logs` — stream container logs inside the VM (`SVC=heimdall|enrichment-worker|cloudflared`, `TAIL=100`).
 - `make uat-ssh` — open an interactive multiplexed SSH shell to `deploy@127.0.0.1:2222`.

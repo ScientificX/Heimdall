@@ -8,10 +8,10 @@ import {
   SESSION_COOKIE_NAME,
   updateUserPassword,
   verifyUserPasswordById,
-} from "@/lib/auth";
-import { isMultiUserInitialized } from "@/lib/config";
-import { logInfo } from "@/lib/logger";
-import { runWithTenant } from "@/lib/tenant-context";
+} from "@/lib/core/auth";
+import { isMultiUserInitialized } from "@/lib/core/config";
+import { logInfo } from "@/lib/observability/logger";
+import { runWithTenant } from "@/lib/core/tenant-context";
 
 export async function POST(req: NextRequest) {
   const auth = requireAuthUser(req);

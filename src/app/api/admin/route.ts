@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { validateInjectionPattern } from "@/lib/antigravity-security";
-import { getAntigravityBridgeStatus } from "@/lib/antigravity-bridge";
+import { validateInjectionPattern } from "@/lib/antigravity/security";
+import { getAntigravityBridgeStatus } from "@/lib/antigravity/bridge";
 import {
   createInvite,
   deleteAllSessionsForUser,
@@ -13,8 +13,8 @@ import {
   revokeInvite,
   updateUserAdminFields,
   updateUserPassword,
-} from "@/lib/auth";
-import { getBakeQueue } from "@/lib/bake-queue";
+} from "@/lib/core/auth";
+import { getBakeQueue } from "@/lib/lookbook/bake-queue";
 import {
   DEFAULT_ANTIGRAVITY_SECURITY,
   getSystemSecrets,
@@ -24,13 +24,13 @@ import {
   loadGlobalConfig,
   saveGlobalConfig,
   saveSystemSecretField,
-} from "@/lib/config";
+} from "@/lib/core/config";
 import { getAllGarments, getAllLookbooks } from "@/lib/db";
-import { logInfo } from "@/lib/logger";
-import { probeImageGateway } from "@/lib/lookbook-gen";
-import { getMediaStore, resetMediaStoreForTests } from "@/lib/media-store";
-import { getOpenSearchSinkStats } from "@/lib/opensearch-sink";
-import { runWithTenant } from "@/lib/tenant-context";
+import { logInfo } from "@/lib/observability/logger";
+import { probeImageGateway } from "@/lib/lookbook/generator";
+import { getMediaStore, resetMediaStoreForTests } from "@/lib/core/media-store";
+import { getOpenSearchSinkStats } from "@/lib/observability/opensearch-sink";
+import { runWithTenant } from "@/lib/core/tenant-context";
 
 export async function GET(req: NextRequest) {
   const auth = requireAdminUser(req);

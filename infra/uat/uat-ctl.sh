@@ -597,8 +597,8 @@ PY
   fi
 
   local web_ctx worker_ctx web_tag worker_tag
-  web_ctx="$(node "${REPO_ROOT}/scripts/image-context-hash.mjs" web)"
-  worker_ctx="$(node "${REPO_ROOT}/scripts/image-context-hash.mjs" worker)"
+  web_ctx="$(node "${REPO_ROOT}/scripts/tools/image-context-hash.mjs" web)"
+  worker_ctx="$(node "${REPO_ROOT}/scripts/tools/image-context-hash.mjs" worker)"
   web_tag="${web_ctx}"
   worker_tag="${worker_ctx}"
 

@@ -2,12 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
-import { closeUsersDb, resetRateLimitsForTests } from "@/lib/auth";
-import { DEFAULT_GLOBAL_CONFIG, saveGlobalConfig } from "@/lib/config";
+import { closeUsersDb, resetRateLimitsForTests } from "@/lib/core/auth";
+import { DEFAULT_GLOBAL_CONFIG, saveGlobalConfig } from "@/lib/core/config";
 import { closeAllTenantDbs } from "@/lib/db";
-import { closeJobQueue, shutdownJobScheduler } from "@/lib/job-queue";
-import { resetMediaStoreForTests } from "@/lib/media-store";
-import type { GlobalConfig } from "@/lib/types";
+import { closeJobQueue, shutdownJobScheduler } from "@/lib/jobs/queue";
+import { resetMediaStoreForTests } from "@/lib/core/media-store";
+import type { GlobalConfig } from "@/types";
 
 const MANAGED_ENV_KEYS = [
   "HEIMDALL_DATA_DIR",

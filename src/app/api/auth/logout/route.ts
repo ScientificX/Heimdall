@@ -4,7 +4,7 @@ import {
   deleteSession,
   parseCookieHeader,
   SESSION_COOKIE_NAME,
-} from "@/lib/auth";
+} from "@/lib/core/auth";
 
 export async function POST(req: NextRequest) {
   const token = parseCookieHeader(req.headers.get("cookie"), SESSION_COOKIE_NAME);

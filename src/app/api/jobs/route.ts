@@ -1,15 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuthUser } from "@/lib/auth";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
+import { requireAuthUser } from "@/lib/core/auth";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import {
-  ensureJobSchedulerStarted,
   getPoolStats,
   listJobs,
   toPublicJobSummary,
-} from "@/lib/job-queue";
-import { sanitizeTraceId } from "@/lib/logger";
-import { runWithTenant } from "@/lib/tenant-context";
-import type { JobStatus } from "@/lib/types";
+} from "@/lib/jobs/queue";
+import { sanitizeTraceId } from "@/lib/observability/logger";
+import { runWithTenant } from "@/lib/core/tenant-context";
+import type { JobStatus } from "@/types";
 
 const VALID_JOB_STATUSES = new Set<JobStatus>([
   "queued",
@@ -38,8 +37,7 @@ export async function GET(req: NextRequest) {
   const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id"));
 
   return runWithTenant(auth.user, async () => {
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
 
     const url = new URL(req.url);
     const scopeParam = url.searchParams.get("scope");

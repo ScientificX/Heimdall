@@ -2,9 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArchivedQueuePanel } from "@/components/ArchivedQueuePanel";
-import { ClosetAndSimulator } from "@/components/ClosetAndSimulator";
-import { ControlPlaneView } from "@/components/ControlPlaneView";
+import { ArchivedQueuePanel } from "@/components/queues/ArchivedQueuePanel";
+import { ClosetAndSimulator } from "@/components/closet/ClosetAndSimulator";
+import { ControlPlaneView } from "@/components/settings/ControlPlaneView";
 import {
   HeimdallBootChassis,
   HeimdallCompletionDock,
@@ -12,25 +12,25 @@ import {
   HeimdallSyncRail,
   type CompletionTicket,
   type CompletionTone,
-} from "@/components/HeimdallLoader";
-import { LaundryHub } from "@/components/LaundryHub";
-import { LookDeckCycler } from "@/components/LookDeckCycler";
-import { OutfitCard } from "@/components/OutfitCard";
-import { QueuesHubView } from "@/components/QueuesHubView";
-import { TasteCalibratorModal } from "@/components/TasteCalibratorModal";
-import { WeekAndTripView } from "@/components/WeekAndTripView";
+} from "@/components/ui/HeimdallLoader";
+import { LaundryHub } from "@/components/laundry/LaundryHub";
+import { LookDeckCycler } from "@/components/today/LookDeckCycler";
+import { OutfitCard } from "@/components/today/OutfitCard";
+import { QueuesHubView } from "@/components/queues/QueuesHubView";
+import { TasteCalibratorModal } from "@/components/taste/TasteCalibratorModal";
+import { WeekAndTripView } from "@/components/planner/WeekAndTripView";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
-import { resolveMobileSlideIndex } from "@/lib/deck-selection";
+import { useAtelierRouter } from "@/hooks/useAtelierRouter";
+import { resolveMobileSlideIndex } from "@/shared/deck-selection";
 import {
   type ActiveTab,
   parseRouteFromSearch,
-  useAtelierRouter,
-} from "@/lib/url-router";
+} from "@/shared/url-router";
 import {
   CALIBRATION_LANE_META,
   isAnyTasteCalibrated,
   resolveStyleLane,
-} from "@/lib/taste-lanes";
+} from "@/shared/taste-lanes";
 import type {
   AntigravityBakeJob,
   AntigravityBridgeStatus,
@@ -51,7 +51,7 @@ import type {
   PublicJobSummary,
   ScoredOutfit,
   VisionRetagQueueState,
-} from "@/lib/types";
+} from "@/types";
 
 const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string; sub: string }[] = [
   { id: "office_smart", code: "01", label: "Office Smart", shortLabel: "Office", sub: "Everyday workwear" },

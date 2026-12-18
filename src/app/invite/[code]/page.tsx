@@ -3,8 +3,8 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { HeimdallActionBusy } from "@/components/HeimdallLoader";
-import type { StylePackId } from "@/lib/types";
+import { HeimdallActionBusy } from "@/components/ui/HeimdallLoader";
+import type { StylePackId } from "@/types";
 
 interface InviteInfoResponse {
   ok: boolean;

@@ -94,7 +94,7 @@ jobs:
         env:
           DISABLE_ONNX: "1"
           PYTHONPATH: services/enrichment-worker
-        run: pytest -v services/enrichment-worker/test_worker.py
+        run: pytest -v services/enrichment-worker/tests/test_worker.py
 
   # ---------------------------------------------------------------------------
   # Stage 1C: Docker Compose, OpenTofu v1.10 & Ansible Playbook Syntax Gate
@@ -202,8 +202,8 @@ jobs:
           fi
 
           if [[ "${LOCAL_MODE}" == "true" ]]; then
-            WEB_RELEASE_TAG="$(node scripts/image-context-hash.mjs web)"
-            WORKER_RELEASE_TAG="$(node scripts/image-context-hash.mjs worker)"
+            WEB_RELEASE_TAG="$(node scripts/tools/image-context-hash.mjs web)"
+            WORKER_RELEASE_TAG="$(node scripts/tools/image-context-hash.mjs worker)"
             RELEASE_TAG="${WEB_RELEASE_TAG}"
             WEB_TAGS="localhost:5050/heimdall-uat/heimdall:${WEB_RELEASE_TAG}"
             WORKER_TAGS="localhost:5050/heimdall-uat/heimdall-enrichment-worker:${WORKER_RELEASE_TAG}"

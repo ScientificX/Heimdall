@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createTestWorkspace, makeRequest, type TestWorkspace } from "./helpers/env";
+import { createTestWorkspace, makeRequest, type TestWorkspace } from "@/../tests/helpers/env";
 import { register } from "@/instrumentation";
-import { hasJobHandler, unregisterJobHandler } from "@/lib/job-queue";
+import { hasJobHandler, unregisterJobHandler } from "@/lib/jobs/queue";
 import { middleware } from "@/middleware";
 
 describe("middleware and instrumentation", () => {

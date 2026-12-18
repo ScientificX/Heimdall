@@ -2,15 +2,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { loadAntigravityJobs, markHashCompletedInJobs, syncAntigravityJobs } from "@/lib/antigravity-bridge";
-import { getClientIp, requireAuthUser } from "@/lib/auth";
+import { loadAntigravityJobs, markHashCompletedInJobs, syncAntigravityJobs } from "@/lib/antigravity/bridge";
+import { getClientIp, requireAuthUser } from "@/lib/core/auth";
 import {
   buildBakeQueueItem,
   clearBakeQueue,
   getBakeQueue,
   queueOutfitForBake,
   removeBakeQueueItem,
-} from "@/lib/bake-queue";
+} from "@/lib/lookbook/bake-queue";
 import {
   getDataDir,
   isMultiUserInitialized,
@@ -21,7 +21,7 @@ import {
   saveConfig,
   saveGeminiApiKey,
   saveGlobalConfig,
-} from "@/lib/config";
+} from "@/lib/core/config";
 import {
   adjustPairwiseAffinity,
   archiveCombination,
@@ -53,8 +53,8 @@ import {
   computeTwinKeyFromIds,
   packTripCapsule,
   simulatePurchaseUnlock,
-} from "@/lib/engine";
-import { buildTwinCanonicalMap } from "@/lib/garment-rules";
+} from "@/lib/styling/engine";
+import { buildTwinCanonicalMap } from "@/lib/styling/garment-rules";
 import {
   buildCalibrationDuels,
   buildCalibrationOverview,
@@ -63,13 +63,13 @@ import {
   computeLanePoolCounts,
   extractOutfitStyleFeatures,
   solveTasteWeightsFromSession,
-} from "@/lib/taste-calibrator";
+} from "@/lib/styling/taste-calibrator";
 import {
   bucketToCalibrationLane,
   CALIBRATION_LANE_ORDER,
   DEFAULT_LANE_WEIGHTS,
   STYLE_LANE_IDS,
-} from "@/lib/taste-lanes";
+} from "@/shared/taste-lanes";
 import type {
   AntigravityBakeJob,
   AuthUser,
@@ -84,36 +84,35 @@ import type {
   StyleLaneId,
   TasteDuelChoice,
   TriptychTripletRecord,
-} from "@/lib/types";
+} from "@/types";
 import {
   canUseLiveGateway,
   cleanupSupersededLookbookMedia,
   probeImageGateway,
   resolveEffectiveRenderSettings,
-} from "@/lib/lookbook-gen";
-import { evaluateBakeQueuePackEligibility, planBakeQueuePacking } from "@/lib/triptych-baker";
-import { createTraceId, logDebug, logError, logInfo, logWarn, sanitizeTraceId } from "@/lib/logger";
+} from "@/lib/lookbook/generator";
+import { evaluateBakeQueuePackEligibility, planBakeQueuePacking } from "@/lib/lookbook/triptych-baker";
+import { createTraceId, logDebug, logError, logInfo, logWarn, sanitizeTraceId } from "@/lib/observability/logger";
 import {
   detectImageMagic,
   getMediaStore,
   inferContentType,
   parseImageDimensions,
-} from "@/lib/media-store";
-import { isValidSignatureHash, MAX_BAKE_IMAGE_BYTES } from "@/lib/antigravity-security";
-import { formatOutfitPlusTitle } from "@/lib/style-packs";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
+} from "@/lib/core/media-store";
+import { isValidSignatureHash, MAX_BAKE_IMAGE_BYTES } from "@/lib/antigravity/security";
+import { formatOutfitPlusTitle } from "@/lib/styling/style-packs";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import {
   enqueueJob,
-  ensureJobSchedulerStarted,
   JobConflictError,
   JobQueueBackpressureError,
   JobWaitTimeoutError,
   resumeJob,
   toPublicJobSummary,
   waitForJob,
-} from "@/lib/job-queue";
-import { runWithTenant } from "@/lib/tenant-context";
-import { getFiveDayCommuteForecast } from "@/lib/weather";
+} from "@/lib/jobs/queue";
+import { runWithTenant } from "@/lib/core/tenant-context";
+import { getFiveDayCommuteForecast } from "@/lib/styling/weather";
 
 const analyticsCache = new Map<string, ClosetAnalyticsReport>();
 
@@ -127,8 +126,7 @@ async function dispatchAntigravityViaQueue(opts: {
   replaceExisting?: boolean;
   rotationSalt?: string;
 }) {
-  registerDefaultJobHandlers();
-  ensureJobSchedulerStarted();
+  ensureJobSystemReady();
 
   const { job: queueJob } = enqueueJob({
     user: opts.user,
@@ -270,8 +268,7 @@ async function enqueueLiveLookbookRender(opts: {
   rotationSalt?: string;
   excludeBackdropIds?: string[];
 }) {
-  registerDefaultJobHandlers();
-  ensureJobSchedulerStarted();
+  ensureJobSystemReady();
 
   const signatureHash = computeOutfitHash(opts.slots);
   const slotIds = {
@@ -1092,8 +1089,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      registerDefaultJobHandlers();
-      ensureJobSchedulerStarted();
+      ensureJobSystemReady();
 
       const signatureHashes = targetItems.map((item) => item.signatureHash);
       const packMode: "auto" | "singles" = body.packMode === "singles" ? "singles" : "auto";

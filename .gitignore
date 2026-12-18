@@ -46,6 +46,7 @@ __pycache__/
 # OS & editor files
 .DS_Store
 Thumbs.db
+.idea/
 *.pem
 *.swp
 
@@ -79,4 +80,3 @@ docs/ENVIRONMENTS_CHEATSHEET.md
 
 # Local-only codebase audit findings (never commit)
 /findings.md
-

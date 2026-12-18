@@ -1,5 +1,5 @@
 import zlib from "node:zlib";
-import type { AuthUser, DailyForecastSummary, Garment } from "@/lib/types";
+import type { AuthUser, DailyForecastSummary, Garment } from "@/types";
 
 export function makeAuthUser(overrides?: Partial<AuthUser>): AuthUser {
   return {

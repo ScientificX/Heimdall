@@ -9,17 +9,11 @@ from typing import Any, Literal, Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from pipeline import (
-    MAX_BATCH_ITEMS,
-    MAX_ZIP_ENTRY_BYTES,
-    MAX_ZIP_UNCOMPRESSED_BYTES,
-    OnnxSessionManager,
-    build_contact_sheets,
-    compose_triptych_recipe,
-    extract_zip_images,
-    segment_and_extract_oklch,
-    slice_triptych_bytes,
-)
+from worker.config import MAX_BATCH_ITEMS, MAX_ZIP_ENTRY_BYTES, MAX_ZIP_UNCOMPRESSED_BYTES
+from worker.imaging import build_contact_sheets, extract_zip_images
+from worker.onnx_manager import OnnxSessionManager
+from worker.segment import segment_and_extract_oklch
+from worker.triptych import compose_triptych_recipe, slice_triptych_bytes
 
 app = FastAPI(title="Heimdall Enrichment Worker", version="1.0.0")
 onnx_manager = OnnxSessionManager()

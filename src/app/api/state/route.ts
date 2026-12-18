@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAntigravityBridgeStatus, loadAntigravityJobs } from "@/lib/antigravity-bridge";
-import { isValidSignatureHash } from "@/lib/antigravity-security";
-import { buildCurrentUserPayload, requireAuthUser } from "@/lib/auth";
-import { getBakeQueue } from "@/lib/bake-queue";
+import { getAntigravityBridgeStatus, loadAntigravityJobs } from "@/lib/antigravity/bridge";
+import { isValidSignatureHash } from "@/lib/antigravity/security";
+import { buildCurrentUserPayload, requireAuthUser } from "@/lib/core/auth";
+import { getBakeQueue } from "@/lib/lookbook/bake-queue";
 import {
   buildInstancePolicySummary,
   getEffectiveCliProxyApiKey,
@@ -11,10 +11,10 @@ import {
   loadConfig,
   loadGlobalConfig,
   resolveUserProfileRefRelPath,
-} from "@/lib/config";
-import { canUseLiveGateway } from "@/lib/lookbook-gen";
-import { getMediaStore } from "@/lib/media-store";
-import { buildTenantMediaUrl } from "@/lib/media-url";
+} from "@/lib/core/config";
+import { canUseLiveGateway } from "@/lib/lookbook/generator";
+import { getMediaStore } from "@/lib/core/media-store";
+import { buildTenantMediaUrl } from "@/shared/media-url";
 import {
   getAllArchivedCombinations,
   getAllGarments,
@@ -25,23 +25,23 @@ import {
   getPairwiseAffinityMap,
   getTodayLiveRendersCount,
 } from "@/lib/db";
-import { generateRankedOutfits, resolveFocusedOutfit, solveFiveDayWeek } from "@/lib/engine";
-import { createTraceId, logEvent, sanitizeTraceId } from "@/lib/logger";
-import { getOpenSearchSinkStats } from "@/lib/opensearch-sink";
-import { getVisionRetagQueue } from "@/lib/retag-queue";
+import { generateRankedOutfits, resolveFocusedOutfit, solveFiveDayWeek } from "@/lib/styling/engine";
+import { createTraceId, logEvent, sanitizeTraceId } from "@/lib/observability/logger";
+import { getOpenSearchSinkStats } from "@/lib/observability/opensearch-sink";
+import { getVisionRetagQueue } from "@/lib/enrichment/retag-queue";
 import {
   buildCalibrationOverview,
   buildFormalityCombinationAudit,
-} from "@/lib/taste-calibrator";
-import { STYLE_LANE_IDS } from "@/lib/taste-lanes";
-import { runWithTenant } from "@/lib/tenant-context";
+} from "@/lib/styling/taste-calibrator";
+import { STYLE_LANE_IDS } from "@/shared/taste-lanes";
+import { runWithTenant } from "@/lib/core/tenant-context";
 import type {
   DailyForecastSummary,
   DayMode,
   FocusedOutfitResolution,
   ScoredOutfit,
-} from "@/lib/types";
-import { getFiveDayCommuteForecast } from "@/lib/weather";
+} from "@/types";
+import { getFiveDayCommuteForecast } from "@/lib/styling/weather";
 
 const weekPlanCache = new Map<
   string,

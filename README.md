@@ -11,7 +11,7 @@
 [![TypeScript 5.7](https://img.shields.io/badge/TypeScript-5.7-090A0D?style=flat-square&logo=typescript&logoColor=C8FF00)](https://www.typescriptlang.org/)
 [![SQLite WAL](https://img.shields.io/badge/SQLite-node%3Asqlite%20WAL-090A0D?style=flat-square&logo=sqlite&logoColor=C8FF00)](https://nodejs.org/)
 [![Enrichment Worker](https://img.shields.io/badge/CV%20Sidecar-FastAPI%20%2B%20ONNX-090A0D?style=flat-square&logo=fastapi&logoColor=C8FF00)](services/enrichment-worker/app.py)
-[![Cloudflare R2](https://img.shields.io/badge/MediaStore-Cloudflare%20R2-090A0D?style=flat-square&logo=cloudflare&logoColor=C8FF00)](src/lib/media-store.ts)
+[![Cloudflare R2](https://img.shields.io/badge/MediaStore-Cloudflare%20R2-090A0D?style=flat-square&logo=cloudflare&logoColor=C8FF00)](src/lib/core/media-store.ts)
 [![Docker Compose](https://img.shields.io/badge/Deploy-Docker%20%2B%20IaC-090A0D?style=flat-square&logo=docker&logoColor=C8FF00)](docker-compose.yml)
 
 [Capabilities](#key-capabilities) · [Walkthrough](#see-it-in-action) · [Architecture](#system-architecture) · [Quick Start](#quick-start) · [VPS & IaC](#production-vps-iac--local-uat) · [Docs](#documentation-suite)
@@ -51,7 +51,7 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
     <td width="50%" valign="top">
       <a href="docs/assets/boot-loader.gif"><img src="docs/assets/boot-loader.gif" alt="Heimdall Cold-Boot Hardware Chassis Animation" width="100%" /></a>
       <br />
-      <sub><strong>Cold-Boot Hardware Chassis</strong> — Tier 1 <a href="src/components/HeimdallLoader.tsx"><code>HeimdallBootChassis</code></a> (<a href="src/app/loading.tsx"><code>loading.tsx</code></a>) with stepped Acid Volt scanline, cyan sprocket rail, Tyvek row indexer, and live <code>02 → 04</code> telemetry stages.</sub>
+      <sub><strong>Cold-Boot Hardware Chassis</strong> — Tier 1 <a href="src/components/ui/HeimdallLoader.tsx"><code>HeimdallBootChassis</code></a> (<a href="src/app/loading.tsx"><code>loading.tsx</code></a>) with stepped Acid Volt scanline, cyan sprocket rail, Tyvek row indexer, and live <code>02 → 04</code> telemetry stages.</sub>
     </td>
     <td width="50%" valign="top">
       <a href="docs/assets/view-planner.png"><img src="docs/assets/view-planner.png" alt="5-Day Weather Matrix" width="100%" /></a>
@@ -82,13 +82,13 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
 
 | Area | What Heimdall Ships (`v2.2`) |
 | :--- | :--- |
-| **100-Pt OKLCH Engine & Style Packs** | Scores outfits across perceptual OKLCH contrast (`ΔL`, `ΔE`), pattern scale, 3-slice commute weather (morning, heated indoor office, evening return), silhouette/collar physics, rotation freshness, and learned garment affinity. Polymorphic [`style-packs.ts`](src/lib/style-packs.ts) supports **`menswear`**, **`womenswear`**, and **`unisex`** closets (including 1-piece `dress_jumpsuit`, `skirt`, monochrome texture bonuses, and sleeveless layering). |
+| **100-Pt OKLCH Engine & Style Packs** | Scores outfits across perceptual OKLCH contrast (`ΔL`, `ΔE`), pattern scale, 3-slice commute weather (morning, heated indoor office, evening return), silhouette/collar physics, rotation freshness, and learned garment affinity. Polymorphic [`style-packs.ts`](src/lib/styling/style-packs.ts) supports **`menswear`**, **`womenswear`**, and **`unisex`** closets (including 1-piece `dress_jumpsuit`, `skirt`, monochrome texture bonuses, and sleeveless layering). |
 | **Spotlight 75-Look Deck & Per-Lane Calibration** | Switch between curated **Top-5** picks and a **75-look interactive deck** with visual slot swaps, garment pinning, vibe filtering, shortlist comparisons, and browser History API URL state. Decoupled **30-second Bradley-Terry A/B duels** tune four independent style lanes (`office_smart`, `sharp_tailoring`, `evening_drinks`, `casual_weekend`) plus `high_low_audit`, with transactional per-lane rollback. |
 | **CPU-Only Photo Enrichment Sidecar** | FastAPI CV worker ([`services/enrichment-worker/`](services/enrichment-worker/app.py)) converts bulk ZIPs or single uploads into EXIF-normalized `3×3` contact sheets, generates `800×960` transparent WebP studio cutouts via `rembg` (`isnet-general-use` ONNX with automatic idle model unload + OKLab border matte fallback), extracts 3-cluster OKLCH swatches, feeds the VLM tagger + **Vision Re-Tag Queue**, and presents an interactive Review Grid before SQLite commit. |
 | **Starter Triptych Baker & Dual-Engine Lookbooks** | New closets unlock full-body lookbooks in batches of 3 via Submodular MMU selection, `1920×1080` 3-Column Visual Recipe sheets, and a 3-tier CV seam slicer (`720×1280` WebP) governed by an atomic SQLite CAS quota ledger (`1` credit = `3` lookbooks, auto-refunded on failure). Renders route via **`CLIProxyAPI`**, live **`gemini_direct`** failover, personal **BYOK** keys, or the zero-cost **Antigravity Bridge** file-drop pipeline. |
 | **5-Day Planner, Trip Packer & Laundry Hub** | Builds non-repeating 5-day weather rotations, compiles minimal carry-on trip capsules, diagnoses "orphan" wardrobe bottlenecks, tracks realized/projected Cost-Per-Wear (`CPW`), previews prospective purchases, and automates timed `airing_rest` / `hang_drying` transitions from per-category care budgets. |
-| **Tactile Graphic Realism UI & 4-Tier Loader** | Designed around [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md): `0px` orthogonal corners, `0ms` mechanical state snaps, Archival Xerox Light default + Anodized Dark mode, stamped chrome cap rails, Tyvek cutouts, and a 4-tier loader system ([`HeimdallLoader.tsx`](src/components/HeimdallLoader.tsx): `HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallModuleLoader`, `HeimdallFrameScanner`, and bottom-right `CompletionTicket` dock). |
-| **Multi-Tenant Security, R2 `MediaStore` & Telemetry** | Fail-closed `runWithTenant` isolation (`__legacy__` fallback removed), invite-only auth (`/login`, `/invite/[code]`, `/admin`) with `scryptSync`, `HttpOnly`/`Secure` cookies, strict `/api/media` allowlist & magic-byte validation, non-root container + default-deny `.dockerignore`, prompt-hardened zero-shell Antigravity ingestion ([`antigravity-security.ts`](src/lib/antigravity-security.ts), [`save-baked-lookbook.mjs`](scripts/save-baked-lookbook.mjs)), private R2 [`R2MediaStore`](src/lib/media-store.ts) (`128 MB` RAM LRU + disk cache), `tr_*` trace IDs, scrubbed daily JSONL, and optional OpenSearch shipping. |
+| **Tactile Graphic Realism UI & 4-Tier Loader** | Designed around [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md): `0px` orthogonal corners, `0ms` mechanical state snaps, Archival Xerox Light default + Anodized Dark mode, stamped chrome cap rails, Tyvek cutouts, and a 4-tier loader system ([`HeimdallLoader.tsx`](src/components/ui/HeimdallLoader.tsx): `HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallModuleLoader`, `HeimdallFrameScanner`, and bottom-right `CompletionTicket` dock). |
+| **Multi-Tenant Security, R2 `MediaStore` & Telemetry** | Fail-closed `runWithTenant` isolation (`__legacy__` fallback removed), invite-only auth (`/login`, `/invite/[code]`, `/admin`) with `scryptSync`, `HttpOnly`/`Secure` cookies, strict `/api/media` allowlist & magic-byte validation, non-root container + default-deny `.dockerignore`, prompt-hardened zero-shell Antigravity ingestion ([`antigravity-security.ts`](src/lib/antigravity/security.ts), [`save-baked-lookbook.mjs`](scripts/runtime/save-baked-lookbook.mjs)), private R2 [`R2MediaStore`](src/lib/core/media-store.ts) (`128 MB` RAM LRU + disk cache), `tr_*` trace IDs, scrubbed daily JSONL, and optional OpenSearch shipping. |
 
 ---
 
@@ -102,7 +102,7 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
   <img src="docs/assets/architecture-dark.svg" alt="Heimdall v2.2 System Architecture and Deployment Topology — Browser and Mobile PWA clients, Cloudflare Edge, UFW zero-ingress boundary, cloudflared, Next.js 15 Heimdall container with fail-closed AsyncLocalStorage tenancy and 5-pool SQLite job scheduler, air-gapped FastAPI ONNX enrichment worker, zero-.env ./data persistence, host CLIProxyAPI, Gemini Direct failover, Antigravity Bridge, Open-Meteo, Cloudflare R2, and optional OpenSearch" width="100%" />
 </picture>
 
-<sub>Zero-ingress 4 GB VPS topology with strict network isolation (<code>heimdall_edge</code> + air-gapped <code>heimdall_internal</code>), fail-closed <code>runWithTenant</code> multi-tenancy, zero-<code>.env</code> <code>./data</code> state, and runtime-switchable AI/VLM gateways. Regenerate both themes with <code>node scripts/generate-architecture-diagram.mjs</code>.</sub>
+<sub>Zero-ingress 4 GB VPS topology with strict network isolation (<code>heimdall_edge</code> + air-gapped <code>heimdall_internal</code>), fail-closed <code>runWithTenant</code> multi-tenancy, zero-<code>.env</code> <code>./data</code> state, and runtime-switchable AI/VLM gateways. Regenerate both themes with <code>node scripts/tools/generate-architecture-diagram.mjs</code>.</sub>
 
 </div>
 
@@ -205,7 +205,7 @@ See the full runbook in [`docs/VPS_DEPLOYMENT.md`](docs/VPS_DEPLOYMENT.md).
 Runtime behavior and credentials are stored in structured JSON and SQLite files under `./data/` instead of `.env` files, allowing live tuning from `/admin` and the **`[CFG]`** tab:
 
 - **`./data/system/global_config.json`**: Instance-wide `mediaStore` (`r2` / `local`), auth rate limits & session TTL, `enrichment` worker URL & ONNX idle unload timeout, feature policies, OpenSearch shipper settings, and shared `imageGen` gateway defaults.
-- **`./data/system/secrets.local.json`**: Server secrets (`sessionSecret`, R2 credentials, `cliProxyApiKey`, `geminiApiKey`, OpenSearch auth). Structured logging ([`src/lib/logger.ts`](src/lib/logger.ts)) scrubs matching secret values before persistence or shipping.
+- **`./data/system/secrets.local.json`**: Server secrets (`sessionSecret`, R2 credentials, `cliProxyApiKey`, `geminiApiKey`, OpenSearch auth). Structured logging ([`src/lib/observability/logger.ts`](src/lib/observability/logger.ts)) scrubs matching secret values before persistence or shipping.
 - **`./data/system/users.db`**: Multi-tenant user accounts, active sessions, single-use invite tokens, and atomic CAS render quota ledger.
 - **`./data/users/<slug>/`**: Isolated per-user `wardrobe.db`, `config.json`, `seed_catalog.json`, `bake_queue.json`, `enrichment_jobs.json`, `retag_queue.json`, `antigravity_jobs.json`, and local media/cache directories.
 
@@ -223,32 +223,42 @@ heimdall/
 ├── Makefile                        # OpenTofu, Ansible Vault, R2 sync & Lima UAT targets
 ├── package.json                    # Next.js 15.1.6 scripts (NODE_OPTIONS='--no-warnings')
 ├── public/                         # PWA manifest, icons, and studio placeholder cutouts
-├── deploy/templates/               # Production global_config, secrets & cloudflared templates
 ├── docs/                           # Architecture, Design System, LLD, enrichment, VPS runbook & assets
-├── services/
-│   └── enrichment-worker/          # CPU-only FastAPI + ONNX rembg + OKLab + triptych slicer (.dockerignore)
 ├── infra/
+│   ├── templates/                  # Production global_config, secrets & cloudflared templates
 │   ├── terraform/                  # Cloudflare Tunnel, DNS, Cache/WAF rulesets & R2 lifecycle
 │   ├── ansible/                    # AES-256 Vault playbooks (site, deploy, rollback)
 │   ├── uat/                        # Lima Ubuntu VM + local OCI registry + act CI parity
 │   └── opensearch/                 # Standalone OpenSearch 2.18.0 + Dashboards Compose stack
-├── scripts/                        # R2 backup/hydrate/sync, migration, save-baked-lookbook.mjs,
-│                                   # git-hooks/pre-push & verify-*.mjs gates
+├── services/
+│   └── enrichment-worker/          # FastAPI CV worker: app.py, worker/{config,onnx_manager,imaging,color,segment,triptych},
+│                                   # pipeline.py facade, tests/test_worker.py
+├── scripts/
+│   ├── ops/                        # R2 backup/restore/sync/hydrate shell scripts
+│   ├── runtime/                    # save-baked-lookbook.mjs
+│   ├── migrations/                 # migrate-to-multiuser.mjs
+│   ├── tools/                      # run-tests, image-context-hash, architecture diagram generator
+│   ├── verify/                     # style-packs, antigravity-security, job-queue + lib/compile-ts.mjs
+│   │   └── e2e/                    # parity, multitenant, enrichment & triptych suites
+│   └── git-hooks/pre-push
 └── src/
     ├── middleware.ts               # Session & Cloudflare Access edge gate
+    ├── instrumentation.ts          # Node boot -> jobs/bootstrap (scheduler + handlers)
     ├── app/
     │   ├── layout.tsx              # PWA metadata, Google Fonts <link>, light-default theme init
     │   ├── loading.tsx             # App Router Suspense fallback -> HeimdallBootChassis
-    │   ├── tokens.css              # Tactile Graphic Realism tokens (Archival Xerox Light & Anodized Dark)
     │   ├── page.tsx                # Main SPA shell (Today, 5-Day, Laundry, Closet, Queues, Config)
     │   ├── admin/page.tsx          # Multi-tenant admin governance & invite minting console
     │   ├── login/page.tsx          # Session sign-in gate
     │   ├── invite/[code]/page.tsx  # Single-use tenant onboarding & style-pack selector
-    │   └── api/                    # 15 route handlers (state, actions, auth, admin, enrichment,
+    │   └── api/                    # 17 route handlers (state, actions, auth, admin, enrichment,
     │                               # triptych, media, upload, profile/photo, logs)
-    ├── components/                 # 16 modular UI views, HeimdallLoader, deck cycler, calibrator & queues
-    └── lib/                        # 25 domain modules (OKLCH engine, style-packs, media-store,
-                                    # auth, db, triptych-baker, antigravity-security.ts, etc.)
+    ├── styles/{globals,tokens}.css # Design tokens & Tailwind entry
+    ├── types/                      # Type-only domain contracts (barrel index.ts)
+    ├── shared/                     # Isomorphic pure TS (color-oklch, url-router, taste-lanes, media-url, ...)
+    ├── hooks/                      # Client hooks (useAtelierRouter, useJobsPoller)
+    ├── components/{ui,today,planner,laundry,closet,queues,taste,settings,admin}/  # Client views by domain
+    └── lib/{core,db,observability,styling,lookbook,antigravity,enrichment,jobs}/ # Server/domain only; acyclic
 ```
 
 </details>
@@ -259,13 +269,13 @@ Run the verification suite against isolated temporary state without touching liv
 
 ```bash
 npx tsc --noEmit                                # TypeScript strict check
-node scripts/verify-style-packs.mjs             # Polymorphic menswear/womenswear/unisex physics
-node scripts/verify-antigravity-security.mjs    # Prompt sanitization & zero-shell lookbook saver
-node scripts/verify-parity.mjs                  # Zero-deviation Top-75 ranking parity
-node scripts/verify-multitenant.mjs             # Auth, tenant isolation, R2/local MediaStore & ETag
-node scripts/verify-enrichment.mjs              # Onboarding enrichment & VLM tagging pipeline
-node scripts/verify-triptych.mjs                # Submodular triptych selector, slicer & CAS credits
-DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/test_worker.py
+node scripts/verify/style-packs.mjs             # Polymorphic menswear/womenswear/unisex physics
+node scripts/verify/antigravity-security.mjs    # Prompt sanitization & zero-shell lookbook saver
+node scripts/verify/e2e/parity.mjs                  # Zero-deviation Top-75 ranking parity
+node scripts/verify/e2e/multitenant.mjs             # Auth, tenant isolation, R2/local MediaStore & ETag
+node scripts/verify/e2e/enrichment.mjs              # Onboarding enrichment & VLM tagging pipeline
+node scripts/verify/e2e/triptych.mjs                # Submodular triptych selector, slicer & CAS credits
+DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/tests/test_worker.py
 ```
 
 ---

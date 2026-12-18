@@ -6,14 +6,14 @@ This document specifies Heimdall's TypeScript domain models, SQLite relational s
 
 ## 1. Codebase Module Map & Layer Dependencies
 
-Heimdall comprises **31 TypeScript/TSX modules** (`~20,487` LOC) plus `src/app/globals.css`: **14** server/shared libraries (`src/lib/`), **5** Next.js App Router API routes (`src/app/api/`), **11** client feature components (`src/components/`), and the top-level shell (`src/app/layout.tsx`, `src/app/page.tsx`).
+Heimdall is organized in runtime layers: **type-only** contracts (`src/types/**`), **pure isomorphic helpers** (`src/shared/**`), **server/domain modules** (`src/lib/{core,db,observability,styling,lookbook,antigravity,enrichment,jobs}/`, acyclic), **client hooks** (`src/hooks/**`), **domain-grouped UI** (`src/components/{ui,today,planner,laundry,closet,queues,taste,settings,admin}/**`), and the App Router (`src/app/**`). Styles live in `src/styles/{globals,tokens}.css`. Boundaries are enforced by `tests/invariants/architecture-boundaries.test.ts`; imports inside `src/{lib,shared,types}` are relative, everywhere else uses `@/…`.
 
 ```mermaid
 flowchart TD
   subgraph UI["Client SPA Layer"]
     page["src/app/page.tsx"]
-    router["src/lib/url-router.ts"]
-    oklchClient["src/lib/screenshot-oklch.ts"]
+    router["src/shared/url-router.ts"]
+    oklchClient["src/shared/color-oklch.ts"]
     comps["src/components/* (11 Feature Views)"]
   end
 
@@ -26,20 +26,20 @@ flowchart TD
   end
 
   subgraph Domain["Core Domain & Planners"]
-    engine["src/lib/engine.ts"]
-    calibrator["src/lib/taste-calibrator.ts"]
-    lanes["src/lib/taste-lanes.ts"]
-    weather["src/lib/weather.ts"]
-    lookgen["src/lib/lookbook-gen.ts"]
-    bridge["src/lib/antigravity-bridge.ts"]
-    bakeq["src/lib/bake-queue.ts"]
+    engine["src/lib/styling/engine.ts"]
+    calibrator["src/lib/styling/taste-calibrator.ts"]
+    lanes["src/shared/taste-lanes.ts"]
+    weather["src/lib/styling/weather.ts"]
+    lookgen["src/lib/lookbook/generator.ts"]
+    bridge["src/lib/antigravity/bridge.ts"]
+    bakeq["src/lib/lookbook/bake-queue.ts"]
   end
 
   subgraph Infra["Persistence, Config & Telemetry"]
-    db["src/lib/db.ts (node:sqlite WAL)"]
-    cfg["src/lib/config.ts (Zod + secrets)"]
-    logger["src/lib/logger.ts (JSONL + redaction)"]
-    osSink["src/lib/opensearch-sink.ts"]
+    db["src/lib/db/index.ts (node:sqlite WAL)"]
+    cfg["src/lib/core/config.ts (Zod + secrets)"]
+    logger["src/lib/observability/logger.ts (JSONL + redaction)"]
+    osSink["src/lib/observability/opensearch-sink.ts"]
   end
 
   page --> router
@@ -86,22 +86,22 @@ flowchart TD
 
 | Layer | File Path | LOC | Primary Responsibility |
 | :--- | :--- | :---: | :--- |
-| **Shared Types** | `src/lib/types.ts` | 572 | Canonical domain types, API payloads, taste calibration & observability interfaces. |
-| **Config & Secrets** | `src/lib/config.ts` | 461 | Zod validation (`AppConfigSchema`), deep lane merging (`mergeTasteProfile`), `mtimeMs` cache, secret helpers (`./data/secrets.local.json`). |
-| **Persistence** | `src/lib/db.ts` | 1025 | `node:sqlite` WAL initialization, `seed_catalog.json` auto-sync, timed laundry advances, cache revision counter, transactional calibration deltas & lane resets. |
-| **Styling Engine** | `src/lib/engine.ts` | 1657 | OKLCH math, visual twins, hard vetoes, 6-factor scorer, two-pass `generateRankedOutfits`, `solveFiveDayWeek`, `packTripCapsule`, purchase sim, orphan/CPW report. |
-| **Taste Lanes** | `src/lib/taste-lanes.ts` | 106 | Constants & mapping helpers (`resolveStyleLane`, `bucketToCalibrationLane`, `isLaneCalibrated`, `isAnyTasteCalibrated`). |
-| **Taste Calibrator** | `src/lib/taste-calibrator.ts` | 1253 | 5-axis feature extraction, 5 formality buckets, per-lane eligibility filters, archive priors/penalties, duel scheduler, Bradley-Terry weight solver. |
-| **Weather** | `src/lib/weather.ts` | 187 | Open-Meteo 5-day hourly fetcher, 15-min cache, 3.5s abort timeout, commute slice aggregation, Dublin deterministic fallback. |
-| **Live Imgen** | `src/lib/lookbook-gen.ts` | 722 | Gemini Direct SDK & CLIProxyAPI (`gemini_v1beta` / `openai_chat`) gateway probes, daily cap enforcement, multi-shape base64 payload extractor. |
-| **Bake Queue** | `src/lib/bake-queue.ts` | 112 | Persistent FIFO/FILO render queue in `./data/bake_queue.json`, prompt builder & deduplication by `signatureHash`. |
-| **AG Bridge** | `src/lib/antigravity-bridge.ts` | 951 | `ConversationService` Connect RPC client, worker prompt templating, subagent-aware polling, zero-network file-drop auto-ingestion. |
-| **Logger** | `src/lib/logger.ts` | 336 | `traceId`/`eventId` synthesis, recursive secret/base64 redaction, 10 MB daily JSONL writer, hourly retention pruner, local search/stats. |
-| **OpenSearch Sink** | `src/lib/opensearch-sink.ts` | 657 | Async ring buffer (`<= 500`), `_bulk` NDJSON shipper (`_id = eventId`), circuit breaker, template installer (`replicas: 0`), idempotent backfill, DSL search + aggs. |
-| **Client OKLCH** | `src/lib/screenshot-oklch.ts` | 281 | Browser Canvas sampling, outer-7% studio background masking, 3-cluster OKLab k-means, menswear colour family classifier. |
-| **URL Router** | `src/lib/url-router.ts` | 402 | Bidirectional URL query parser/serializer + `History` API (`pushState`/`replaceState`/`popstate`) hook (`useAtelierRouter`). |
-| **API Routes** | `src/app/api/*/route.ts` | 1791 | 5 route handlers (`/api/state`, `/api/actions`, `/api/logs`, `/api/upload`, `/api/media/[...slug]`). |
-| **Client Views** | `src/app/*.tsx`, `src/components/*.tsx` | 9553 | Layout shell, `page.tsx` SPA coordinator, and 11 interactive feature views/modals. |
+| **Shared Types** | `src/types/*` (`index.ts` barrel) | — | Type-only domain contracts, API payloads, taste calibration & observability interfaces. |
+| **Config & Secrets** | `src/lib/core/config.ts` | 461 | Zod validation (`AppConfigSchema`), deep lane merging (`mergeTasteProfile`), `mtimeMs` cache, secret helpers (`./data/secrets.local.json`). |
+| **Persistence** | `src/lib/db/index.ts` | 1025 | `node:sqlite` WAL initialization, `seed_catalog.json` auto-sync, timed laundry advances, cache revision counter, transactional calibration deltas & lane resets. |
+| **Styling Engine** | `src/lib/styling/engine.ts` | 1657 | OKLCH math, visual twins, hard vetoes, 6-factor scorer, two-pass `generateRankedOutfits`, `solveFiveDayWeek`, `packTripCapsule`, purchase sim, orphan/CPW report. |
+| **Taste Lanes** | `src/shared/taste-lanes.ts` | 106 | Constants & mapping helpers (`resolveStyleLane`, `bucketToCalibrationLane`, `isLaneCalibrated`, `isAnyTasteCalibrated`). |
+| **Taste Calibrator** | `src/lib/styling/taste-calibrator.ts` | 1253 | 5-axis feature extraction, 5 formality buckets, per-lane eligibility filters, archive priors/penalties, duel scheduler, Bradley-Terry weight solver. |
+| **Weather** | `src/lib/styling/weather.ts` | 187 | Open-Meteo 5-day hourly fetcher, 15-min cache, 3.5s abort timeout, commute slice aggregation, Dublin deterministic fallback. |
+| **Live Imgen** | `src/lib/lookbook/generator.ts` | 722 | Gemini Direct SDK & CLIProxyAPI (`gemini_v1beta` / `openai_chat`) gateway probes, daily cap enforcement, multi-shape base64 payload extractor. |
+| **Bake Queue** | `src/lib/lookbook/bake-queue.ts` | 112 | Persistent FIFO/FILO render queue in `./data/bake_queue.json`, prompt builder & deduplication by `signatureHash`. |
+| **AG Bridge** | `src/lib/antigravity/bridge.ts` | 951 | `ConversationService` Connect RPC client, worker prompt templating, subagent-aware polling, zero-network file-drop auto-ingestion. |
+| **Logger** | `src/lib/observability/logger.ts` | 336 | `traceId`/`eventId` synthesis, recursive secret/base64 redaction, 10 MB daily JSONL writer, hourly retention pruner, local search/stats. |
+| **OpenSearch Sink** | `src/lib/observability/opensearch-sink.ts` | 657 | Async ring buffer (`<= 500`), `_bulk` NDJSON shipper (`_id = eventId`), circuit breaker, template installer (`replicas: 0`), idempotent backfill, DSL search + aggs. |
+| **Client OKLCH** | `src/shared/color-oklch.ts` + `src/components/closet/extract-garment-profile.ts` | — | Pure sRGB→OKLCH math & colour-family classifier; browser Canvas sampling, outer-7% studio background masking, 3-cluster OKLab k-means live in the closet component helper. |
+| **URL Router** | `src/shared/url-router.ts` + `src/hooks/useAtelierRouter.ts` | — | Bidirectional URL query parser/serializer plus the `History` API (`pushState`/`replaceState`/`popstate`) hook (`useAtelierRouter`). |
+| **API Routes** | `src/app/api/**/route.ts` | — | 17 Next.js route handlers (state, actions, auth, admin, enrichment, triptych, media, upload, profile/photo, logs, jobs). |
+| **Client Views** | `src/app/**/*.tsx`, `src/components/**/*.tsx` | — | Layout shell, `page.tsx` SPA coordinator, 17 domain-grouped components/modals, and `src/hooks/**`. |
 
 ---
 
@@ -339,7 +339,7 @@ classDiagram
 
 ### 3.1 SQLite Entity-Relationship Diagram (`./data/wardrobe.db`)
 
-`src/lib/db.ts` opens `./data/wardrobe.db` using Node 22 built-in `DatabaseSync` with `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = NORMAL`. Schema migrations run idempotently on connection initialization (e.g., `ALTER TABLE taste_calibrations ADD COLUMN lane TEXT NOT NULL DEFAULT 'all'`).
+`src/lib/db/index.ts` opens `./data/wardrobe.db` using Node 22 built-in `DatabaseSync` with `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = NORMAL`. Schema migrations run idempotently on connection initialization (e.g., `ALTER TABLE taste_calibrations ADD COLUMN lane TEXT NOT NULL DEFAULT 'all'`).
 
 ```mermaid
 erDiagram
@@ -438,7 +438,7 @@ erDiagram
   taste_calibrations }o--o| taste_calibration_affinity_deltas : "session_id & lane"
 ```
 
-#### Cache Invalidation & Transactional Integrity in `src/lib/db.ts`
+#### Cache Invalidation & Transactional Integrity in `src/lib/db/index.ts`
 - **In-Process Read Caches & `dbRevision`**: `garmentsCache`, `lookbooksCache`, `affinityCache`, and `archivedCache` avoid repeated JSON parsing per request; every mutation calls `invalidateDbCache()`, incrementing `dbRevision` so API caches (`todaySolveCache`, `cachedWeekPlan`, `cachedAnalyticsReport`) miss cleanly on the next call.
 - **Non-Destructive Seed Hydration (`syncCatalogFromSeedIfChanged`)**: Checks `seed_catalog.json` `mtimeMs` on `getDb()`. Uses `INSERT OR IGNORE` for `garments` (never overwriting live `wears_since_wash`, `laundry_state`, `total_wears`, or custom price edits) and `INSERT OR REPLACE` for `lookbooks` inside a single `BEGIN ... COMMIT` transaction.
 - **Transactional Per-Lane Calibration Reset (`clearCalibrationDataForLane`)**: Queries `SUM(delta)` grouped by `pair_key` for that `lane` in `taste_calibration_affinity_deltas`, subtracts exact sums from `pairwise_affinity.score` (clamped to `[-3.0, +3.0]`), deletes near-zero rows (`ABS(score) < 0.005`), and removes that lane's rows from `taste_calibration_affinity_deltas` and `taste_calibrations`. `clearAllCalibrationData()` truncates all three tables atomically.
@@ -467,7 +467,7 @@ stateDiagram-v2
   dry_clean_queue --> clean_ready: "manual update_garment (clean_ready)"
 ```
 
-**Default Category & Track Care Budgets (`DEFAULT_CONFIG.careBudgets` in `src/lib/config.ts`)**:
+**Default Category & Track Care Budgets (`DEFAULT_CONFIG.careBudgets` in `src/lib/core/config.ts`)**:
 
 | Track / Category Key | Max Wears (`maxWears`) | Rest Hours (`restHours`) | Hang Dry Hours (`hangDryHours`) | Care Track / Special Rule |
 | :--- | :---: | :---: | :---: | :--- |
@@ -485,22 +485,22 @@ stateDiagram-v2
 
 ### 3.3 Flat File & SQLite Queue Contracts Under `./data/`
 
-- **`./data/system/jobs.db` (`src/lib/job-queue.ts`, SQLite WAL):** Durable multi-tenant execution queue (`jobs` table with partial unique active `idempotency_key` index and `waiting_external` poll index `idx_jobs_external_poll`). Supports bounded per-pool caps (`cv_sidecar` 1/1, `imgen_gateway` 2/1, `vlm_tagger` 2/1, `io_local` 2/1, `antigravity_rpc` 2/2), backpressure (`maxActivePerTenant: 10`, `maxActiveImportsPerTenant: 3`, `maxGlobalDepth: 100`, `maxSpoolMb: 1024`), 60s leases with 20s renewal, 5s server-side `waiting_external` reconciler (`reconcileDueExternalJobsOnce`), and priority tiers (`100` interactive uploads/rotates/slices, `90` live/direct renders, `80` commits/compositing, `50` batch imports/flushes/retags, `40` `retag.batch`, `20` `logs.*`).
-- **`./data/users/<slug>/wardrobe.db` staging tables (`src/lib/db.ts`):** `bake_queue`, `enrichment_batches`, `enrichment_draft_items`, `retag_queue`, and `retag_queue_meta` (migrated one-time to `.migrated` from legacy JSONs). Staging mutations never call `invalidateContextCaches()` / bump `getDbRevision()`.
+- **`./data/system/jobs.db` (`src/lib/jobs/queue.ts`, SQLite WAL):** Durable multi-tenant execution queue (`jobs` table with partial unique active `idempotency_key` index and `waiting_external` poll index `idx_jobs_external_poll`). Supports bounded per-pool caps (`cv_sidecar` 1/1, `imgen_gateway` 2/1, `vlm_tagger` 2/1, `io_local` 2/1, `antigravity_rpc` 2/2), backpressure (`maxActivePerTenant: 10`, `maxActiveImportsPerTenant: 3`, `maxGlobalDepth: 100`, `maxSpoolMb: 1024`), 60s leases with 20s renewal, 5s server-side `waiting_external` reconciler (`reconcileDueExternalJobsOnce`), and priority tiers (`100` interactive uploads/rotates/slices, `90` live/direct renders, `80` commits/compositing, `50` batch imports/flushes/retags, `40` `retag.batch`, `20` `logs.*`).
+- **`./data/users/<slug>/wardrobe.db` staging tables (`src/lib/db/index.ts`):** `bake_queue`, `enrichment_batches`, `enrichment_draft_items`, `retag_queue`, and `retag_queue_meta` (migrated one-time to `.migrated` from legacy JSONs). Staging mutations never call `invalidateContextCaches()` / bump `getDbRevision()`.
 
 | File | Writer Module | Reader Module(s) | Retention / Format Specification |
 | :--- | :--- | :--- | :--- |
-| `./data/system/global_config.json` & `config.json` | `src/lib/config.ts` | All server & API modules | Validated by Zod schemas; cached in memory keyed by `mtimeMs`; defaults created automatically if missing. |
-| `./data/secrets.local.json` & per-user `secrets.local.json` | `src/lib/config.ts` | `config.ts`, `lookbook-gen.ts`, `opensearch-sink.ts` | JSON map of `{ geminiApiKey, cliProxyApiKey, opensearchPassword, opensearchApiKey }`. Never returned by HTTP GET or persisted inside `jobs.db`. |
-| `./data/users/<slug>/seed_catalog.json` | `src/lib/db.ts` (`commitEnrichmentGarmentsAtomically`, `commitLookbooksAndDequeueBatch`) | `src/lib/db.ts` | Canonical `{ garments: Garment[], lookbooks: LookbookEntry[] }` snapshot written atomically via temp file + rename. |
+| `./data/system/global_config.json` & `config.json` | `src/lib/core/config.ts` | All server & API modules | Validated by Zod schemas; cached in memory keyed by `mtimeMs`; defaults created automatically if missing. |
+| `./data/secrets.local.json` & per-user `secrets.local.json` | `src/lib/core/config.ts` | `config.ts`, `lookbook-gen.ts`, `opensearch-sink.ts` | JSON map of `{ geminiApiKey, cliProxyApiKey, opensearchPassword, opensearchApiKey }`. Never returned by HTTP GET or persisted inside `jobs.db`. |
+| `./data/users/<slug>/seed_catalog.json` | `src/lib/db/index.ts` (`commitEnrichmentGarmentsAtomically`, `commitLookbooksAndDequeueBatch`) | `src/lib/db/index.ts` | Canonical `{ garments: Garment[], lookbooks: LookbookEntry[] }` snapshot written atomically via temp file + rename. |
 | `./data/cache/{uploads,jobs}/<jobId>/` | `upload`, `enrichment`, `retag-queue`, `triptych-baker` | `job-handlers.ts`, `job-queue.ts` | Disk-spooled multipart uploads and intermediate contact sheets bounded by `maxSpoolMb` (`1024 MB`); pruned immediately on stage handoff/terminal cleanup. |
-| `./data/logs/heimdall-YYYY-MM-DD.jsonl` | `src/lib/logger.ts` | `logger.ts`, `logs/route.ts` | Line-delimited `StructuredLogEntry` records; `traceId` clamped to `/^[a-zA-Z0-9_-]{4,64}$/`; max `10 MB` (`MAX_DAILY_LOG_BYTES`) per day; auto-pruned beyond `logging.retentionDays` (`14`). |
+| `./data/logs/heimdall-YYYY-MM-DD.jsonl` | `src/lib/observability/logger.ts` | `logger.ts`, `logs/route.ts` | Line-delimited `StructuredLogEntry` records; `traceId` clamped to `/^[a-zA-Z0-9_-]{4,64}$/`; max `10 MB` (`MAX_DAILY_LOG_BYTES`) per day; auto-pruned beyond `logging.retentionDays` (`14`). |
 
 ---
 
 ## 4. Core Module LLD Specifications
 
-### 4.1 Outfit Scoring & Planning Engine (`src/lib/engine.ts`)
+### 4.1 Outfit Scoring & Planning Engine (`src/lib/styling/engine.ts`)
 
 #### A. Perceptual Colour Math & Canonical Identity
 - **OKLab & ΔE**: `oklabFromOklch(L, C, H)` converts `oklch` (`a = C * cos(H_rad)`, `b = C * sin(H_rad)`), and `oklchDeltaE(g1, g2)` computes Euclidean distance `sqrt(ΔL² + Δa² + Δb²)`.
@@ -541,7 +541,7 @@ Inside `scoreOutfitCandidate()`, candidates returning `null` violate one of thes
 
 ---
 
-### 4.2 Per-Lane Taste Calibrator (`src/lib/taste-lanes.ts`, `src/lib/taste-calibrator.ts`)
+### 4.2 Per-Lane Taste Calibrator (`src/shared/taste-lanes.ts`, `src/lib/styling/taste-calibrator.ts`)
 
 1. **5 Formality Buckets (`classifyFormalityBucket`)**:
    - `high_low_mix`: `minFormality <= 2 && maxFormality >= 4 && avgFormality < 3.65`
@@ -585,18 +585,18 @@ stateDiagram-v2
   failed --> completed: "Late file detected within 30m lookback or HTTP ingest"
 ```
 
-- **Gateway Protocol Support (`src/lib/lookbook-gen.ts`)**:
+- **Gateway Protocol Support (`src/lib/lookbook/generator.ts`)**:
   - `gemini_direct`: Uses `@google/genai` `ai.models.generateContent` with `responseModalities: ["IMAGE", "TEXT"]`.
   - `cli_proxy_api`: Sends either native `POST {baseUrl}/v1beta/models/{model}:generateContent` (`gemini_v1beta`) or `POST {baseUrl}/v1/chat/completions` (`openai_chat`), attaching both `Authorization: Bearer` and `x-goog-api-key` if configured.
   - `extractBase64ImageFromPayload()` extracts base64 image blobs uniformly from Gemini `inlineData`/`inline_data`, OpenAI `message.images`, markdown `data:image/*` URLs, or `/v1/images/generations` `b64_json`.
-- **Antigravity Bridge Protocol (`src/lib/antigravity-bridge.ts`)**:
+- **Antigravity Bridge Protocol (`src/lib/antigravity/bridge.ts`)**:
   - Dispatches up to `10` queued items per conversation via `CreateConversation` (tagged `["heimdall", "lookbook-bake"]`, `model: "flash"`).
   - Polling guards: `MIN_STARTUP_GRACE_MS = 45_000`, `IDLE_SETTLE_WINDOW_MS = 30_000`, `LATE_FILE_LOOKBACK_MS = 1_800_000` (30 min), `MAX_UNVERIFIED_IDLE_MS = 600_000` (10 min), `MIN_VALID_IMAGE_BYTES = 4096`.
   - Worker saves `.tmp.bake_<hash>.webp` (`cwebp` or Pillow fallback) then atomically renames (`mv`) to `bake_<hash>.webp` so `findSavedBakeFile()` never ingests half-written images.
 
 ---
 
-### 4.4 Structured Logging & OpenSearch Sink (`src/lib/logger.ts`, `src/lib/opensearch-sink.ts`)
+### 4.4 Structured Logging & OpenSearch Sink (`src/lib/observability/logger.ts`, `src/lib/observability/opensearch-sink.ts`)
 
 - **Traceability IDs**: `createTraceId()` generates `tr_<epochBase36>_<4hex>`; `computeEventId()` hashes `ts|traceId|category|event|nonce8` into `evt_<sha1-16>`.
 - **Sanitization (`sanitizeForLog`)**: Redacts keys matching `SECRET_KEY_RE`, redacts inline `sk-*`, `AIza*`, `Bearer *` tokens, replaces `data:image/*;base64,...` or large base64 strings with `<base64:NKB>`, truncates strings at `1200` chars, arrays at `40` items, and objects at recursion depth `5`.
@@ -609,14 +609,14 @@ stateDiagram-v2
 
 ---
 
-### 4.5 Weather & Client OKLCH Extraction (`src/lib/weather.ts`, `src/lib/screenshot-oklch.ts`)
+### 4.5 Weather & Client OKLCH Extraction (`src/lib/styling/weather.ts`, `src/shared/color-oklch.ts`, `src/components/closet/extract-garment-profile.ts`)
 
 - **Weather (`getFiveDayCommuteForecast`)**: Fetches hourly forecast (`temperature_2m`, `apparent_temperature`, `precipitation_probability`, `precipitation`, `wind_speed_10m`) from Open-Meteo for `cfg.location`, aggregates `morningCommute` (`morningStartHour..morningEndHour`, default `8..10`) and `eveningReturn` (`eveningStartHour..eveningEndHour`, default `17..20`), sets `commuteRainRisk = rainProbPct >= 45 || rainMm >= 0.5`, caches `15 min` keyed by `(lat, lon, officeTempC)`.
 - **Browser Garment Colour Extractor (`extractGarmentProfileFromFile`)**: Downscales uploaded image to a `<=360px` WebP data URL preview and a `96x120` sampling grid, estimates studio backdrop OKLab from outer `7%` perimeter border pixels, masks central `20%..80% X, 16%..84% Y` foreground pixels (`ΔE > 0.075` from background), runs `8`-iteration 3-cluster OKLab k-means, and classifies `primary` cluster via `classifyMenswearColorFamily(L, C, H)` into one of `16` menswear colour families.
 
 ---
 
-### 4.6 Frontend Architecture & URL History Router (`src/lib/url-router.ts`, `src/components/*`)
+### 4.6 Frontend Architecture & URL History Router (`src/shared/url-router.ts`, `src/hooks/useAtelierRouter.ts`, `src/components/**`)
 
 #### URL Query Parameter Specification (`AtelierRouteState`)
 
@@ -646,17 +646,17 @@ All defaults are elided from the URL (`?` is omitted on default Today view) and 
 | :--- | :--- |
 | `src/app/layout.tsx` | Root HTML document, PWA `manifest.json`, viewport config, `<link>` Google Fonts (`Cormorant Garamond` + `Plus Jakarta Sans`), pre-paint dark-mode bootstrap script (`heimdall-theme`). |
 | `src/app/page.tsx` | Master SPA state container, optimistic mutation wrapper (`postAction` + client error telemetry to `/api/logs`), weather drawer, header scope popover, slim/full `/api/state` sync, 5-tab mobile PWA bottom nav. |
-| `src/components/OutfitCard.tsx` | Renders lookbook photo or studio/card cutout collage, 6-factor score breakdown badges, `whyItWorks`/`cautions`, slot swaps (`baseTop`, `midLayer`, `blazer`, `outerwear`, `trousers`, `footwear`), pin/wear/boost/skip/archive/queue/render actions. |
-| `src/components/LookDeckCycler.tsx` | 75-look interactive deck viewer with keyboard/swipe navigation, `photosOnly` toggle, vibe filter, shortlist & side-by-side compare mode, live trace feedback. |
-| `src/components/WeekAndTripView.tsx` | 5-day forecast outfit rotation board + Carry-On Trip Capsule Packer form (`pack_trip`) with reuse efficiency metrics. |
-| `src/components/LaundryHub.tsx` | Groups garments by `LaundryState`, displays active rest/dry countdowns, and triggers batch actions (`wash_day_reset`, `start_wash`, `mark_dry_ready`, `mark_ironed`). |
-| `src/components/ClosetAndSimulator.tsx` | Searchable garment grid, quick price & laundry edits, photo upload form (`extractGarmentProfileFromFile` + `POST /api/upload`), `ClosetAnalyticsReport` (Orphans, CPW, Bridge Trouser gaps), and Purchase Impact Simulator. |
-| `src/components/QueuesHubView.tsx` | Unified Queues Hub (`All`, `Archived`, `Bake`, `Calibration`), Antigravity Bridge live job progress cards, prompt copy, and batch **Flush to Antigravity**. |
-| `src/components/ArchivedQueuePanel.tsx` | Lists suppressed exact/twin combinations with editable archive reason notes (`update_archived_reason`) and 1-click/bulk restore. |
-| `src/components/CalibrationQueuePanel.tsx` | Per-lane calibration overview (`eligibleLookbooks`, `loggedSwipes`, `trackedAffinityDeltas`), expandable recent decision thumbnails, and single-lane or full calibration reset. |
-| `src/components/TasteCalibratorModal.tsx` | Full-screen 30-Second A/B duel overlay with 5-lane pill selector, keyboard/button swipes, mid-session archiving, archetype result summary, and **"Calibrate Next Lane"** flow. |
-| `src/components/ControlPlaneView.tsx` | Live `./data/config.json` editor: feature flags, per-lane taste weight sliders, formality bucket audit, Direct-to-Imgen gateway config/probe (`probe_image_gateway`), OpenSearch config + embedded `LogViewerPanel`. |
-| `src/components/LogViewerPanel.tsx` | Real-time log explorer switching `auto`/`opensearch`/`local`, Trace ID filter pills, OpenSearch probe/template/backfill controls, and raw JSONL file download. |
+| `src/components/today/OutfitCard.tsx` | Renders lookbook photo or studio/card cutout collage, 6-factor score breakdown badges, `whyItWorks`/`cautions`, slot swaps (`baseTop`, `midLayer`, `blazer`, `outerwear`, `trousers`, `footwear`), pin/wear/boost/skip/archive/queue/render actions. |
+| `src/components/today/LookDeckCycler.tsx` | 75-look interactive deck viewer with keyboard/swipe navigation, `photosOnly` toggle, vibe filter, shortlist & side-by-side compare mode, live trace feedback. |
+| `src/components/planner/WeekAndTripView.tsx` | 5-day forecast outfit rotation board + Carry-On Trip Capsule Packer form (`pack_trip`) with reuse efficiency metrics. |
+| `src/components/laundry/LaundryHub.tsx` | Groups garments by `LaundryState`, displays active rest/dry countdowns, and triggers batch actions (`wash_day_reset`, `start_wash`, `mark_dry_ready`, `mark_ironed`). |
+| `src/components/closet/ClosetAndSimulator.tsx` | Searchable garment grid, quick price & laundry edits, photo upload form (`extractGarmentProfileFromFile` + `POST /api/upload`), `ClosetAnalyticsReport` (Orphans, CPW, Bridge Trouser gaps), and Purchase Impact Simulator. |
+| `src/components/queues/QueuesHubView.tsx` | Unified Queues Hub (`All`, `Archived`, `Bake`, `Calibration`), Antigravity Bridge live job progress cards, prompt copy, and batch **Flush to Antigravity**. |
+| `src/components/queues/ArchivedQueuePanel.tsx` | Lists suppressed exact/twin combinations with editable archive reason notes (`update_archived_reason`) and 1-click/bulk restore. |
+| `src/components/queues/CalibrationQueuePanel.tsx` | Per-lane calibration overview (`eligibleLookbooks`, `loggedSwipes`, `trackedAffinityDeltas`), expandable recent decision thumbnails, and single-lane or full calibration reset. |
+| `src/components/taste/TasteCalibratorModal.tsx` | Full-screen 30-Second A/B duel overlay with 5-lane pill selector, keyboard/button swipes, mid-session archiving, archetype result summary, and **"Calibrate Next Lane"** flow. |
+| `src/components/settings/ControlPlaneView.tsx` | Live `./data/config.json` editor: feature flags, per-lane taste weight sliders, formality bucket audit, Direct-to-Imgen gateway config/probe (`probe_image_gateway`), OpenSearch config + embedded `LogViewerPanel`. |
+| `src/components/admin/LogViewerPanel.tsx` | Real-time log explorer switching `auto`/`opensearch`/`local`, Trace ID filter pills, OpenSearch probe/template/backfill controls, and raw JSONL file download. |
 
 ---
 

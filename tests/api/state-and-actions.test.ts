@@ -9,14 +9,14 @@ import {
   makeRequest,
   stubFetch,
   type TestWorkspace,
-} from "../helpers/env";
-import { makeGarment, makeMenswearWardrobe, makeValidPng } from "../helpers/fixtures";
+} from "@/../tests/helpers/env";
+import { makeGarment, makeMenswearWardrobe, makeValidPng } from "@/../tests/helpers/fixtures";
 import { POST as actionsPOST } from "@/app/api/actions/route";
 import { POST as adminPOST } from "@/app/api/admin/route";
 import { POST as loginPOST } from "@/app/api/auth/login/route";
 import { GET as stateGET } from "@/app/api/state/route";
-import { createUser, getTodayRenderUsage, tryReserveRenderCredit } from "@/lib/auth";
-import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/config";
+import { createUser, getTodayRenderUsage, tryReserveRenderCredit } from "@/lib/core/auth";
+import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/core/config";
 import {
   commitLookbooksAndDequeueBatch,
   getAllArchivedCombinations,
@@ -25,20 +25,19 @@ import {
   insertGarmentsBatch,
   saveLookbookEntry,
 } from "@/lib/db";
-import { buildSemanticKey, computeOutfitHash, generateRankedOutfits } from "@/lib/engine";
+import { buildSemanticKey, computeOutfitHash, generateRankedOutfits } from "@/lib/styling/engine";
 import {
-  ensureJobSchedulerStarted,
   getJob,
   getJobsDb,
   importLegacyJobRecord,
   unregisterExternalJobReconciler,
   unregisterJobHandler,
   waitForJob,
-} from "@/lib/job-queue";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
-import { getMediaStore } from "@/lib/media-store";
-import { runWithTenant } from "@/lib/tenant-context";
-import type { AuthUser, Garment } from "@/lib/types";
+} from "@/lib/jobs/queue";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
+import { getMediaStore } from "@/lib/core/media-store";
+import { runWithTenant } from "@/lib/core/tenant-context";
+import type { AuthUser, Garment } from "@/types";
 
 describe("API routes: GET /api/state and POST /api/actions", () => {
   let ws: TestWorkspace;
@@ -460,7 +459,7 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
       trousers: wardrobe.find((g) => g.id === slotIds.trousers)!,
       footwear: wardrobe.find((g) => g.id === slotIds.footwear)!,
     };
-    const { computeOutfitHash, buildSemanticKey } = await import("@/lib/engine");
+    const { computeOutfitHash, buildSemanticKey } = await import("@/lib/styling/engine");
     const bossHash = computeOutfitHash(bossSlots);
     const store = getMediaStore();
 
@@ -697,8 +696,7 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
 
     // 6) antigravity_direct remains unchanged (dispatches via jobs.db without triptych packing)
     ws.setEnv("HEIMDALL_DISABLE_JOB_WORKER", undefined);
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
     ws.setEnv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:41999");
     ws.setEnv("ANTIGRAVITY_CSRF_TOKEN", "csrf_flush_tok");
     const agFlushRes = await actionsPOST(

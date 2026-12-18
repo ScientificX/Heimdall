@@ -8,10 +8,10 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
-const HASH_SCRIPT = path.join(REPO_ROOT, "scripts/image-context-hash.mjs");
+const HASH_SCRIPT = path.join(REPO_ROOT, "scripts/tools/image-context-hash.mjs");
 const PRE_PUSH_HOOK = path.join(REPO_ROOT, "scripts/git-hooks/pre-push");
-const HYDRATE_SCRIPT = path.join(REPO_ROOT, "scripts/hydrate-state-from-r2.sh");
-const SYNC_SCRIPT = path.join(REPO_ROOT, "scripts/sync-state-to-r2.sh");
+const HYDRATE_SCRIPT = path.join(REPO_ROOT, "scripts/ops/hydrate-state-from-r2.sh");
+const SYNC_SCRIPT = path.join(REPO_ROOT, "scripts/ops/sync-state-to-r2.sh");
 
 const dynamicImport = new Function("u", "return import(u)") as <T>(u: string) => Promise<T>;
 
@@ -77,7 +77,10 @@ function createSyntheticRepo(root: string): void {
   writeText(path.join(workerDir, "requirements.txt"), "fastapi==0.115.0\n");
   writeText(path.join(workerDir, "pipeline.py"), "def run(): return 1\n");
   writeText(path.join(workerDir, "app.py"), "app = object()\n");
-  writeText(path.join(workerDir, "test_worker.py"), "def test_ok(): pass\n");
+  writeText(path.join(workerDir, "worker/__init__.py"), "");
+  writeText(path.join(workerDir, "worker/config.py"), "MAX_BATCH_ITEMS = 60\n");
+  writeText(path.join(workerDir, "worker/color.py"), "def rgb_to_oklab(): pass\n");
+  writeText(path.join(workerDir, "tests/test_worker.py"), "def test_ok(): pass\n");
 }
 
 function installStubRclone(binDir: string, fakeR2Dir: string, logFile: string): void {
@@ -254,6 +257,11 @@ describe("UAT pipeline scripts and safety invariants", () => {
     const workerAfterApp = mod.computeImageContextHash("worker", { repoRoot: tmpRepo, platform: "linux/arm64" });
     assert.notEqual(workerAfterApp.sha256, workerBase.sha256);
 
+    // Editing a worker package module (allowed via `!worker/**`) changes the worker hash
+    writeText(path.join(tmpRepo, "services/enrichment-worker/worker/color.py"), "def rgb_to_oklab(): return None\n");
+    const workerAfterColor = mod.computeImageContextHash("worker", { repoRoot: tmpRepo, platform: "linux/arm64" });
+    assert.notEqual(workerAfterColor.sha256, workerAfterApp.sha256);
+
     // Editing Dockerfile or .dockerignore changes hash
     writeText(path.join(tmpRepo, "Dockerfile"), "FROM node:22-bookworm-slim\nENV TEST=1\nCOPY . .\n");
     const webAfterDf = mod.computeImageContextHash("web", { repoRoot: tmpRepo, platform: "linux/arm64" });
@@ -264,7 +272,7 @@ describe("UAT pipeline scripts and safety invariants", () => {
       "*\n!requirements.txt\n!pipeline.py\n!app.py\n# comment\n"
     );
     const workerAfterDi = mod.computeImageContextHash("worker", { repoRoot: tmpRepo, platform: "linux/arm64" });
-    assert.notEqual(workerAfterDi.sha256, workerAfterApp.sha256);
+    assert.notEqual(workerAfterDi.sha256, workerAfterColor.sha256);
 
     // CLI invocation prints tag and --raw prints full hex
     const cliTag = spawnSync(process.execPath, [HASH_SCRIPT, "web", "--repo-root", tmpRepo], { encoding: "utf8" });

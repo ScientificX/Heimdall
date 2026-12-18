@@ -6,9 +6,9 @@ import {
   checkRateLimit,
   createSession,
   getClientIp,
-} from "@/lib/auth";
-import { isMultiUserInitialized, loadGlobalConfig } from "@/lib/config";
-import { logInfo, logWarn } from "@/lib/logger";
+} from "@/lib/core/auth";
+import { isMultiUserInitialized, loadGlobalConfig } from "@/lib/core/config";
+import { logInfo, logWarn } from "@/lib/observability/logger";
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req);

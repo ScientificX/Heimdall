@@ -9,16 +9,16 @@ import {
   HeimdallSyncRail,
   type CompletionTicket,
   type CompletionTone,
-} from "@/components/HeimdallLoader";
-import { AdminJobQueuePanel } from "@/components/AdminJobQueuePanel";
-import { LogViewerPanel } from "@/components/LogViewerPanel";
+} from "@/components/ui/HeimdallLoader";
+import { AdminJobQueuePanel } from "@/components/admin/AdminJobQueuePanel";
+import { LogViewerPanel } from "@/components/admin/LogViewerPanel";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
 import {
   formatLogBackfillJobOutcome,
   formatLogBackfillQueuedNotice,
   isActiveJobStatus,
   isTerminalOrPausedJobStatus,
-} from "@/lib/log-backfill-format";
+} from "@/shared/log-backfill-format";
 import type {
   AntigravityBridgeStatus,
   AntigravityInjectionAction,
@@ -33,7 +33,7 @@ import type {
   OpenSearchSinkStats,
   PublicJobSummary,
   StylePackId,
-} from "@/lib/types";
+} from "@/types";
 
 interface AdminUserRow extends AuthUser {
   createdAt: string;

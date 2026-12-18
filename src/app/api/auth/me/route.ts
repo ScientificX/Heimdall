@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { buildCurrentUserPayload, requireAuthUser } from "@/lib/auth";
+import { buildCurrentUserPayload, requireAuthUser } from "@/lib/core/auth";
 
 export async function GET(req: NextRequest) {
   const auth = requireAuthUser(req);

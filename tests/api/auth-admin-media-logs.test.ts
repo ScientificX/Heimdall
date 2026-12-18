@@ -11,8 +11,8 @@ import {
   makeRequest,
   stubFetch,
   type TestWorkspace,
-} from "../helpers/env";
-import { makeMinimalPng, makeValidPng } from "../helpers/fixtures";
+} from "@/../tests/helpers/env";
+import { makeMinimalPng, makeValidPng } from "@/../tests/helpers/fixtures";
 import { GET as adminGET, POST as adminPOST } from "@/app/api/admin/route";
 import { POST as changePwPOST } from "@/app/api/auth/change-password/route";
 import { GET as inviteInfoGET } from "@/app/api/auth/invite-info/route";
@@ -22,14 +22,14 @@ import { GET as meGET } from "@/app/api/auth/me/route";
 import { POST as redeemPOST } from "@/app/api/auth/redeem-invite/route";
 import { GET as logsGET, POST as logsPOST } from "@/app/api/logs/route";
 import { GET as mediaGET } from "@/app/api/media/[...slug]/route";
-import { buildCurrentUserPayload, createInvite, createSession, createUser } from "@/lib/auth";
-import { DEFAULT_GLOBAL_CONFIG, isMultiUserInitialized, loadGlobalConfig, saveGlobalConfig } from "@/lib/config";
-import { ensureJobSchedulerStarted, getJobsDb, listJobs, unregisterJobHandler, waitForJob } from "@/lib/job-queue";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
-import { logInfo } from "@/lib/logger";
-import { getMediaStore, resetMediaStoreForTests } from "@/lib/media-store";
-import { runWithTenant } from "@/lib/tenant-context";
-import type { AuthUser } from "@/lib/types";
+import { buildCurrentUserPayload, createInvite, createSession, createUser } from "@/lib/core/auth";
+import { DEFAULT_GLOBAL_CONFIG, isMultiUserInitialized, loadGlobalConfig, saveGlobalConfig } from "@/lib/core/config";
+import { getJobsDb, listJobs, unregisterJobHandler, waitForJob } from "@/lib/jobs/queue";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
+import { logInfo } from "@/lib/observability/logger";
+import { getMediaStore, resetMediaStoreForTests } from "@/lib/core/media-store";
+import { runWithTenant } from "@/lib/core/tenant-context";
+import type { AuthUser } from "@/types";
 
 describe("API routes: auth, admin, media, and logs", () => {
   let ws: TestWorkspace;
@@ -638,8 +638,7 @@ describe("API routes: auth, admin, media, and logs", () => {
 
     // Enable live job worker for logs.prune & logs.backfill routes
     ws.setEnv("HEIMDALL_DISABLE_JOB_WORKER", undefined);
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
 
     const pruneRes = await logsPOST(
       makeJsonRequest("/api/logs", { action: "prune_logs", retentionDays: 7 }, { cookie: bossCookie })

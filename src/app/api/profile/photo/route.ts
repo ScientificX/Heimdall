@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuthUser } from "@/lib/auth";
-import { loadConfig, saveConfig } from "@/lib/config";
-import { createTraceId, logError, logInfo, sanitizeTraceId } from "@/lib/logger";
-import { detectImageMagic, getMediaStore, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
-import { buildTenantMediaUrl } from "@/lib/media-url";
-import { runWithTenant } from "@/lib/tenant-context";
+import { requireAuthUser } from "@/lib/core/auth";
+import { loadConfig, saveConfig } from "@/lib/core/config";
+import { createTraceId, logError, logInfo, sanitizeTraceId } from "@/lib/observability/logger";
+import { detectImageMagic, getMediaStore, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/core/media-store";
+import { buildTenantMediaUrl } from "@/shared/media-url";
+import { runWithTenant } from "@/lib/core/tenant-context";
 
 const REF_EXTENSIONS = ["jpg", "png", "webp"] as const;
 

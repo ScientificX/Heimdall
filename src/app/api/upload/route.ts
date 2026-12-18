@@ -2,13 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { checkRateLimit, getClientIp, requireAuthUser } from "@/lib/auth";
-import { registerDefaultJobHandlers, type UploadSinglePayload } from "@/lib/job-handlers";
+import { checkRateLimit, getClientIp, requireAuthUser } from "@/lib/core/auth";
+import type { UploadSinglePayload } from "@/lib/jobs/handlers";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import {
   assertSpoolBudget,
   cleanupSpoolDir,
   enqueueJob,
-  ensureJobSchedulerStarted,
   generateJobId,
   getUploadSpoolDir,
   JobQueueBackpressureError,
@@ -16,10 +16,10 @@ import {
   toPublicJobSummary,
   toSpoolRelPath,
   waitForJob,
-} from "@/lib/job-queue";
-import { logError, sanitizeTraceId } from "@/lib/logger";
-import { detectImageMagic, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
-import { runWithTenant } from "@/lib/tenant-context";
+} from "@/lib/jobs/queue";
+import { logError, sanitizeTraceId } from "@/lib/observability/logger";
+import { detectImageMagic, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/core/media-store";
+import { runWithTenant } from "@/lib/core/tenant-context";
 
 const ClientOklchProfileSchema = z.object({
   dominantHex: z.string().regex(/^#[0-9a-f]{6}$/i),
@@ -65,8 +65,7 @@ export async function POST(req: NextRequest) {
 
   return runWithTenant(auth.user, async () => {
     const started = Date.now();
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
 
     const ip = getClientIp(req);
     const rl = checkRateLimit("garment_upload", `${auth.user.id}:${ip}`, 30, 60_000);

@@ -1,18 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkRateLimit, getClientIp, requireAuthUser } from "@/lib/auth";
-import { getBakeQueue } from "@/lib/bake-queue";
-import { loadConfig } from "@/lib/config";
-import { checkEnrichmentWorkerHealth } from "@/lib/enrichment-client";
-import { registerDefaultJobHandlers } from "@/lib/job-handlers";
+import { checkRateLimit, getClientIp, requireAuthUser } from "@/lib/core/auth";
+import { getBakeQueue } from "@/lib/lookbook/bake-queue";
+import { loadConfig } from "@/lib/core/config";
+import { checkEnrichmentWorkerHealth } from "@/lib/enrichment/client";
+import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import {
-  ensureJobSchedulerStarted,
   JobConflictError,
   JobQueueBackpressureError,
   JobWaitTimeoutError,
-} from "@/lib/job-queue";
-import { sanitizeTraceId } from "@/lib/logger";
-import { resolveEffectiveRenderSettings } from "@/lib/lookbook-gen";
-import { runWithTenant } from "@/lib/tenant-context";
+} from "@/lib/jobs/queue";
+import { sanitizeTraceId } from "@/lib/observability/logger";
+import { resolveEffectiveRenderSettings } from "@/lib/lookbook/generator";
+import { runWithTenant } from "@/lib/core/tenant-context";
 import {
   buildBakeQueueTripletRecord,
   buildStarterTriptychPreview,
@@ -23,7 +22,7 @@ import {
   listTriptychJobs,
   prepareTriptychJobForResume,
   waitForTriptychJob,
-} from "@/lib/triptych-baker";
+} from "@/lib/lookbook/triptych-baker";
 
 function jsonTraced(data: unknown, traceId: string, status = 200) {
   return NextResponse.json(data, {
@@ -47,8 +46,7 @@ export async function GET(req: NextRequest) {
     if (req.signal.aborted) {
       return new NextResponse(null, { status: 499 });
     }
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
 
     const url = new URL(req.url);
     const tripletsParam = Number(url.searchParams.get("triplets") || "3");
@@ -118,8 +116,7 @@ export async function POST(req: NextRequest) {
   }
 
   return runWithTenant(auth.user, async () => {
-    registerDefaultJobHandlers();
-    ensureJobSchedulerStarted();
+    ensureJobSystemReady();
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const action = String(body.action || "start");

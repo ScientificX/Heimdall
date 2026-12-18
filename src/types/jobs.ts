@@ -1,0 +1,90 @@
+export type JobPoolName =
+  | "cv_sidecar"
+  | "imgen_gateway"
+  | "vlm_tagger"
+  | "io_local"
+  | "antigravity_rpc";
+
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "waiting_external"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface JobPoolLimitConfig {
+  maxGlobal: number;
+  maxPerTenant: number;
+}
+
+export interface GlobalQueueConfig {
+  pools: Record<JobPoolName, JobPoolLimitConfig>;
+  maxActivePerTenant: number;
+  maxActiveImportsPerTenant: number;
+  maxGlobalDepth: number;
+  maxSpoolMb: number;
+  retentionDays: number;
+}
+
+export interface JobRecord<
+  TPayload = Record<string, unknown>,
+  TCheckpoint = Record<string, unknown>,
+  TResult = Record<string, unknown>,
+> {
+  id: string;
+  userId: string;
+  userSlug: string;
+  type: string;
+  pool: JobPoolName;
+  stage: string;
+  priority: number;
+  status: JobStatus;
+  idempotencyKey: string | null;
+  payload: TPayload;
+  checkpoint: TCheckpoint;
+  result: TResult | null;
+  progressDone: number;
+  progressTotal: number;
+  progressLabel: string;
+  attempts: number;
+  maxAttempts: number;
+  runAfterMs: number;
+  leaseOwner: string | null;
+  leaseExpiresAtMs: number | null;
+  externalRef: string | null;
+  nextPollAtMs: number | null;
+  cancelRequested: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  traceId: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
+}
+
+export type PublicJobSummary<TResult = Record<string, unknown>> = Omit<
+  JobRecord<Record<string, unknown>, Record<string, unknown>, TResult>,
+  "payload" | "checkpoint" | "leaseOwner" | "externalRef"
+>;
+
+export interface JobPoolStats {
+  pool: JobPoolName;
+  maxGlobal: number;
+  maxPerTenant: number;
+  running: number;
+  queued: number;
+  waitingExternal: number;
+  paused: number;
+}
+
+export interface TenantJobPoolSummary {
+  pool: JobPoolName;
+  maxPerTenant: number;
+  running: number;
+  queued: number;
+  waitingExternal: number;
+  paused: number;
+}

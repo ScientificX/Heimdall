@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import {
   clearHeimdallGlobals,
   createTestWorkspace,
@@ -254,6 +256,29 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
   });
 
   it("handles GET/POST /api/enrichment, POST /api/upload, and /api/profile/photo", async () => {
+    await ws.cleanup();
+    ws = createTestWorkspace({ enableJobWorker: true });
+    boss = createUser({
+      slug: "boss",
+      displayName: "Boss",
+      password: "BossPassword!2026",
+      role: "admin",
+      dailyRenderQuota: 10,
+    });
+    alice = createUser({
+      slug: "alice",
+      displayName: "Alice",
+      password: "AlicePassword!2026",
+      role: "member",
+      dailyRenderQuota: 5,
+    });
+    bossCookie = extractSessionCookie(
+      await loginPOST(makeJsonRequest("/api/auth/login", { username: "boss", password: "BossPassword!2026" }))
+    )!;
+    aliceCookie = extractSessionCookie(
+      await loginPOST(makeJsonRequest("/api/auth/login", { username: "alice", password: "AlicePassword!2026" }))
+    )!;
+
     const pngBuf = makeValidPng(24, 24);
     const pngB64 = pngBuf.toString("base64");
 
@@ -314,11 +339,44 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
       return jsonResponse({ error: "unexpected" }, 500);
     });
 
-    // /api/enrichment auth & GET
+    // /api/enrichment auth & GET ([M-07] workerUrl hidden from non-admins, shown to admins)
     assert.equal((await enrichmentGET(makeRequest("/api/enrichment"))).status, 401);
     const eGet = await enrichmentGET(makeRequest("/api/enrichment", { cookie: aliceCookie }));
     assert.equal(eGet.status, 200);
-    assert.equal((await eGet.json()).workerHealth.ok, true);
+    const eGetJson = await eGet.json();
+    assert.equal(eGetJson.workerHealth.ok, true);
+    assert.equal(eGetJson.workerHealth.workerUrl, undefined);
+
+    const eGetBoss = await (await enrichmentGET(makeRequest("/api/enrichment", { cookie: bossCookie }))).json();
+    assert.ok(eGetBoss.workerHealth.workerUrl);
+
+    // [M-07] GET /api/triptych also strips workerUrl for non-admins
+    const tGetMember = await (await triptychGET(makeRequest("/api/triptych?preview=0", { cookie: aliceCookie }))).json();
+    assert.equal(tGetMember.workerHealth.workerUrl, undefined);
+    const tGetBoss = await (await triptychGET(makeRequest("/api/triptych?preview=0", { cookie: bossCookie }))).json();
+    assert.ok(tGetBoss.workerHealth.workerUrl);
+
+    // [H-03] Overlong x-heimdall-trace-id is rejected and replaced with clean generated traceId
+    const badTraceRes = await enrichmentGET(
+      makeRequest("/api/enrichment", {
+        cookie: aliceCookie,
+        headers: { "x-heimdall-trace-id": "BAD/TRACE/" + "x".repeat(200) },
+      })
+    );
+    const returnedTrace = badTraceRes.headers.get("x-heimdall-trace-id") || "";
+    assert.match(returnedTrace, /^tr_/);
+
+    // Oversized Content-Length (> 300 MB) returns 413 cleanly before parsing FormData
+    const tooBigForm = new FormData();
+    const resTooBig = await enrichmentPOST(
+      makeRequest("/api/enrichment", {
+        method: "POST",
+        cookie: aliceCookie,
+        headers: { "content-length": String(350 * 1024 * 1024) },
+        body: tooBigForm,
+      })
+    );
+    assert.equal(resTooBig.status, 413);
 
     // Multipart rejections
     const emptyForm = new FormData();
@@ -341,7 +399,26 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
       400
     );
 
-    // Valid ZIP multipart + sync=1
+    // Valid ZIP multipart + async default (202) and sync=1 (200)
+    const asyncZipForm = new FormData();
+    asyncZipForm.append(
+      "zip",
+      new File([new Uint8Array(makeMinimalZip([{ name: "async.png", content: pngBuf }]))], "async.zip", {
+        type: "application/zip",
+      })
+    );
+    asyncZipForm.append("enableVlm", "0");
+    const eAsync = await enrichmentPOST(
+      makeRequest("/api/enrichment", { method: "POST", cookie: aliceCookie, body: asyncZipForm })
+    );
+    assert.equal(eAsync.status, 202);
+    const asyncJson = await eAsync.json();
+    assert.equal(asyncJson.async, true);
+    assert.ok(asyncJson.queueJob?.id);
+    // Clean up async batch after verifying 202
+    await new Promise((r) => setTimeout(r, 100));
+    await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "delete_job", jobId: asyncJson.job.jobId }, { cookie: aliceCookie }));
+
     const okZipForm = new FormData();
     okZipForm.append(
       "zip",
@@ -356,6 +433,34 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
     );
     assert.equal(eCreated.status, 200);
     const createdJobId = (await eCreated.json()).job.jobId;
+
+    // Cross-tenant isolation: Boss cannot mutate/resume/commit Alice's batch
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "commit_job", jobId: createdJobId }, { cookie: bossCookie }))).status,
+      404
+    );
+    assert.equal(
+      (await enrichmentPOST(makeJsonRequest("/api/enrichment", { action: "retag_job", jobId: createdJobId }, { cookie: bossCookie }))).status,
+      404
+    );
+    // retag_job and resume_job default to 202 async
+    const retagAsync = await enrichmentPOST(
+      makeJsonRequest("/api/enrichment", { action: "retag_job", jobId: createdJobId }, { cookie: aliceCookie })
+    );
+    assert.equal(retagAsync.status, 202);
+    await new Promise((r) => setTimeout(r, 60));
+
+    const resumeAsync = await enrichmentPOST(
+      makeJsonRequest("/api/enrichment", { action: "resume_job", jobId: createdJobId }, { cookie: aliceCookie })
+    );
+    assert.equal(resumeAsync.status, 202);
+    // Wait briefly until resume job settles back to awaiting_review before commit
+    for (let i = 0; i < 25; i++) {
+      const state = await (await enrichmentGET(makeRequest("/api/enrichment", { cookie: aliceCookie }))).json();
+      const found = state.jobs.find((j: { jobId: string }) => j.jobId === createdJobId);
+      if (found?.status === "awaiting_review") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
 
     // Enrichment JSON actions
     assert.equal(
@@ -415,6 +520,61 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
     assert.equal(upRes.status, 200);
     const upJson = await upRes.json();
     assert.equal(upJson.garment.name, "Uploaded Poplin");
+
+    // Spool budget backpressure -> 429 on enrichment and upload when spool reaches maxSpoolMb (minimum 64 MB)
+    const curGlobal = loadGlobalConfig();
+    const fillDir = path.join(ws.dataDir, "cache", "jobs", "job_spool_fill");
+    fs.mkdirSync(fillDir, { recursive: true });
+    const fillFile = path.join(fillDir, "fill.bin");
+    fs.writeFileSync(fillFile, Buffer.alloc(0));
+    fs.truncateSync(fillFile, 64 * 1024 * 1024);
+    try {
+      saveGlobalConfig({
+        ...curGlobal,
+        queue: { ...curGlobal.queue, maxSpoolMb: 64 },
+      });
+      const spoolUp = new FormData();
+      spoolUp.append("file", new File([new Uint8Array(pngBuf)], "over_spool.png", { type: "image/png" }));
+      const spoolOverRes = await uploadPOST(
+        makeRequest("/api/upload", { method: "POST", cookie: aliceCookie, body: spoolUp })
+      );
+      assert.equal(spoolOverRes.status, 429);
+    } finally {
+      fs.rmSync(fillDir, { recursive: true, force: true });
+      saveGlobalConfig(curGlobal);
+    }
+
+    // Rate limit 429 on enrichment multipart (>10/min for boss) & upload (>30/min for boss)
+    for (let i = 0; i < 10; i++) {
+      const f = new FormData();
+      f.append("files", new File([new Uint8Array(pngBuf)], `p_${i}.png`, { type: "image/png" }));
+      f.append("enableVlm", "0");
+      const r = await enrichmentPOST(makeRequest("/api/enrichment", { method: "POST", cookie: bossCookie, body: f }));
+      if (r.status === 202 || r.status === 429) {
+        assert.ok(true);
+      }
+    }
+    const rlEnrich = new FormData();
+    rlEnrich.append("files", new File([new Uint8Array(pngBuf)], "over.png", { type: "image/png" }));
+    const rlEnrichRes = await enrichmentPOST(
+      makeRequest("/api/enrichment", { method: "POST", cookie: bossCookie, body: rlEnrich })
+    );
+    assert.equal(rlEnrichRes.status, 429);
+    assert.ok(rlEnrichRes.headers.get("retry-after"));
+
+    for (let i = 0; i < 30; i++) {
+      const uf = new FormData();
+      uf.append("file", new File([new Uint8Array(pngBuf)], `u_${i}.png`, { type: "image/png" }));
+      uf.append("async", "1");
+      await uploadPOST(makeRequest("/api/upload", { method: "POST", cookie: bossCookie, body: uf }));
+    }
+    const rlUpload = new FormData();
+    rlUpload.append("file", new File([new Uint8Array(pngBuf)], "u_over.png", { type: "image/png" }));
+    const rlUploadRes = await uploadPOST(
+      makeRequest("/api/upload", { method: "POST", cookie: bossCookie, body: rlUpload })
+    );
+    assert.equal(rlUploadRes.status, 429);
+    assert.ok(rlUploadRes.headers.get("retry-after"));
 
     // /api/profile/photo
     assert.equal((await profilePhotoPOST(makeRequest("/api/profile/photo", { method: "POST" }))).status, 401);

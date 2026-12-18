@@ -12,10 +12,14 @@ import type {
   BakeQueueItem,
   CalibrationLaneId,
   DayMode,
+  EnrichmentItemDraft,
+  EnrichmentJobRecord,
   Garment,
   LaundryState,
   LookbookRenderMeta,
   TasteDuelChoice,
+  VisionRetagQueueItem,
+  VisionRetagQueueState,
 } from "./types";
 
 interface TenantDbContext {
@@ -128,6 +132,7 @@ function getTenantContext(): TenantDbContext {
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
+    PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS garments (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -241,6 +246,68 @@ function getTenantContext(): TenantDbContext {
       prompt TEXT NOT NULL,
       queued_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS enrichment_batches (
+      id TEXT PRIMARY KEY,
+      user_slug TEXT NOT NULL,
+      style_pack TEXT NOT NULL,
+      status TEXT NOT NULL,
+      stage_label TEXT NOT NULL DEFAULT '',
+      enable_vlm_tagging INTEGER NOT NULL DEFAULT 1,
+      seg_method TEXT NOT NULL DEFAULT 'auto',
+      tagging_done INTEGER NOT NULL DEFAULT 0,
+      total_items INTEGER NOT NULL DEFAULT 0,
+      processed_items INTEGER NOT NULL DEFAULT 0,
+      sheet_image_paths_json TEXT NOT NULL DEFAULT '[]',
+      committed_ids_json TEXT NOT NULL DEFAULT '[]',
+      vlm_model_used TEXT,
+      vlm_warning TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS enrichment_draft_items (
+      batch_id TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      sort_order INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      rotation_cw INTEGER NOT NULL DEFAULT 0,
+      card_rotated INTEGER NOT NULL DEFAULT 0,
+      item_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (batch_id, item_id),
+      FOREIGN KEY (batch_id) REFERENCES enrichment_batches(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_enrichment_drafts_batch_order
+      ON enrichment_draft_items(batch_id, sort_order ASC);
+
+    CREATE TABLE IF NOT EXISTS retag_queue (
+      id TEXT PRIMARY KEY,
+      target_type TEXT NOT NULL,
+      garment_id TEXT,
+      batch_id TEXT,
+      item_id TEXT,
+      reason TEXT NOT NULL DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      payload_json TEXT NOT NULL,
+      queued_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS retag_queue_meta (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      running INTEGER NOT NULL DEFAULT 0,
+      processed INTEGER NOT NULL DEFAULT 0,
+      total INTEGER NOT NULL DEFAULT 0,
+      updated_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      model_used TEXT,
+      last_run_at TEXT,
+      last_error TEXT
+    );
   `);
   const calCols = db.prepare("PRAGMA table_info(taste_calibrations)").all() as { name: string }[];
   if (!calCols.some((c) => c.name === "lane")) {
@@ -282,6 +349,8 @@ function getTenantContext(): TenantDbContext {
   };
   pool.set(dataDir, ctx);
   migrateLegacyBakeQueueIfNeeded(db, dataDir);
+  migrateLegacyEnrichmentJobsIfNeeded(db, dataDir);
+  migrateLegacyRetagQueueIfNeeded(db, dataDir);
   syncCatalogFromSeedIfChanged(ctx);
   return ctx;
 }
@@ -356,6 +425,218 @@ function migrateLegacyBakeQueueIfNeeded(db: DatabaseSync, dataDir: string): void
       event: "bake_queue.migration_failed",
       ok: false,
       error: err instanceof Error ? err.message : "Failed migrating legacy bake_queue.json",
+    });
+  }
+}
+
+function renameLegacyFileMigrated(legacyPath: string): void {
+  let migratedPath = `${legacyPath}.migrated`;
+  if (fs.existsSync(migratedPath)) {
+    migratedPath = `${legacyPath}.migrated.${Date.now()}`;
+  }
+  fs.renameSync(legacyPath, migratedPath);
+}
+
+function migrateLegacyEnrichmentJobsIfNeeded(db: DatabaseSync, dataDir: string): void {
+  const legacyPath = path.join(dataDir, "enrichment_jobs.json");
+  if (!fs.existsSync(legacyPath)) return;
+  try {
+    const cntRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM enrichment_batches")
+      .get() as { cnt: number };
+    if (Number(cntRow?.cnt || 0) > 0) return;
+
+    const raw = JSON.parse(fs.readFileSync(legacyPath, "utf8"));
+    if (!Array.isArray(raw)) return;
+
+    const valid = raw.filter(
+      (job): job is EnrichmentJobRecord =>
+        Boolean(job) &&
+        typeof job === "object" &&
+        typeof (job as EnrichmentJobRecord).jobId === "string" &&
+        (job as EnrichmentJobRecord).jobId.trim().length > 0 &&
+        Array.isArray((job as EnrichmentJobRecord).items)
+    );
+
+    if (valid.length > 0) {
+      const insBatch = db.prepare(`
+        INSERT OR IGNORE INTO enrichment_batches (
+          id, user_slug, style_pack, status, stage_label, enable_vlm_tagging,
+          seg_method, tagging_done, total_items, processed_items,
+          sheet_image_paths_json, committed_ids_json, vlm_model_used,
+          vlm_warning, error, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insItem = db.prepare(`
+        INSERT OR IGNORE INTO enrichment_draft_items (
+          batch_id, item_id, sort_order, status, rotation_cw, card_rotated, item_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const nowIso = new Date().toISOString();
+
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const job of valid) {
+          const createdAt = typeof job.createdAt === "string" && job.createdAt ? job.createdAt : nowIso;
+          const updatedAt = typeof job.updatedAt === "string" && job.updatedAt ? job.updatedAt : createdAt;
+          const enableVlm = job.enableVlmTagging !== false;
+          const taggingDone =
+            !enableVlm ||
+            job.status === "segmenting" ||
+            job.status === "awaiting_review" ||
+            job.status === "committing" ||
+            job.status === "committed" ||
+            (job.items.length > 0 && job.items.every((it) => it.tagSource === "vlm"))
+              ? 1
+              : 0;
+
+          insBatch.run(
+            job.jobId,
+            String(job.userSlug || ""),
+            String(job.stylePack || "menswear"),
+            String(job.status || "failed"),
+            String(job.stageLabel || ""),
+            enableVlm ? 1 : 0,
+            String(job.segMethod || "auto"),
+            taggingDone,
+            Number(job.totalItems ?? job.items.length ?? 0),
+            Number(job.processedItems ?? 0),
+            JSON.stringify(Array.isArray(job.sheetImagePaths) ? job.sheetImagePaths : []),
+            JSON.stringify(Array.isArray(job.committedIds) ? job.committedIds : []),
+            job.vlmModelUsed ? String(job.vlmModelUsed) : null,
+            job.vlmWarning ? String(job.vlmWarning) : null,
+            job.error ? String(job.error) : null,
+            createdAt,
+            updatedAt
+          );
+
+          for (let idx = 0; idx < job.items.length; idx++) {
+            const it = job.items[idx] as EnrichmentItemDraft;
+            if (!it || typeof it.itemId !== "string" || !it.itemId) continue;
+            const cardRotated = Boolean(
+              it.cardRotated || it.segmented || Number(it.imageVersion || 1) > 1
+            );
+            const normalizedItem: EnrichmentItemDraft = {
+              ...it,
+              cardRotated,
+            };
+            const itemStatus = it.committedGarmentId
+              ? "committed"
+              : it.segmented
+                ? "segmented"
+                : "pending";
+            insItem.run(
+              job.jobId,
+              it.itemId,
+              idx,
+              itemStatus,
+              Number(it.rotationCw || 0),
+              cardRotated ? 1 : 0,
+              JSON.stringify(normalizedItem),
+              updatedAt
+            );
+          }
+        }
+        db.exec("COMMIT");
+      } catch (txErr) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // ignore
+        }
+        throw txErr;
+      }
+    }
+
+    renameLegacyFileMigrated(legacyPath);
+  } catch (err) {
+    logError({
+      category: "db.lifecycle",
+      event: "enrichment_jobs.migration_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed migrating legacy enrichment_jobs.json",
+    });
+  }
+}
+
+function migrateLegacyRetagQueueIfNeeded(db: DatabaseSync, dataDir: string): void {
+  const legacyPath = path.join(dataDir, "retag_queue.json");
+  if (!fs.existsSync(legacyPath)) return;
+  try {
+    const cntRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM retag_queue")
+      .get() as { cnt: number };
+    const metaRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM retag_queue_meta")
+      .get() as { cnt: number };
+    if (Number(cntRow?.cnt || 0) > 0 || Number(metaRow?.cnt || 0) > 0) return;
+
+    const parsed = JSON.parse(fs.readFileSync(legacyPath, "utf8")) as Partial<VisionRetagQueueState>;
+    if (!parsed || typeof parsed !== "object") return;
+
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+    const validItems = rawItems.filter(
+      (it): it is VisionRetagQueueItem =>
+        Boolean(it) && typeof it === "object" && typeof (it as VisionRetagQueueItem).id === "string"
+    );
+    const nowIso = new Date().toISOString();
+
+    const insItem = db.prepare(`
+      INSERT OR IGNORE INTO retag_queue (
+        id, target_type, garment_id, batch_id, item_id, reason,
+        attempts, last_error, payload_json, queued_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insMeta = db.prepare(`
+      INSERT OR REPLACE INTO retag_queue_meta (
+        id, running, processed, total, updated_count, failed_count,
+        model_used, last_run_at, last_error
+      ) VALUES (1, 0, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const it of validItems) {
+        insItem.run(
+          it.id,
+          it.targetType === "draft_item" ? "draft_item" : "committed_garment",
+          it.garmentId ?? null,
+          it.jobId ?? null,
+          it.itemId ?? null,
+          String(it.reason || ""),
+          Number(it.attempts || 0),
+          it.lastError ? String(it.lastError) : null,
+          JSON.stringify(it),
+          typeof it.queuedAt === "string" && it.queuedAt ? it.queuedAt : nowIso,
+          typeof it.updatedAt === "string" && it.updatedAt ? it.updatedAt : nowIso
+        );
+      }
+      insMeta.run(
+        Number(parsed.processed || 0),
+        Number(parsed.total || 0),
+        Number(parsed.updatedCount || 0),
+        Number(parsed.failedCount || 0),
+        parsed.modelUsed ? String(parsed.modelUsed) : null,
+        parsed.lastRunAt ? String(parsed.lastRunAt) : null,
+        parsed.lastError ? String(parsed.lastError) : null
+      );
+      db.exec("COMMIT");
+    } catch (txErr) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      throw txErr;
+    }
+
+    renameLegacyFileMigrated(legacyPath);
+  } catch (err) {
+    logError({
+      category: "db.lifecycle",
+      event: "retag_queue.migration_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed migrating legacy retag_queue.json",
     });
   }
 }
@@ -597,6 +878,15 @@ export function getAllGarments(): Garment[] {
   >[];
   ctx.garmentsCache = rows.map(rowToGarment);
   return ctx.garmentsCache;
+}
+
+export function getGarmentById(id: string): Garment | null {
+  const cleanId = String(id || "").trim();
+  if (!cleanId) return null;
+  const row = getDb().prepare("SELECT * FROM garments WHERE id = ?").get(cleanId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? rowToGarment(row) : null;
 }
 
 export function getBudgetForGarment(g: Garment) {
@@ -1561,6 +1851,245 @@ export function getRecentCalibratedPairKeys(limit = 80, lane?: string): Set<stri
   return set;
 }
 
+function appendGarmentsToSeedCatalog(ctx: TenantDbContext, garments: Garment[]): void {
+  if (!garments.length) return;
+  const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
+  if (!fs.existsSync(seedPath)) return;
+  let tmp: string | null = null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+    const existingList: Garment[] = Array.isArray(raw.garments) ? raw.garments : [];
+    const byId = new Map(existingList.map((item) => [item.id, item]));
+    for (const g of garments) {
+      byId.set(g.id, g);
+    }
+    raw.garments = Array.from(byId.values());
+    tmp = `${seedPath}.tmp.${crypto.randomBytes(4).toString("hex")}`;
+    fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), "utf8");
+    fs.renameSync(tmp, seedPath);
+    tmp = null;
+    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+  } catch (err) {
+    if (tmp) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+    }
+    logError({
+      category: "db.lifecycle",
+      event: "seed.garment_append_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed updating seed_catalog.json",
+    });
+  }
+}
+
+export type GarmentVlmPatch = Partial<
+  Pick<
+    Garment,
+    | "name"
+    | "brand"
+    | "category"
+    | "subcategory"
+    | "primaryColor"
+    | "colorFamily"
+    | "pattern"
+    | "fabric"
+    | "fitSilhouette"
+    | "sleeveType"
+    | "collarType"
+    | "careLevel"
+    | "careTrack"
+    | "formality"
+    | "warmth"
+    | "rainSafe"
+    | "suede"
+    | "officeFriendly"
+    | "notes"
+  >
+>;
+
+function applyVlmPatchToSeedCatalog(
+  ctx: TenantDbContext,
+  patchesById: Map<string, GarmentVlmPatch>
+): void {
+  if (patchesById.size === 0) return;
+  const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
+  if (!fs.existsSync(seedPath)) return;
+  let tmp: string | null = null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+    const existingList: Garment[] = Array.isArray(raw.garments) ? raw.garments : [];
+    let modified = false;
+    raw.garments = existingList.map((item) => {
+      const p = patchesById.get(item.id);
+      if (!p) return item;
+      modified = true;
+      return {
+        ...item,
+        ...(p.name !== undefined ? { name: p.name } : {}),
+        ...(p.brand !== undefined ? { brand: p.brand } : {}),
+        ...(p.category !== undefined ? { category: p.category } : {}),
+        ...(p.subcategory !== undefined ? { subcategory: p.subcategory } : {}),
+        ...(p.primaryColor !== undefined ? { primaryColor: p.primaryColor } : {}),
+        ...(p.colorFamily !== undefined ? { colorFamily: p.colorFamily } : {}),
+        ...(p.pattern !== undefined ? { pattern: p.pattern } : {}),
+        ...(p.fabric !== undefined ? { fabric: p.fabric } : {}),
+        ...(p.fitSilhouette !== undefined ? { fitSilhouette: p.fitSilhouette } : {}),
+        ...(p.sleeveType !== undefined ? { sleeveType: p.sleeveType } : {}),
+        ...(p.collarType !== undefined ? { collarType: p.collarType } : {}),
+        ...(p.careLevel !== undefined ? { careLevel: p.careLevel } : {}),
+        ...(p.careTrack !== undefined ? { careTrack: p.careTrack } : {}),
+        ...(p.formality !== undefined ? { formality: p.formality } : {}),
+        ...(p.warmth !== undefined ? { warmth: p.warmth } : {}),
+        ...(p.rainSafe !== undefined ? { rainSafe: p.rainSafe } : {}),
+        ...(p.suede !== undefined ? { suede: p.suede } : {}),
+        ...(p.officeFriendly !== undefined ? { officeFriendly: p.officeFriendly } : {}),
+        ...(p.notes !== undefined ? { notes: p.notes } : {}),
+      };
+    });
+    if (!modified) return;
+    tmp = `${seedPath}.tmp.${crypto.randomBytes(4).toString("hex")}`;
+    fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), "utf8");
+    fs.renameSync(tmp, seedPath);
+    tmp = null;
+    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+  } catch (err) {
+    if (tmp) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+    }
+    logError({
+      category: "db.lifecycle",
+      event: "seed.garment_vlm_patch_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed patching seed_catalog.json",
+    });
+  }
+}
+
+export function updateGarmentVlmFieldsBatch(
+  updates: Array<{ id: string; patch: GarmentVlmPatch }>
+): number {
+  if (!updates.length) return 0;
+  const ctx = getTenantContext();
+  const db = ctx.db;
+  const updatedPatches = new Map<string, GarmentVlmPatch>();
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const { id, patch } of updates) {
+      const sets: string[] = [];
+      const vals: (string | number | null)[] = [];
+      if (patch.name !== undefined) {
+        sets.push("name = ?");
+        vals.push(patch.name);
+      }
+      if (patch.brand !== undefined) {
+        sets.push("brand = ?");
+        vals.push(patch.brand);
+      }
+      if (patch.category !== undefined) {
+        sets.push("category = ?");
+        vals.push(patch.category);
+      }
+      if (patch.subcategory !== undefined) {
+        sets.push("subcategory = ?");
+        vals.push(patch.subcategory);
+      }
+      if (patch.primaryColor !== undefined) {
+        sets.push("primary_color = ?");
+        vals.push(patch.primaryColor);
+      }
+      if (patch.colorFamily !== undefined) {
+        sets.push("color_family = ?");
+        vals.push(patch.colorFamily);
+      }
+      if (patch.pattern !== undefined) {
+        sets.push("pattern = ?");
+        vals.push(patch.pattern);
+      }
+      if (patch.fabric !== undefined) {
+        sets.push("fabric = ?");
+        vals.push(patch.fabric);
+      }
+      if (patch.fitSilhouette !== undefined) {
+        sets.push("fit_silhouette = ?");
+        vals.push(patch.fitSilhouette);
+      }
+      if (patch.sleeveType !== undefined) {
+        sets.push("sleeve_type = ?");
+        vals.push(patch.sleeveType);
+      }
+      if (patch.collarType !== undefined) {
+        sets.push("collar_type = ?");
+        vals.push(patch.collarType);
+      }
+      if (patch.careLevel !== undefined) {
+        sets.push("care_level = ?");
+        vals.push(patch.careLevel);
+      }
+      if (patch.careTrack !== undefined) {
+        sets.push("care_track = ?");
+        vals.push(patch.careTrack);
+      }
+      if (patch.formality !== undefined) {
+        sets.push("formality = ?");
+        vals.push(patch.formality);
+      }
+      if (patch.warmth !== undefined) {
+        sets.push("warmth = ?");
+        vals.push(patch.warmth);
+      }
+      if (patch.rainSafe !== undefined) {
+        sets.push("rain_safe = ?");
+        vals.push(patch.rainSafe ? 1 : 0);
+      }
+      if (patch.suede !== undefined) {
+        sets.push("suede = ?");
+        vals.push(patch.suede ? 1 : 0);
+      }
+      if (patch.officeFriendly !== undefined) {
+        sets.push("office_friendly = ?");
+        vals.push(patch.officeFriendly ? 1 : 0);
+      }
+      if (patch.notes !== undefined) {
+        sets.push("notes = ?");
+        vals.push(patch.notes);
+      }
+      if (!sets.length) continue;
+      vals.push(id);
+      const res = db.prepare(`UPDATE garments SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
+      if (Number(res.changes || 0) > 0) {
+        updatedPatches.set(id, patch);
+      }
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+
+  if (updatedPatches.size > 0) {
+    applyVlmPatchToSeedCatalog(ctx, updatedPatches);
+    invalidateContextCaches(ctx);
+  }
+  return updatedPatches.size;
+}
+
+export function updateGarmentVlmFields(id: string, patch: GarmentVlmPatch): boolean {
+  return updateGarmentVlmFieldsBatch([{ id, patch }]) > 0;
+}
+
 export function insertGarmentsBatch(garments: Garment[]): void {
   if (!garments.length) return;
   const ctx = getTenantContext();
@@ -1635,27 +2164,181 @@ export function insertGarmentsBatch(garments: Garment[]): void {
     throw err;
   }
 
-  const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
-  if (fs.existsSync(seedPath)) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
-      const existingList: Garment[] = Array.isArray(raw.garments) ? raw.garments : [];
-      const byId = new Map(existingList.map((item) => [item.id, item]));
-      for (const g of garments) {
-        byId.set(g.id, g);
-      }
-      raw.garments = Array.from(byId.values());
-      fs.writeFileSync(seedPath, JSON.stringify(raw, null, 2), "utf8");
-      ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
-    } catch (err) {
-      logError({
-        category: "db.lifecycle",
-        event: "seed.garment_append_failed",
-        ok: false,
-        error: err instanceof Error ? err.message : "Failed updating seed_catalog.json",
-      });
+  appendGarmentsToSeedCatalog(ctx, garments);
+  invalidateContextCaches(ctx);
+}
+
+export function commitEnrichmentGarmentsAtomically(opts: {
+  batchId: string;
+  garments: Garment[];
+  itemToGarmentId: Array<{ itemId: string; garmentId: string }>;
+  stageLabel: string;
+  updatedAt: string;
+}): void {
+  const ctx = getTenantContext();
+  const db = ctx.db;
+  const garmentById = new Map(opts.garments.map((g) => [g.id, g]));
+
+  const insGarment = db.prepare(`
+    INSERT OR REPLACE INTO garments (
+      id, name, brand, category, subcategory, primary_color, color_family,
+      dominant_hex, oklch_json, undertone, value, swatches_json, pattern, fabric,
+      fit_silhouette, sleeve_type, collar_type, care_level, care_track,
+      formality, warmth, rain_safe, suede, office_friendly, status,
+      laundry_state, wears_since_wash, max_wears_override, total_wears, cost_eur,
+      last_worn_at, state_changed_at, ready_at, card_image, cutout_image, segmented, notes,
+      twin_group, suit_group
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    )
+  `);
+  const getDraft = db.prepare(
+    "SELECT item_json FROM enrichment_draft_items WHERE batch_id = ? AND item_id = ?"
+  );
+  const updDraft = db.prepare(
+    "UPDATE enrichment_draft_items SET status = 'committed', item_json = ?, updated_at = ? WHERE batch_id = ? AND item_id = ?"
+  );
+  const findDraftRetag = db.prepare(
+    "SELECT id, payload_json, attempts, last_error, reason, queued_at FROM retag_queue WHERE target_type = 'draft_item' AND batch_id = ? AND item_id = ?"
+  );
+  const upsertPromotedRetag = db.prepare(`
+    INSERT OR IGNORE INTO retag_queue (
+      id, target_type, garment_id, batch_id, item_id, reason,
+      attempts, last_error, payload_json, queued_at, updated_at
+    ) VALUES (?, 'committed_garment', ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
+  `);
+  const delDraftRetag = db.prepare("DELETE FROM retag_queue WHERE id = ?");
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const batchRow = db
+      .prepare("SELECT status FROM enrichment_batches WHERE id = ?")
+      .get(opts.batchId) as { status: string } | undefined;
+    if (!batchRow) {
+      throw new Error(`Enrichment job not found: ${opts.batchId}`);
     }
+    if (batchRow.status !== "committing") {
+      throw new Error(`CONFLICT: Enrichment job '${opts.batchId}' is in status '${batchRow.status}'.`);
+    }
+
+    for (const g of opts.garments) {
+      insGarment.run(
+        g.id,
+        g.name,
+        g.brand,
+        g.category,
+        g.subcategory,
+        g.primaryColor,
+        g.colorFamily,
+        g.dominantHex,
+        JSON.stringify(g.oklch),
+        g.undertone,
+        g.value,
+        JSON.stringify(g.swatches || []),
+        g.pattern,
+        g.fabric,
+        g.fitSilhouette,
+        g.sleeveType,
+        g.collarType,
+        g.careLevel,
+        g.careTrack,
+        g.formality,
+        g.warmth,
+        g.rainSafe ? 1 : 0,
+        g.suede ? 1 : 0,
+        g.officeFriendly ? 1 : 0,
+        g.status || "owned",
+        g.laundryState || "clean_ready",
+        g.wearsSinceWash || 0,
+        g.maxWearsOverride ?? null,
+        g.totalWears || 0,
+        g.costEur ?? null,
+        g.lastWornAt ?? null,
+        g.stateChangedAt ?? null,
+        g.readyAt ?? null,
+        g.cardImage,
+        g.cutoutImage,
+        g.segmented ? 1 : 0,
+        g.notes || "",
+        g.twinGroup ?? null,
+        g.suitGroup ?? null
+      );
+    }
+
+    for (const { itemId, garmentId } of opts.itemToGarmentId) {
+      const row = getDraft.get(opts.batchId, itemId) as { item_json: string } | undefined;
+      if (row) {
+        const parsed = safeJsonParse<EnrichmentItemDraft | null>(row.item_json, null);
+        if (parsed) {
+          parsed.committedGarmentId = garmentId;
+          updDraft.run(JSON.stringify(parsed), opts.updatedAt, opts.batchId, itemId);
+        }
+      }
+
+      const committed = garmentById.get(garmentId);
+      if (committed) {
+        const retagRows = findDraftRetag.all(opts.batchId, itemId) as Array<{
+          id: string;
+          payload_json: string;
+          attempts: number;
+          last_error: string | null;
+          reason: string;
+          queued_at: string;
+        }>;
+        for (const r of retagRows) {
+          const prevPayload = safeJsonParse<Partial<VisionRetagQueueItem>>(r.payload_json, {});
+          const promotedId = `garment:${committed.id}`;
+          const promotedPayload: VisionRetagQueueItem = {
+            id: promotedId,
+            targetType: "committed_garment",
+            garmentId: committed.id,
+            name: committed.name,
+            originalFilename: prevPayload.originalFilename,
+            currentCategory: committed.category,
+            currentSubcategory: committed.subcategory,
+            cardImage: committed.cardImage,
+            reason: r.reason || prevPayload.reason || "Fallback metadata",
+            attempts: Number(r.attempts || 0),
+            lastError: r.last_error ?? prevPayload.lastError,
+            queuedAt: r.queued_at,
+            updatedAt: opts.updatedAt,
+          };
+          upsertPromotedRetag.run(
+            promotedId,
+            committed.id,
+            promotedPayload.reason,
+            promotedPayload.attempts,
+            promotedPayload.lastError ?? null,
+            JSON.stringify(promotedPayload),
+            promotedPayload.queuedAt,
+            opts.updatedAt
+          );
+          delDraftRetag.run(r.id);
+        }
+      }
+    }
+
+    const committedIds = opts.garments.map((g) => g.id);
+    db.prepare(`
+      UPDATE enrichment_batches
+      SET status = 'committed',
+          stage_label = ?,
+          committed_ids_json = ?,
+          error = NULL,
+          updated_at = ?
+      WHERE id = ? AND status = 'committing'
+    `).run(opts.stageLabel, JSON.stringify(committedIds), opts.updatedAt, opts.batchId);
+
+    db.exec("COMMIT");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    throw err;
   }
 
+  appendGarmentsToSeedCatalog(ctx, opts.garments);
   invalidateContextCaches(ctx);
 }

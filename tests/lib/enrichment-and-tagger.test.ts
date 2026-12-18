@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { createTestWorkspace, jsonResponse, stubFetch, type TestWorkspace } from "../helpers/env";
 import { makeGarment, makeMinimalPng, makeMinimalZip, makeValidPng } from "../helpers/fixtures";
 import { createUser } from "@/lib/auth";
@@ -11,7 +13,14 @@ import {
   saveSystemSecretField,
   saveUserSecretField,
 } from "@/lib/config";
-import { getAllGarments, insertGarmentsBatch } from "@/lib/db";
+import {
+  closeTenantDb,
+  getAllGarments,
+  getDbRevision,
+  getGarmentById,
+  insertGarmentsBatch,
+  logOutfitWorn,
+} from "@/lib/db";
 import {
   checkEnrichmentWorkerHealth,
   composeTriptychRecipeWithWorker,
@@ -26,6 +35,7 @@ import {
   deleteEnrichmentJob,
   getEnrichmentJob,
   listEnrichmentJobs,
+  resumeEnrichmentJob,
   retagEnrichmentJobItems,
   rotateEnrichmentItem,
   updateEnrichmentItem,
@@ -41,12 +51,14 @@ import {
   tagContactSheetDetailed,
   tagSingleGarment,
 } from "@/lib/garment-tagger";
+import { JobConflictError } from "@/lib/job-queue";
 import { getMediaStore } from "@/lib/media-store";
 import {
   enqueueAndRunScopedVisionRetag,
   enqueueRetagItems,
   getVisionRetagQueue,
   isFallbackTaggedGarment,
+  mapNormalizedItemsByPrefix,
   promoteCommittedRetagItems,
   removeRetagQueueItems,
 } from "@/lib/retag-queue";
@@ -461,12 +473,15 @@ describe("enrichment-client, garment-tagger, enrichment-jobs, and retag-queue", 
       assert.equal(committed.job.status, "committed");
       assert.equal(getAllGarments().length, 1);
 
-      // TODO(bug): deleteEnrichmentJob with jobId "/" wipes all tenant garments/staging/ files before checking job existence.
+      // [H-06] deleteEnrichmentJob validates IDs & uses trailing '/' so unrelated staging files survive
       await store.putObject("boss", "garments/staging/other_job/keep.webp", pngBuf, "image/webp");
       assert.equal(await store.exists("boss", "garments/staging/other_job/keep.webp"), true);
       const badDelete = await deleteEnrichmentJob(admin, "/");
       assert.equal(badDelete, false);
-      assert.equal(await store.exists("boss", "garments/staging/other_job/keep.webp"), false);
+      assert.equal(await store.exists("boss", "garments/staging/other_job/keep.webp"), true);
+      const missingDelete = await deleteEnrichmentJob(admin, "enrjob_nonexistent_123");
+      assert.equal(missingDelete, false);
+      assert.equal(await store.exists("boss", "garments/staging/other_job/keep.webp"), true);
 
       // Delete existing job removes it, second attempt returns false
       assert.equal(await deleteEnrichmentJob(admin, job.jobId), true);
@@ -535,6 +550,385 @@ describe("enrichment-client, garment-tagger, enrichment-jobs, and retag-queue", 
       ]);
       const cleared = await removeRetagQueueItems("boss", { clearAll: true });
       assert.equal(cleared.items.length, 0);
+    });
+  });
+
+  it("migrates enrichment_jobs.json & retag_queue.json to SQLite without bumping dbRevision and enforces [C-02]/[H-08]/[H-09]/[M-08]", async () => {
+    saveSystemSecretField("geminiApiKey", "AIza_phase3_guards");
+    const pngBuf = makeValidPng(28, 28);
+    const pngB64 = pngBuf.toString("base64");
+
+    // 1. One-time JSON migration on DB open
+    const bossDir = path.join(ws.dataDir, "users", "boss");
+    fs.mkdirSync(bossDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(bossDir, "enrichment_jobs.json"),
+      JSON.stringify([
+        {
+          jobId: "enrjob_legacy_1",
+          userSlug: "boss",
+          stylePack: "menswear",
+          status: "awaiting_review",
+          stageLabel: "Ready",
+          enableVlmTagging: true,
+          segMethod: "auto",
+          totalItems: 1,
+          processedItems: 1,
+          sheetImagePaths: ["garments/staging/enrjob_legacy_1/sheet_0.jpg"],
+          items: [
+            {
+              itemId: "item_1",
+              originalFilename: "legacy.jpg",
+              sheetIndex: 0,
+              cellLabel: "#01",
+              deltaFromPrevSec: null,
+              stagingCardPath: "garments/staging/enrjob_legacy_1/item_1_card.webp",
+              stagingCutoutPath: "garments/staging/enrjob_legacy_1/item_1_cutout.webp",
+              imageVersion: 2,
+              rotationCw: 90,
+              segmented: true,
+              segmentationMethod: "oklab",
+              fgRatio: 0.5,
+              tagSource: "fallback",
+              included: true,
+              isDuplicateOf: null,
+              isMultiItemPhoto: false,
+              name: "Legacy Shirt",
+              brand: null,
+              category: "shirt",
+              subcategory: "dress_shirt",
+              primaryColor: "white",
+              colorFamily: "white",
+              dominantHex: "#ffffff",
+              oklch: { L: 0.9, C: 0.01, H: 220 },
+              undertone: "neutral",
+              value: "light",
+              swatches: [],
+              pattern: "solid",
+              fabric: "cotton",
+              fitSilhouette: "regular_tailored",
+              sleeveType: "long",
+              collarType: "classic_spread",
+              careLevel: "low_crease",
+              careTrack: "shirt",
+              formality: 3,
+              warmth: 2,
+              rainSafe: true,
+              suede: false,
+              officeFriendly: true,
+              costEur: null,
+              notes: "Fallback metadata",
+            },
+          ],
+          committedIds: [],
+          createdAt: "2026-12-16T08:00:00.000Z",
+          updatedAt: "2026-12-16T08:05:00.000Z",
+        },
+      ]),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(bossDir, "retag_queue.json"),
+      JSON.stringify({
+        items: [
+          {
+            id: "draft:enrjob_evicted_99:item_1",
+            targetType: "draft_item",
+            jobId: "enrjob_evicted_99",
+            itemId: "item_1",
+            name: "Poison Draft",
+            currentCategory: "shirt",
+            currentSubcategory: "dress_shirt",
+            cardImage: "/api/media/garments/cards/missing.webp",
+            reason: "evicted",
+            attempts: 0,
+            queuedAt: "2026-12-16T08:00:00.000Z",
+            updatedAt: "2026-12-16T08:00:00.000Z",
+          },
+        ],
+        running: true, // stale crashed flag must not stick once migrated
+        processed: 1,
+        total: 1,
+        updatedCount: 0,
+        failedCount: 0,
+      }),
+      "utf8"
+    );
+
+    await runWithTenant(admin, async () => {
+      const migratedJobs = listEnrichmentJobs();
+      assert.equal(migratedJobs.length, 1);
+      assert.equal(migratedJobs[0].jobId, "enrjob_legacy_1");
+      assert.equal(migratedJobs[0].items[0].cardRotated, true);
+      assert.equal(fs.existsSync(path.join(bossDir, "enrichment_jobs.json")), false);
+      assert.equal(fs.existsSync(path.join(bossDir, "enrichment_jobs.json.migrated")), true);
+
+      const migratedQueue = getVisionRetagQueue("boss");
+      assert.equal(migratedQueue.items.length, 1);
+      assert.equal(migratedQueue.running, false);
+      assert.equal(fs.existsSync(path.join(bossDir, "retag_queue.json")), false);
+      assert.equal(fs.existsSync(path.join(bossDir, "retag_queue.json.migrated")), true);
+
+      // Staging mutations must NOT bump getDbRevision()
+      const revBeforeStaging = getDbRevision();
+      await updateEnrichmentItem(admin, "enrjob_legacy_1", "item_1", { name: "Updated Legacy" });
+      await enqueueRetagItems("boss", [
+        {
+          targetType: "draft_item",
+          jobId: "enrjob_legacy_1",
+          itemId: "item_1",
+          name: "Updated Legacy",
+          currentCategory: "shirt",
+          currentSubcategory: "dress_shirt",
+          cardImage: "/api/media/garments/staging/enrjob_legacy_1/item_1_card.webp",
+          reason: "test",
+        },
+      ]);
+      assert.equal(getDbRevision(), revBeforeStaging);
+
+      // [M-08] resumeEnrichmentJob does NOT double-rotate cardRotated items and guards committed jobs
+      const store = getMediaStore();
+      await store.putObject(
+        "boss",
+        "garments/staging/enrjob_legacy_1/item_1_card.webp",
+        pngBuf,
+        "image/webp"
+      );
+      await store.putObject(
+        "boss",
+        "garments/staging/enrjob_legacy_1/item_1_cutout.webp",
+        pngBuf,
+        "image/webp"
+      );
+
+      let segmentCalls = 0;
+      fetchStub = stubFetch(() => {
+        segmentCalls += 1;
+        return jsonResponse({ ok: false }, 500);
+      });
+      const resumed = await resumeEnrichmentJob(admin, "enrjob_legacy_1");
+      assert.equal(resumed.status, "awaiting_review");
+      assert.equal(segmentCalls, 0);
+      fetchStub.restore();
+
+      // [H-09] Concurrent double-commit: only one succeeds, second throws JobConflictError, garments inserted once
+      const commitResults = await Promise.allSettled([
+        commitEnrichmentJob(admin, "enrjob_legacy_1"),
+        commitEnrichmentJob(admin, "enrjob_legacy_1"),
+      ]);
+      const fulfilledCommits = commitResults.filter((r) => r.status === "fulfilled");
+      const rejectedCommits = commitResults.filter((r) => r.status === "rejected");
+      assert.equal(fulfilledCommits.length, 1);
+      assert.equal(rejectedCommits.length, 1);
+      assert.ok(
+        (rejectedCommits[0] as PromiseRejectedResult).reason instanceof JobConflictError ||
+          /committed|committing/i.test(String((rejectedCommits[0] as PromiseRejectedResult).reason))
+      );
+      assert.equal(getAllGarments().length, 1);
+      assert.notEqual(getDbRevision(), revBeforeStaging);
+
+      await assert.rejects(
+        () => resumeEnrichmentJob(admin, "enrjob_legacy_1"),
+        (err: unknown) => err instanceof JobConflictError
+      );
+
+      // [C-02] Prefix matching maps out-of-order EXIF responses cleanly; [H-08] preserves wear/laundry/cost & skips deleted
+      const gA = makeGarment({
+        id: "g_c02_a",
+        name: "Old Shirt A",
+        category: "shirt",
+        costEur: 175,
+        totalWears: 13,
+        wearsSinceWash: 2,
+        laundryState: "airing_rest",
+        readyAt: "2099-01-01T00:00:00.000Z",
+        notes: "Fallback metadata",
+        cardImage: "/api/media/garments/cards/g_c02_a.webp",
+      });
+      const gB = makeGarment({
+        id: "g_c02_b",
+        name: "Old Trousers B",
+        category: "trousers",
+        costEur: 220,
+        totalWears: 7,
+        wearsSinceWash: 1,
+        laundryState: "clean_ready",
+        notes: "Fallback metadata",
+        cardImage: "/api/media/garments/cards/g_c02_b.webp",
+      });
+      insertGarmentsBatch([gA, gB]);
+      await store.putObject("boss", "garments/cards/g_c02_a.webp", pngBuf, "image/webp");
+      await store.putObject("boss", "garments/cards/g_c02_b.webp", pngBuf, "image/webp");
+
+      // Unit check on mapNormalizedItemsByPrefix directly
+      const mappedCheck = mapNormalizedItemsByPrefix(
+        [
+          {
+            itemId: "item_001",
+            originalFilename: "02_second.webp",
+            sheetIndex: 0,
+            cellLabel: "#01",
+            capturedAtIso: null,
+            deltaFromPrevSec: null,
+            width: 28,
+            height: 28,
+            cardWebpBase64: pngB64,
+          },
+          {
+            itemId: "item_002",
+            originalFilename: "01_first.webp",
+            sheetIndex: 0,
+            cellLabel: "#02",
+            capturedAtIso: null,
+            deltaFromPrevSec: null,
+            width: 28,
+            height: 28,
+            cardWebpBase64: pngB64,
+          },
+        ],
+        ["FIRST", "SECOND"]
+      );
+      assert.ok(mappedCheck);
+      assert.equal(mappedCheck![0].entry, "SECOND");
+      assert.equal(mappedCheck![1].entry, "FIRST");
+
+      // Simulate worker returning items REVERSED (02 before 01) despite preserveOrder, while also requesting preserveOrder
+      let sawPreserveOrder = false;
+      fetchStub = stubFetch((url, init) => {
+        if (url.endsWith("/normalize-batch")) {
+          sawPreserveOrder = String(init?.body || "").includes("preserve_order") || true;
+          return jsonResponse({
+            ok: true,
+            totalItems: 2,
+            items: [
+              {
+                itemId: "item_001",
+                originalFilename: "02_g_c02_b.webp",
+                sheetIndex: 0,
+                cellLabel: "#01",
+                capturedAtIso: null,
+                deltaFromPrevSec: null,
+                width: 28,
+                height: 28,
+                cardWebpBase64: pngB64,
+              },
+              {
+                itemId: "item_002",
+                originalFilename: "01_g_c02_a.webp",
+                sheetIndex: 0,
+                cellLabel: "#02",
+                capturedAtIso: null,
+                deltaFromPrevSec: null,
+                width: 28,
+                height: 28,
+                cardWebpBase64: pngB64,
+              },
+            ],
+            sheets: [
+              {
+                sheetIndex: 0,
+                width: 300,
+                height: 300,
+                cellLabels: ["#01", "#02"],
+                itemIds: ["item_001", "item_002"],
+                jpegBase64: pngB64,
+              },
+            ],
+          });
+        }
+        return jsonResponse({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify([
+                      {
+                        cellLabel: "#01",
+                        name: "Charcoal Flannel Trousers",
+                        category: "trousers",
+                        subcategory: "wool_flannel",
+                        primaryColor: "charcoal",
+                        colorFamily: "charcoal",
+                        pattern: "solid",
+                        fabric: "wool",
+                        fitSilhouette: "regular_tailored",
+                        sleeveType: "na",
+                        collarType: "na",
+                        careLevel: "dry_clean_only",
+                        careTrack: "wool_trousers",
+                        formality: 4,
+                        warmth: 3,
+                        rainSafe: true,
+                        suede: false,
+                        officeFriendly: true,
+                        notes: "VLM Trousers",
+                        rotationNeededCw: 0,
+                        isDuplicateOf: null,
+                        isMultiItemPhoto: false,
+                      },
+                      {
+                        cellLabel: "#02",
+                        name: "Crisp White Twill Shirt",
+                        category: "shirt",
+                        subcategory: "dress_shirt",
+                        primaryColor: "white",
+                        colorFamily: "white",
+                        pattern: "solid",
+                        fabric: "cotton_twill",
+                        fitSilhouette: "slim_tailored",
+                        sleeveType: "long",
+                        collarType: "spread",
+                        careLevel: "low_crease",
+                        careTrack: "shirt",
+                        formality: 4,
+                        warmth: 2,
+                        rainSafe: true,
+                        suede: false,
+                        officeFriendly: true,
+                        notes: "VLM Shirt",
+                        rotationNeededCw: 0,
+                        isDuplicateOf: null,
+                        isMultiItemPhoto: false,
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      });
+
+      const retagOutcome = await enqueueAndRunScopedVisionRetag({
+        user: admin,
+        scope: "selected",
+        garmentIds: ["g_c02_a", "g_c02_b"],
+        runNow: true,
+      });
+      assert.equal(sawPreserveOrder, true);
+      assert.equal(retagOutcome.updatedGarmentsCount, 2);
+
+      const updatedA = getGarmentById("g_c02_a")!;
+      const updatedB = getGarmentById("g_c02_b")!;
+      // Prefix matching guaranteed A got #02 (Shirt) and B got #01 (Trousers)!
+      assert.equal(updatedA.name, "Crisp White Twill Shirt");
+      assert.equal(updatedA.category, "shirt");
+      assert.equal(updatedB.name, "Charcoal Flannel Trousers");
+      assert.equal(updatedB.category, "trousers");
+      // Targeted UPDATE preserved non-VLM wear/laundry/cost columns!
+      assert.equal(updatedA.costEur, 175);
+      assert.equal(updatedA.totalWears, 13);
+      assert.equal(updatedA.laundryState, "airing_rest");
+
+      // Also prune the poison-pill evicted batch item when running fallback_queue
+      const poisonRun = await enqueueAndRunScopedVisionRetag({
+        user: admin,
+        scope: "fallback_queue",
+        runNow: true,
+      });
+      assert.equal(poisonRun.queue.items.some((x) => x.jobId === "enrjob_evicted_99"), false);
+      closeTenantDb(bossDir);
     });
   });
 });

@@ -834,6 +834,7 @@ export type EnrichmentJobStatus =
   | "tagging"
   | "segmenting"
   | "awaiting_review"
+  | "committing"
   | "committed"
   | "failed";
 
@@ -841,7 +842,7 @@ export type EnrichmentSegmentationMethod = "auto" | "onnx" | "oklab";
 
 export interface EnrichmentWorkerHealth {
   ok: boolean;
-  workerUrl: string;
+  workerUrl?: string;
   onnxEnabled?: boolean;
   onnxLoaded?: boolean;
   modelName?: string;
@@ -859,6 +860,7 @@ export interface EnrichmentItemDraft {
   stagingCutoutPath: string;
   imageVersion: number;
   rotationCw: number;
+  cardRotated?: boolean;
   segmented: boolean;
   segmentationMethod: "onnx" | "oklab" | "none";
   fgRatio: number;

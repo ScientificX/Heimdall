@@ -76,10 +76,15 @@ export async function GET(req: NextRequest) {
     const preview = includePreview ? buildStarterTriptychPreview(tripletCount) : null;
     const bakeQueueCount = getBakeQueue().length;
 
+    const isAdmin = auth.user.role === "admin";
+    const safeWorkerHealth = isAdmin
+      ? workerHealth
+      : { ...workerHealth, workerUrl: undefined };
+
     return jsonTraced(
       {
         ok: true,
-        workerHealth,
+        workerHealth: safeWorkerHealth,
         hasProfileRef,
         canPackBakeQueue,
         quota,

@@ -1,6 +1,6 @@
 # Folder Structure, Runtime Boundaries & Module Decomposition
 
-- **Status:** In Progress (Stage A)
+- **Status:** In Progress — Stage A complete (`6166fe8`); Stage B pending
 - **Date:** `2026-12-18` (review drafted `2026-12-17`)
 - **Repo Baseline:** `431a549` (`main`, `HD-032`/`HD-033`/`HD-034` committed)
 - **Backlog IDs:** `HD-037` (this plan); absorbs the file-layout part of `HD-014` (Stage B); coordinates with `HD-009` (`src/lib/db/migrations/`), `HD-018` (`src/lib/actions/`), `HD-035`/`HD-036` (Draft — implement **after** Stage A lands so their file lists are remapped once); `findings.md`: `[C-04]`, `[H-22]`, `[H-34]`, `[H-35]`, `[M-30]`, `[M-34]` (referenced, not fixed here)

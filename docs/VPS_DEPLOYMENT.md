@@ -405,6 +405,7 @@ Heimdall includes a first-class **`uat`** environment (`https://uat-heimdall.toe
 | **R2 Prefix (`mediaStore.r2Prefix`)** | `r2:heimdall/live/` | `r2:heimdall/uat/` |
 | **OpenTofu State Key** | `infra/tfstate/prod/terraform.tfstate` | `infra/tfstate/uat/terraform.tfstate` |
 | **Host (`ansible_host:port`)** | `deploy@57.129.204.127:22` | `deploy@127.0.0.1:2222` (Lima VM `heimdall-uat`) |
+| **VM Arch & RAM** | `linux/amd64` (`4 GiB` VPS) | Native `linux/arm64` (`4 GiB` Lima `vz` VM) |
 | **Container Registry** | `ghcr.io/scientificx/*` | `localhost:5050/heimdall-uat/*` (`host.lima.internal:5050` in VM) |
 | **Local Port Forwards** | — | App `http://127.0.0.1:3100`, OpenSearch Dashboards `http://127.0.0.1:5602` |
 
@@ -413,29 +414,35 @@ Heimdall includes a first-class **`uat`** environment (`https://uat-heimdall.toe
 Ensure `infra/ansible/.vault_pass` exists locally (gitignored) and Docker Desktop is running, then run:
 
 ```bash
-make uat           # Auto-starts Lima VM + :5050 registry, seeds r2:heimdall/uat/ if missing, and runs ci-cd.yml via act
+make uat           # Auto-starts Lima VM + :5050 registry, checks R2 live, and runs full bare-machine ci-cd.yml via act
 ```
 
 Standalone & day-to-day targets:
-- `make uat-up` — start/refresh the local `:5050` registry, Lima VM, and `infra/uat/.act.secrets` standalone.
+- `make uat-up` — start/refresh the local `:5050` registry (with `REGISTRY_STORAGE_DELETE_ENABLED=true`), Lima VM, and `infra/uat/.act.secrets` standalone. Pass `SEED_LOCAL_MODELS=1` only if you intentionally want to pre-copy `./data/models/isnet-general-use.onnx` (verified by SHA-256) into the VM; default `0` keeps `make uat-clean` exercising the real ONNX download.
 - `make uat-seed-r2` — manually re-clone `r2:heimdall/live/` → `r2:heimdall/uat/` (excluding `/backups/**`) to refresh UAT data.
-- `make uat-fast` — rebuild/push local `:5050` images and run Ansible `deploy.yml` against `inventory/uat/hosts.yml` (skips `verify-*` and `tofu apply`).
-- `make uat-clean` — delete and recreate a virgin Lima UAT VM, then run `make uat` (`site.yml` convergence from scratch).
-- `make uat-status` — print VM status, `:5050` registry status, and HTTP checks for `:3100/login`, `:5602`, and `https://uat-heimdall.toesk.uk/login`.
+- `make uat-fast` — fast inner-loop deploy (`scripts/image-context-hash.mjs` content-addressed tags, exact-tag `:5050` reuse, parallel BuildKit builds, isolated OpenTofu `init` + `output`, and `deploy.yml` with SSH multiplexing + timing receipt). Supports `FORCE_BUILD=1`, `NO_CACHE=1`, `ONLY=web|worker`, `VERIFY=1` (`typecheck` + `test:all`), `SYNC_R2=1` (default `0`), `VERIFY_WAL=1` (default `0`), `VERIFY_TUNNEL=0` (default `1`), `PROFILE=1`, and `TF_PLUGIN_CACHE_DIR`.
+- `make uat` — bare-machine `nektos/act` CI/CD run (fresh ephemeral job containers, live R2 check, OpenTofu + Ansible end-to-end; reuses local `catthehacker/ubuntu:act-24.04` with `--pull=false` unless `ACT_PULL=1`, runs up to `ACT_JOBS=3` concurrent jobs, and reuses exact content-addressed `:5050` images unless `FORCE_BUILD=1`).
+- `make uat-logs` — stream container logs inside the VM (`SVC=heimdall|enrichment-worker|cloudflared`, `TAIL=100`).
+- `make uat-ssh` — open an interactive multiplexed SSH shell to `deploy@127.0.0.1:2222`.
+- `make uat-prune` — prune unused VM images (keeping active + `docker-compose.release.prev.yml` refs) and stale `:5050` registry manifests + run `registry garbage-collect` (pass `PRUNE_ACT=1` to also clean exited `act-*` containers and `~/.cache/act{,cache}`).
+- `make uat-rollback TAG=<tag>` — run `playbooks/rollback.yml` against `inventory/uat/hosts.yml` (optional `FROM_DAILY=YYYY-MM-DD`, safely prefixed with `--prefix uat`).
+- `make uat-clean` — delete and recreate a virgin Lima UAT VM (clearing local `.last-green-act` / `.last-deploy` stamps), then run `make uat` (`site.yml` convergence from scratch, including the real ONNX model download).
+- `make uat-status` — print VM status, `:5050` registry status, active container tags, internal `enrichment-worker:8090/health` mesh check, VM disk usage, and HTTP checks for `:3100/login`, `:5602`, and `https://uat-heimdall.toesk.uk/login`.
 - `make uat-down` — stop the Lima VM and local OCI registry container (`0 MB` VM RAM while stopped).
+- **Environment-scoped Ansible targets:** `make vault-encrypt ENV=uat`, `make vault-edit ENV=uat`, `make config-sync ENV=uat`, and `make rollback ENV=uat TAG=<tag>` target `inventory/$(ENV)/` (`ENV ?= prod`; `make vault-check` always audits both `prod` and `uat`).
 
 ### 9.3 Isolation & Security Notes
 
-- **R2 Namespace Isolation:** `uat` uses the shared R2 S3 credentials, strictly prefixed under `r2:heimdall/uat/` (`mediaStore.r2Prefix: "uat"` and `--prefix uat` in state scripts) so UAT reads, uploads, and `sync-state-to-r2.sh` checkpoints never touch `r2:heimdall/live/`.
-- **Singleton Bucket & Zone Ownership:** `prod` alone owns bucket-wide R2 lifecycle rules (`manage_r2_lifecycle: true`, expiring both `backups/daily/` at 60d and `uat/backups/daily/` at 14d) and Cloudflare zone rulesets (`enable_cache_bypass_ruleset`, `enable_auth_ratelimit` are both `false` in UAT).
+- **R2 Namespace Isolation:** `uat` uses the shared R2 S3 credentials, strictly prefixed under `r2:heimdall/uat/` (`mediaStore.r2Prefix: "uat"`, `--prefix uat` in state/rollback scripts, and `--exclude "/backups/**"` in `hydrate-state-from-r2.sh`) so UAT reads, uploads, rollbacks, and `sync-state-to-r2.sh` checkpoints never touch `r2:heimdall/live/`.
+- **Singleton Bucket, Zone & State Isolation:** `prod` alone owns bucket-wide R2 lifecycle rules (`manage_r2_lifecycle: true`) and Cloudflare zone rulesets (`enable_cache_bypass_ruleset`, `enable_auth_ratelimit`), enforced via `var.env_name == "prod"` OpenTofu `lifecycle` preconditions. `uat-fast` keeps OpenTofu state in gitignored `infra/uat/.terraform-uat/` (`TF_DATA_DIR`), and both CI and `uat-fast` pass `-var-file` / `backend-config` from private `0600` temp dirs without writing `env.auto.tfvars.json` into `infra/terraform/`.
 - **Shared Auth / Separate Secrets:** `inventory/uat/group_vars/all/vault.yml` rotates `vault_session_secret` and `vault_cliproxy_api_key` independently from `prod` while reusing the shared CLIProxyAPI OAuth material.
 
 ### 9.4 Opt-In Pre-Push Hook
 
-To automatically run `make uat` before pushes targeting `main` (feature branches are skipped):
+To automatically run `make uat` before pushes targeting `main` (feature branches and ref deletions are skipped):
 
 ```bash
 make uat-hook-install
 ```
 
-This installs `scripts/git-hooks/pre-push` to `.git/hooks/pre-push`. In an emergency, bypass once with `SKIP_UAT=1 git push` or `git push --no-verify`, or remove it anytime with `rm -f .git/hooks/pre-push`.
+This installs `scripts/git-hooks/pre-push` to `.git/hooks/pre-push`. A clean, full `make uat` run records a commit- and tree-locked stamp at `infra/uat/.last-green-act` (`0600`); subsequent pushes of that exact `push_sha` + tree to `main` skip re-running `make uat` unless `FORCE_UAT=1 git push` is passed (amended commits, branch pushes not matching `HEAD`, or missing stamps still run `make uat`). In an emergency, bypass once with `SKIP_UAT=1 git push` or `git push --no-verify`, or remove it anytime with `rm -f .git/hooks/pre-push`.

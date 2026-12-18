@@ -9,20 +9,66 @@ if [[ "${SKIP_UAT:-0}" == "1" ]]; then
 fi
 
 zero_sha="0000000000000000000000000000000000000000"
-pushing_main="false"
-while read -r local_ref local_sha remote_ref remote_sha; do
+main_shas=()
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha || [[ -n "${local_ref:-}" ]]; do
   [[ -n "${remote_ref:-}" || -n "${local_ref:-}" ]] || continue
-  if [[ "${remote_ref}" == "refs/heads/main" || "${local_ref}" == "refs/heads/main" ]]; then
-    if [[ "${local_sha}" != "${zero_sha}" ]]; then
-      pushing_main="true"
+  if [[ "${remote_ref:-}" == "refs/heads/main" || "${local_ref:-}" == "refs/heads/main" ]]; then
+    if [[ -n "${local_sha:-}" && "${local_sha}" != "${zero_sha}" ]]; then
+      main_shas+=("${local_sha}")
     fi
   fi
 done
 
-if [[ "${pushing_main}" != "true" ]]; then
+if [[ "${#main_shas[@]}" -eq 0 ]]; then
   exit 0
 fi
 
-echo "==> Push to main detected — running UAT CI/CD verification (make uat)..."
-echo "    (Emergency bypass: SKIP_UAT=1 git push  or  git push --no-verify)"
-exec make uat </dev/null
+REPO_ROOT="${REPO_ROOT:-$(git rev-parse --show-toplevel)}"
+UAT_CMD="${UAT_CMD:-make uat}"
+STAMP_FILE="${REPO_ROOT}/infra/uat/.last-green-act"
+
+head_sha="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || true)"
+dirty_tree="$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=all 2>/dev/null || true)"
+
+if [[ "${FORCE_UAT:-0}" != "1" && "${#main_shas[@]}" -eq 1 ]]; then
+  push_sha="${main_shas[0]}"
+  if [[ "${push_sha}" =~ ^[0-9a-f]{40}$ && -f "${STAMP_FILE}" ]]; then
+    push_tree="$(git -C "${REPO_ROOT}" rev-parse "${push_sha}^{tree}" 2>/dev/null || true)"
+    stamp_ts="$(python3 - "${STAMP_FILE}" "${push_sha}" "${push_tree}" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+if not isinstance(data, dict):
+    raise SystemExit(1)
+if data.get("target_env") != "uat":
+    raise SystemExit(1)
+if data.get("commit") != sys.argv[2]:
+    raise SystemExit(1)
+if not sys.argv[3] or data.get("tree") != sys.argv[3]:
+    raise SystemExit(1)
+print(str(data.get("timestamp") or "unknown"))
+PY
+)"
+    if [[ -n "${stamp_ts}" ]]; then
+      echo "==> Skipping make uat: commit ${push_sha:0:7} already passed full local UAT at ${stamp_ts} (override: FORCE_UAT=1 git push)."
+      exit 0
+    fi
+  fi
+fi
+
+if [[ "${#main_shas[@]}" -eq 1 ]]; then
+  push_sha="${main_shas[0]}"
+  if [[ -n "${head_sha}" && "${push_sha}" != "${head_sha}" ]]; then
+    echo "WARNING: Pushing ${push_sha:0:7} to main while HEAD is ${head_sha:0:7}; make uat runs against the current working tree, not ${push_sha:0:7}." >&2
+  fi
+fi
+if [[ -n "${dirty_tree}" ]]; then
+  echo "WARNING: Working tree has uncommitted changes; make uat runs against the current working tree." >&2
+fi
+
+echo "==> Push to main detected — running UAT CI/CD verification (${UAT_CMD})..."
+echo "    (Emergency bypass: SKIP_UAT=1 git push  |  Force re-run: FORCE_UAT=1 git push)"
+read -r -a uat_cmd_parts <<< "${UAT_CMD}"
+exec "${uat_cmd_parts[@]}" </dev/null

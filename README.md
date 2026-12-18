@@ -189,10 +189,12 @@ Common operations are wrapped in [`Makefile`](Makefile):
 | `make tf-plan` / `make tf-apply` | Preview and apply Cloudflare Tunnel, DNS, Cache/WAF Rulesets, and R2 lifecycle via OpenTofu |
 | `make bootstrap` | Full 4 GB VPS convergence via Ansible Vault (swap, `ufw`, Docker, `CLIProxyAPI`, R2 hydrate, ONNX warmup) |
 | `make deploy` | Fast release rollout (`<20s`: R2 SQLite checkpoint, `GHCR` pull, container swap, 3-point health gate) |
-| `make rollback TAG=sha-XXXXXXX` | Roll back container release and optionally restore dated daily state from R2 (`FROM_DAILY=YYYY-MM-DD`) |
+| `make rollback TAG=sha-XXXXXXX` | Roll back container release (`ENV=prod\|uat`) and optionally restore dated daily state from R2 (`FROM_DAILY=YYYY-MM-DD`) |
 | `make r2-sync` / `make r2-list-daily` | Snapshot multi-tenant SQLite WAL DBs and state to `r2:heimdall/live/` and `backups/daily/` |
-| `make uat-up` / `make uat` / `make uat-fast` | Run full local GitHub Actions parity via `nektos/act` against a Lima Ubuntu VM + local `:5050` registry |
-| `make uat-hook-install` | Install opt-in `main`-only pre-push git hook ([`scripts/git-hooks/pre-push`](scripts/git-hooks/pre-push)) running `make uat` |
+| `make uat-up` / `make uat` / `make uat-fast` | Run bare-machine `act` CI/CD parity or parallel content-addressed fast UAT rollout against Lima VM + `:5050` registry |
+| `make uat-logs` / `make uat-ssh` | Stream UAT container logs (`SVC=`, `TAIL=`) or open an interactive SSH shell into `heimdall-uat` |
+| `make uat-prune` / `make uat-rollback TAG=...` | Prune stale VM/`:5050` registry images (+ GC) or roll back UAT containers (`FROM_DAILY=` supported) |
+| `make uat-hook-install` | Install opt-in `main`-only pre-push git hook ([`scripts/git-hooks/pre-push`](scripts/git-hooks/pre-push)) with commit-locked `make uat` memoization |
 
 See the full runbook in [`docs/VPS_DEPLOYMENT.md`](docs/VPS_DEPLOYMENT.md).
 

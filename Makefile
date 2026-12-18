@@ -5,18 +5,23 @@ export PATH := $(HOME)/.local/bin:$(PATH)
 TOFU ?= tofu
 TF_DIR := infra/terraform
 ANSIBLE_DIR := infra/ansible
+ENV ?= prod
 VAULT_FILE := $(ANSIBLE_DIR)/inventory/prod/group_vars/all/vault.yml
 UAT_VAULT_FILE := $(ANSIBLE_DIR)/inventory/uat/group_vars/all/vault.yml
 VAULT_PASS_FILE ?= $(ANSIBLE_DIR)/.vault_pass
 TAG ?= main
 FROM_DAILY ?=
+SVC ?=
+TAIL ?= 100
+PRUNE_ACT ?= 0
 
 VAULT_ARG := $(if $(wildcard $(VAULT_PASS_FILE)),--vault-password-file .vault_pass,--ask-vault-pass)
 
 .PHONY: help tf-init tf-validate tf-plan tf-apply tf-tunnel-creds \
         ansible-deps vault-set vault-check vault-encrypt vault-edit \
         bootstrap deploy config-sync rollback r2-sync r2-list-daily \
-        uat-up uat-seed-r2 uat uat-fast uat-clean uat-down uat-status uat-hook-install
+        uat-up uat-seed-r2 uat uat-fast uat-logs uat-ssh uat-prune uat-rollback \
+        uat-clean uat-down uat-status uat-hook-install
 
 help: ## Show available OpenTofu, Ansible, and R2 operations
 	@awk 'BEGIN {FS = ":.*##"; printf "\nHeimdall Infrastructure & Deployment Targets:\n\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 } END {printf "\n"}' $(MAKEFILE_LIST)
@@ -56,11 +61,11 @@ vault-check: ## Audit prod and uat vault.yml ASTs for AES-256 !vault encryption
 	python3 $(ANSIBLE_DIR)/scripts/verify-vault-encrypted.py $(VAULT_FILE)
 	python3 $(ANSIBLE_DIR)/scripts/verify-vault-encrypted.py $(UAT_VAULT_FILE)
 
-vault-encrypt: ## Encrypt vault.yml with AES-256 Ansible Vault so it is safe to commit
-	cd $(ANSIBLE_DIR) && ansible-vault encrypt inventory/prod/group_vars/all/vault.yml $(VAULT_ARG)
+vault-encrypt: ## Encrypt inventory/$(ENV) vault.yml with AES-256 Ansible Vault
+	cd $(ANSIBLE_DIR) && ansible-vault encrypt inventory/$(ENV)/group_vars/all/vault.yml $(VAULT_ARG)
 
-vault-edit: ## Decrypt and edit vault.yml in $EDITOR
-	cd $(ANSIBLE_DIR) && ansible-vault edit inventory/prod/group_vars/all/vault.yml $(VAULT_ARG)
+vault-edit: ## Decrypt and edit inventory/$(ENV) vault.yml in $EDITOR
+	cd $(ANSIBLE_DIR) && ansible-vault edit inventory/$(ENV)/group_vars/all/vault.yml $(VAULT_ARG)
 
 bootstrap: ## Full initial 4 GB VPS convergence (swap, ufw, SSH, Docker, CLIProxyAPI, R2 hydrate, ONNX, Compose, timer)
 	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/site.yml $(VAULT_ARG) -e "release_tag=$(TAG)"
@@ -68,12 +73,12 @@ bootstrap: ## Full initial 4 GB VPS convergence (swap, ufw, SSH, Docker, CLIProx
 deploy: ## Fast release rollout (<20s): R2 SQLite checkpoint + GHCR pull + container swap + 3-point health gate
 	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml $(VAULT_ARG) -e "release_tag=$(TAG)"
 
-config-sync: ## Push updated vars.yml + vault.yml into /opt/heimdall/data/system/* (overwriting global_config.json)
-	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/deploy.yml --tags config $(VAULT_ARG) -e "force_render_global_config=true"
+config-sync: ## Push updated ENV=prod|uat vars.yml + vault.yml into /opt/heimdall/data/system/* (overwrites global_config.json)
+	cd $(ANSIBLE_DIR) && ansible-playbook -i inventory/$(ENV)/hosts.yml playbooks/deploy.yml --tags config $(VAULT_ARG) -e "force_render_global_config=true"
 
-rollback: ## Roll back to TAG=sha-XXXXXXX (and optionally FROM_DAILY=YYYY-MM-DD R2 state backup)
+rollback: ## Roll back ENV=prod|uat to TAG=sha-XXXXXXX (optional FROM_DAILY=YYYY-MM-DD R2 state backup)
 	@test "$(TAG)" != "main" || (echo "Error: Pass an explicit release SHA tag, e.g. make rollback TAG=sha-404eb11" >&2 && exit 1)
-	cd $(ANSIBLE_DIR) && ansible-playbook playbooks/rollback.yml $(VAULT_ARG) -e "rollback_tag=$(TAG)" -e "restore_from_daily=$(FROM_DAILY)"
+	cd $(ANSIBLE_DIR) && ansible-playbook -i inventory/$(ENV)/hosts.yml playbooks/rollback.yml $(VAULT_ARG) -e "rollback_tag=$(TAG)" -e "restore_from_daily=$(FROM_DAILY)"
 
 # -----------------------------------------------------------------------------
 # Local R2 Multi-Tenant State Helpers
@@ -96,8 +101,21 @@ uat-seed-r2: ## Clone r2:heimdall/live/ state & media into isolated r2:heimdall/
 uat: ## Run full local GitHub Actions workflow via act (auto-starts UAT box & seeds R2 on first run)
 	./infra/uat/uat-ctl.sh act
 
-uat-fast: ## Build/push to localhost:5050 and run UAT Ansible deploy.yml (skips verify & tofu apply)
+uat-fast: ## Build/push changed :5050 images in parallel + OpenTofu + fast UAT deploy.yml
 	./infra/uat/uat-ctl.sh fast
+
+uat-logs: ## Stream UAT container logs (optional SVC=heimdall|enrichment-worker|cloudflared TAIL=100)
+	SVC="$(SVC)" TAIL="$(TAIL)" ./infra/uat/uat-ctl.sh logs
+
+uat-ssh: ## Open interactive SSH session to the Lima UAT VM (deploy@127.0.0.1:2222)
+	./infra/uat/uat-ctl.sh ssh
+
+uat-prune: ## Prune stale VM/registry images & run registry GC (PRUNE_ACT=1 cleans act caches)
+	PRUNE_ACT="$(PRUNE_ACT)" ./infra/uat/uat-ctl.sh prune
+
+uat-rollback: ## Roll back UAT containers to TAG=<tag> (optional FROM_DAILY=YYYY-MM-DD)
+	@test -n "$(TAG)" -a "$(TAG)" != "main" || (echo "Error: Pass an explicit UAT tag, e.g. make uat-rollback TAG=uat-ctx-abc123" >&2 && exit 1)
+	TAG="$(TAG)" FROM_DAILY="$(FROM_DAILY)" ./infra/uat/uat-ctl.sh rollback
 
 uat-clean: ## Delete & recreate virgin Lima UAT VM, then run full make uat convergence
 	./infra/uat/uat-ctl.sh reset

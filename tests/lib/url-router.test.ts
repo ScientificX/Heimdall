@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   DEFAULT_ROUTE_STATE,
   formatRouteDocumentTitle,
+  normalizeOutfitHashParam,
   parseRouteFromSearch,
   serializeRouteToSearch,
 } from "@/lib/url-router";
@@ -23,11 +24,39 @@ describe("url-router", () => {
     assert.deepEqual(parsed.route.locked, ["g1", "g2"]);
     assert.equal(parsed.route.vibe, "sharp");
     assert.equal(parsed.route.photosOnly, true);
+    assert.equal(parsed.route.outfit, null);
     assert.equal(parsed.route.look, 3);
     assert.equal(parsed.route.compare, true);
     assert.equal(parsed.route.archivedOpen, true);
     assert.equal(parsed.hasExplicitView, true);
     assert.equal(parsed.hasExplicitPhotos, true);
+
+    // ?outfit=<hash> without view opens deck and sets hasExplicitView
+    const withOutfitOnly = parseRouteFromSearch("?outfit=a1b2c3d4e5f6a7");
+    assert.equal(withOutfitOnly.route.outfit, "a1b2c3d4e5f6a7");
+    assert.equal(withOutfitOnly.route.view, "deck");
+    assert.equal(withOutfitOnly.route.look, 1);
+    assert.equal(withOutfitOnly.hasExplicitView, true);
+
+    // All-digit 14-char SHA-1 hex prefix parses strictly as outfit (never numeric look)
+    const allDigitHash = parseRouteFromSearch("?outfit=12345678901234");
+    assert.equal(allDigitHash.route.outfit, "12345678901234");
+    assert.equal(allDigitHash.route.look, 1);
+    assert.equal(allDigitHash.route.view, "deck");
+
+    // Explicit view=top5 is preserved even if outfit param is present
+    const explicitTop5WithOutfit = parseRouteFromSearch("?view=top5&outfit=a1b2c3d4e5f6a7");
+    assert.equal(explicitTop5WithOutfit.route.view, "top5");
+    assert.equal(explicitTop5WithOutfit.route.outfit, "a1b2c3d4e5f6a7");
+
+    // Invalid outfit hashes fall back cleanly
+    for (const badOutfit of ["abc", "bad/path", "x!@#$%^"]) {
+      const res = parseRouteFromSearch(`?outfit=${encodeURIComponent(badOutfit)}`);
+      assert.equal(res.route.outfit, null);
+      assert.equal(res.route.view, "top5");
+      assert.equal(res.hasExplicitView, false);
+      assert.equal(normalizeOutfitHashParam(badOutfit), null);
+    }
 
     // Invalid numbers & enums fall back cleanly
     const bad = parseRouteFromSearch("tab=bogus&mode=bad&view=grid&look=0&photos=maybe");
@@ -38,17 +67,19 @@ describe("url-router", () => {
     assert.equal(bad.hasExplicitView, false);
     assert.equal(bad.hasExplicitPhotos, false);
 
-    // Non-today tabs preserve today's state from base
+    // Non-today tabs preserve today's state (including outfit) from base
     const inherited = parseRouteFromSearch("tab=closet&panel=cpw&cat=shirt&status=owned&q=linen", {
       mode: "sharp_tailoring",
       view: "deck",
       locked: ["g9", "g9"],
+      outfit: "f0e1d2c3b4a596",
       look: 2,
     });
     assert.equal(inherited.route.tab, "closet");
     assert.equal(inherited.route.mode, "sharp_tailoring");
     assert.equal(inherited.route.view, "deck");
     assert.deepEqual(inherited.route.locked, ["g9"]);
+    assert.equal(inherited.route.outfit, "f0e1d2c3b4a596");
     assert.equal(inherited.route.closetAnalytics, "cpw");
     assert.equal(inherited.route.closetQuery, "linen");
   });
@@ -63,6 +94,7 @@ describe("url-router", () => {
         view: "top5",
         vibe: "ignored_in_top5",
         photosOnly: true,
+        outfit: "ignored_in_top5",
         look: 4,
         compare: true,
         locked: ["g1"],
@@ -80,6 +112,16 @@ describe("url-router", () => {
         compare: true,
       }),
       "?view=deck&vibe=tailored&photos=1&look=2&compare=1"
+    );
+
+    assert.equal(
+      serializeRouteToSearch({
+        ...DEFAULT_ROUTE_STATE,
+        view: "deck",
+        outfit: "a1b2c3d4e5f6a7",
+        look: 4,
+      }),
+      "?view=deck&outfit=a1b2c3d4e5f6a7"
     );
 
     assert.equal(
@@ -125,6 +167,16 @@ describe("url-router", () => {
     assert.equal(
       formatRouteDocumentTitle({ ...DEFAULT_ROUTE_STATE, view: "deck", mode: "evening_drinks", look: 2 }),
       "Heimdall · Evening & Drinks (Look 2)"
+    );
+    assert.equal(
+      formatRouteDocumentTitle({
+        ...DEFAULT_ROUTE_STATE,
+        view: "deck",
+        mode: "office_smart",
+        outfit: "12345678901234",
+        look: 2,
+      }),
+      "Heimdall · Office Smart-Casual (#123456)"
     );
     assert.equal(
       formatRouteDocumentTitle({ ...DEFAULT_ROUTE_STATE, locked: ["g1"], mode: "zero_iron_rush" }),

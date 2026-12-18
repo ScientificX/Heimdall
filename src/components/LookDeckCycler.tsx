@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/HeimdallLoader";
 import { useImageLightbox } from "@/components/ImageLightbox";
 import { OutfitCard, type SwappableSlotRole } from "@/components/OutfitCard";
 import { OutfitRenderActions } from "@/components/OutfitRenderActions";
+import { resolveAdjacentDeckIndex, resolveDeckSelection } from "@/lib/deck-selection";
 import { appendMediaVersion } from "@/lib/media-url";
-import type { DayMode, ScoredOutfit } from "@/lib/types";
+import type { DayMode, FocusedOutfitResolution, ScoredOutfit } from "@/lib/types";
 
 interface LookDeckCyclerProps {
   mode: DayMode;
@@ -17,16 +19,25 @@ interface LookDeckCyclerProps {
   liveGenEnabled: boolean;
   canDirectRender?: boolean;
   lookIndex: number;
+  outfitHash: string | null;
+  focusedOutfit?: FocusedOutfitResolution | null;
+  isResolvingFocused?: boolean;
+  canRestoreFocusedArchive?: boolean;
   subVibe: string;
   lookbookOnly: boolean;
   showCompare: boolean;
   bakeQueueHashes?: string[];
   activeBakingHashes?: string[];
   onDeckRouteChange: (
-    patch: { look?: number; vibe?: string; photosOnly?: boolean; compare?: boolean },
+    patch: { look?: number; outfit?: string | null; vibe?: string; photosOnly?: boolean; compare?: boolean },
     opts?: { replace?: boolean }
   ) => void;
   onExitToTopFive: () => void;
+  onSwitchModeForOutfit?: (mode: DayMode, signatureHash: string) => void;
+  onClearPinsForOutfit?: (signatureHash: string) => void;
+  onRestoreArchived?: (signatureHash: string) => Promise<void>;
+  onOpenArchivedQueue?: () => void;
+  onOpenLaundryHub?: () => void;
   onToggleLock: (id: string) => void;
   onWearOutfit: (outfit: ScoredOutfit, briefOnly?: boolean) => Promise<void>;
   onFeedback: (outfit: ScoredOutfit, kind: "boost" | "skip") => Promise<void>;
@@ -171,6 +182,10 @@ export function LookDeckCycler({
   liveGenEnabled,
   canDirectRender = false,
   lookIndex,
+  outfitHash,
+  focusedOutfit = null,
+  isResolvingFocused = false,
+  canRestoreFocusedArchive = false,
   subVibe,
   lookbookOnly,
   showCompare,
@@ -178,6 +193,11 @@ export function LookDeckCycler({
   activeBakingHashes = [],
   onDeckRouteChange,
   onExitToTopFive,
+  onSwitchModeForOutfit,
+  onClearPinsForOutfit,
+  onRestoreArchived,
+  onOpenArchivedQueue,
+  onOpenLaundryHub,
   onToggleLock,
   onWearOutfit,
   onFeedback,
@@ -193,6 +213,7 @@ export function LookDeckCycler({
   const [shortlistHashes, setShortlistHashes] = useState<string[]>([]);
   const [swapNote, setSwapNote] = useState<string | null>(null);
   const [wearingHash, setWearingHash] = useState<string | null>(null);
+  const [restoringFocused, setRestoringFocused] = useState(false);
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const pillRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -231,9 +252,73 @@ export function LookDeckCycler({
     return [...base].sort((a, b) => (orderMap.get(a.signatureHash) ?? 999) - (orderMap.get(b.signatureHash) ?? 999));
   }, [scopeFiltered, subVibes, subVibe, shuffledOrder]);
 
-  const safeIndex =
-    activeDeck.length > 0 ? Math.min(Math.max(0, lookIndex), activeDeck.length - 1) : 0;
-  const currentOutfit = activeDeck[safeIndex] || null;
+  const scopeKey = `${mode}|${subVibe}|${lookbookOnly ? 1 : 0}|${lookIndex}|${outfitHash ?? ""}|${lockedIds.join(",")}|${shuffledOrder ? shuffledOrder.join(",") : "r"}`;
+  const [deckAnchor, setDeckAnchor] = useState<{
+    outfits: ScoredOutfit[];
+    key: string;
+    hash: string | null;
+  }>(() => {
+    const clamped =
+      activeDeck.length > 0 ? Math.min(Math.max(0, lookIndex), activeDeck.length - 1) : 0;
+    return {
+      outfits,
+      key: scopeKey,
+      hash: outfitHash === null ? (activeDeck[clamped]?.signatureHash ?? null) : null,
+    };
+  });
+
+  if (deckAnchor.key !== scopeKey || deckAnchor.outfits !== outfits) {
+    const clamped =
+      activeDeck.length > 0 ? Math.min(Math.max(0, lookIndex), activeDeck.length - 1) : 0;
+    let nextHash: string | null = null;
+    if (outfitHash === null) {
+      if (
+        deckAnchor.key === scopeKey &&
+        deckAnchor.hash &&
+        activeDeck.some((o) => o.signatureHash === deckAnchor.hash)
+      ) {
+        nextHash = deckAnchor.hash;
+      } else {
+        nextHash = activeDeck[clamped]?.signatureHash ?? null;
+      }
+    }
+    setDeckAnchor({ outfits, key: scopeKey, hash: nextHash });
+  }
+
+  const pinnedHash = deckAnchor.key === scopeKey && outfitHash === null ? deckAnchor.hash : null;
+
+  const selection = useMemo(
+    () =>
+      resolveDeckSelection({
+        allOutfits: outfits,
+        activeDeck,
+        outfitHash,
+        lookIndex,
+        focusedOutfit,
+        isResolvingFocused,
+        pinnedHash,
+      }),
+    [outfits, activeDeck, outfitHash, lookIndex, focusedOutfit, isResolvingFocused, pinnedHash]
+  );
+
+  const activeIndex = selection.kind === "deck_match" ? selection.index : null;
+  const currentOutfit =
+    selection.kind === "deck_match" ||
+    selection.kind === "filtered_out" ||
+    selection.kind === "focused_off_board"
+      ? selection.outfit
+      : null;
+
+  const upgradeLookMatchHash =
+    outfitHash === null && lookIndex > 0 && selection.kind === "deck_match"
+      ? selection.outfit.signatureHash
+      : null;
+
+  useEffect(() => {
+    if (upgradeLookMatchHash) {
+      onDeckRouteChange({ outfit: upgradeLookMatchHash, look: 1 }, { replace: true });
+    }
+  }, [upgradeLookMatchHash, onDeckRouteChange]);
 
   const fullBodyCountInOccasion = useMemo(
     () => outfits.filter((o) => Boolean(o.lookbookImage)).length,
@@ -242,26 +327,26 @@ export function LookDeckCycler({
 
   const goNext = useCallback(
     (replace = false) => {
-      if (activeDeck.length <= 1) return;
-      const nextIdx = (safeIndex + 1) % activeDeck.length;
-      onDeckRouteChange({ look: nextIdx + 1 }, { replace });
+      const nextIdx = resolveAdjacentDeckIndex(activeDeck.length, activeIndex, "next");
+      if (nextIdx === null) return;
+      onDeckRouteChange({ outfit: activeDeck[nextIdx].signatureHash, look: 1 }, { replace });
     },
-    [activeDeck.length, safeIndex, onDeckRouteChange]
+    [activeDeck, activeIndex, onDeckRouteChange]
   );
 
   const goPrev = useCallback(
     (replace = false) => {
-      if (activeDeck.length <= 1) return;
-      const prevIdx = (safeIndex - 1 + activeDeck.length) % activeDeck.length;
-      onDeckRouteChange({ look: prevIdx + 1 }, { replace });
+      const prevIdx = resolveAdjacentDeckIndex(activeDeck.length, activeIndex, "prev");
+      if (prevIdx === null) return;
+      onDeckRouteChange({ outfit: activeDeck[prevIdx].signatureHash, look: 1 }, { replace });
     },
-    [activeDeck.length, safeIndex, onDeckRouteChange]
+    [activeDeck, activeIndex, onDeckRouteChange]
   );
 
   const triggerShuffle = useCallback(() => {
     if (shuffledOrder) {
       setShuffledOrder(null);
-      onDeckRouteChange({ look: 1 }, { replace: true });
+      onDeckRouteChange({ outfit: null, look: 1 }, { replace: true });
       return;
     }
     const weighted = outfits
@@ -272,7 +357,7 @@ export function LookDeckCycler({
       .sort((a, b) => b.key - a.key)
       .map((x) => x.hash);
     setShuffledOrder(weighted);
-    onDeckRouteChange({ look: 1 }, { replace: true });
+    onDeckRouteChange({ outfit: null, look: 1 }, { replace: true });
   }, [outfits, shuffledOrder, onDeckRouteChange]);
 
   const toggleShortlist = useCallback(
@@ -290,18 +375,63 @@ export function LookDeckCycler({
     [shortlistHashes, showCompare, onDeckRouteChange]
   );
 
+  const getNextNeighborHash = useCallback(
+    (targetHash: string): string | null => {
+      const remaining = activeDeck.filter((o) => o.signatureHash !== targetHash);
+      if (remaining.length === 0) return null;
+      if (activeIndex !== null) {
+        return remaining[Math.min(activeIndex, remaining.length - 1)].signatureHash;
+      }
+      return remaining[0].signatureHash;
+    },
+    [activeDeck, activeIndex]
+  );
+
+  const handleWearOutfitFromDeck = useCallback(
+    async (o: ScoredOutfit, briefOnly?: boolean) => {
+      if (!briefOnly && outfitHash === o.signatureHash) {
+        onDeckRouteChange(
+          { outfit: getNextNeighborHash(o.signatureHash), look: 1 },
+          { replace: true }
+        );
+      }
+      await onWearOutfit(o, briefOnly);
+    },
+    [outfitHash, getNextNeighborHash, onDeckRouteChange, onWearOutfit]
+  );
+
+  const handleArchiveOutfitFromDeck = useMemo(
+    () =>
+      onArchiveOutfit
+        ? async (o: ScoredOutfit) => {
+            if (outfitHash === o.signatureHash) {
+              onDeckRouteChange(
+                { outfit: getNextNeighborHash(o.signatureHash), look: 1 },
+                { replace: true }
+              );
+            }
+            await onArchiveOutfit(o);
+          }
+        : undefined,
+    [onArchiveOutfit, outfitHash, getNextNeighborHash, onDeckRouteChange]
+  );
+
   const handleSwapSlot = useCallback(
     (slotKey: SwappableSlotRole, currentItemId: string) => {
-      if (!currentOutfit || activeDeck.length <= 1) return;
+      if (!currentOutfit || activeDeck.length === 0 || (activeIndex !== null && activeDeck.length <= 1)) {
+        return;
+      }
       const otherRoles: SwappableSlotRole[] = (
         ["outer", "midLayer", "baseTop", "trousers", "footwear"] as SwappableSlotRole[]
       ).filter((r) => r !== slotKey);
 
       let bestIdx = -1;
       let bestOverlap = -1;
+      const startIdx = activeIndex ?? 0;
+      const startStep = activeIndex === null ? 0 : 1;
 
-      for (let step = 1; step < activeDeck.length; step++) {
-        const candIdx = (safeIndex + step) % activeDeck.length;
+      for (let step = startStep; step < activeDeck.length; step++) {
+        const candIdx = (startIdx + step) % activeDeck.length;
         const cand = activeDeck[candIdx];
         if (getSlotId(cand, slotKey) === currentItemId) continue;
 
@@ -330,7 +460,7 @@ export function LookDeckCycler({
                 : slotKey === "trousers"
                   ? nextLook.slots.trousers?.name || "One-piece silhouette"
                   : nextLook.slots.footwear.name;
-        onDeckRouteChange({ look: bestIdx + 1 });
+        onDeckRouteChange({ outfit: nextLook.signatureHash, look: 1 });
         setSwapNote(`SWAPPED ${slotKey === "baseTop" ? "TOP" : slotKey.toUpperCase()} -> ${nextName}`);
         if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
         swapTimerRef.current = setTimeout(() => setSwapNote(null), 2600);
@@ -340,15 +470,16 @@ export function LookDeckCycler({
         swapTimerRef.current = setTimeout(() => setSwapNote(null), 2600);
       }
     },
-    [currentOutfit, activeDeck, safeIndex, onDeckRouteChange]
+    [currentOutfit, activeDeck, activeIndex, onDeckRouteChange]
   );
 
   useEffect(() => {
     if (activeDeck.length <= 1 || typeof window === "undefined") return;
+    const baseIdx = activeIndex ?? 0;
     const indices = [
-      (safeIndex + 1) % activeDeck.length,
-      (safeIndex + 2) % activeDeck.length,
-      (safeIndex - 1 + activeDeck.length) % activeDeck.length,
+      (baseIdx + 1) % activeDeck.length,
+      (baseIdx + 2) % activeDeck.length,
+      (baseIdx - 1 + activeDeck.length) % activeDeck.length,
     ];
     for (const idx of indices) {
       const o = activeDeck[idx];
@@ -357,14 +488,15 @@ export function LookDeckCycler({
         im.src = appendMediaVersion(o.lookbookImage, o.lookbookVersion);
       }
     }
-  }, [activeDeck, safeIndex]);
+  }, [activeDeck, activeIndex]);
 
   useEffect(() => {
-    const btn = pillRefs.current.get(safeIndex);
+    if (activeIndex === null) return;
+    const btn = pillRefs.current.get(activeIndex);
     if (btn) {
       btn.scrollIntoView({ behavior: "auto", block: "nearest", inline: "center" });
     }
-  }, [safeIndex]);
+  }, [activeIndex]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -386,7 +518,7 @@ export function LookDeckCycler({
         toggleShortlist(currentOutfit);
       } else if (e.key === "f" || e.key === "F") {
         e.preventDefault();
-        onDeckRouteChange({ photosOnly: !lookbookOnly, look: 1 });
+        onDeckRouteChange({ photosOnly: !lookbookOnly, outfit: null, look: 1 });
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -398,6 +530,18 @@ export function LookDeckCycler({
     [outfits, shortlistHashes]
   );
 
+  const counterLabel =
+    activeIndex !== null
+      ? `${String(activeIndex + 1).padStart(2, "0")}/${activeDeck.length}`
+      : selection.kind === "filtered_out" ||
+          selection.kind === "focused_off_board" ||
+          selection.kind === "focused_unavailable" ||
+          selection.kind === "focused_loading"
+        ? `LINK/${activeDeck.length}`
+        : "00/00";
+
+  const activeSubVibeDef = subVibes.find((s) => s.id === subVibe) || subVibes[0];
+
   return (
     <div className="space-y-4">
       {/* 1. Spotlight Deck Telemetry Control Matrix */}
@@ -405,7 +549,7 @@ export function LookDeckCycler({
         <div className="swiss-cell swiss-cell--panel p-0">
           <div className="chrome-cap-strip">
             <span className="dymo-punch">
-              SYS.DECK // {modeLabel} // [{activeDeck.length > 0 ? `${String(safeIndex + 1).padStart(2, "0")}/${activeDeck.length}` : "00/00"}]
+              SYS.DECK // {modeLabel} // [{counterLabel}]
             </span>
             <span className="hidden sm:inline-flex dymo-punch">
               {fullBodyCountInOccasion} 1:1 READY
@@ -437,7 +581,7 @@ export function LookDeckCycler({
                   <button
                     type="button"
                     onClick={() => goPrev(false)}
-                    disabled={activeDeck.length <= 1}
+                    disabled={activeIndex === null ? activeDeck.length === 0 : activeDeck.length <= 1}
                     className="action-cell min-h-[2.375rem]"
                   >
                     &lt; PREV
@@ -446,7 +590,7 @@ export function LookDeckCycler({
                   <button
                     type="button"
                     onClick={() => goNext(false)}
-                    disabled={activeDeck.length <= 1}
+                    disabled={activeIndex === null ? activeDeck.length === 0 : activeDeck.length <= 1}
                     className="flex-1 sm:flex-initial action-cell action-cell--volt chrome-frame justify-center min-h-[2.375rem] whitespace-nowrap"
                   >
                     NEXT LOOK &gt;
@@ -498,7 +642,7 @@ export function LookDeckCycler({
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      onClick={() => onDeckRouteChange({ vibe: sv.id, look: 1 })}
+                      onClick={() => onDeckRouteChange({ vibe: sv.id, outfit: null, look: 1 })}
                       className="tab-secondary px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.06em] border border-[var(--border-strong)] whitespace-nowrap"
                     >
                       {sv.label} [{count}]
@@ -510,7 +654,7 @@ export function LookDeckCycler({
               <button
                 type="button"
                 aria-selected={lookbookOnly}
-                onClick={() => onDeckRouteChange({ photosOnly: !lookbookOnly, look: 1 })}
+                onClick={() => onDeckRouteChange({ photosOnly: !lookbookOnly, outfit: null, look: 1 })}
                 className="tab-secondary px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.06em] border border-[var(--border-strong)] whitespace-nowrap shrink-0"
               >
                 {lookbookOnly
@@ -523,7 +667,7 @@ export function LookDeckCycler({
             {activeDeck.length > 1 && (
               <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1">
                 {activeDeck.map((o, idx) => {
-                  const isCurrent = idx === safeIndex;
+                  const isCurrent = idx === activeIndex;
                   const isStarred = shortlistHashes.includes(o.signatureHash);
                   const thumb =
                     appendMediaVersion(o.lookbookImage, o.lookbookVersion) ||
@@ -541,7 +685,7 @@ export function LookDeckCycler({
                       }}
                       type="button"
                       aria-selected={isCurrent}
-                      onClick={() => onDeckRouteChange({ look: idx + 1 })}
+                      onClick={() => onDeckRouteChange({ outfit: o.signatureHash, look: 1 })}
                       className={`tab-secondary p-1 border text-[0.625rem] flex items-center gap-1.5 shrink-0 tabular-nums ${
                         isCurrent
                           ? "is-active border-[var(--tab-active-bg)]"
@@ -724,7 +868,7 @@ export function LookDeckCycler({
                           onClick={async () => {
                             setWearingHash(so.signatureHash);
                             try {
-                              await onWearOutfit(so, mode === "evening_drinks");
+                              await handleWearOutfitFromDeck(so, mode === "evening_drinks");
                             } finally {
                               setWearingHash(null);
                             }
@@ -737,11 +881,11 @@ export function LookDeckCycler({
                               ? "BRIEF WEAR"
                               : "WEAR ->"}
                         </button>
-                        {deckIdx >= 0 && (
+                        {(deckIdx >= 0 || outfits.some((o) => o.signatureHash === so.signatureHash)) && (
                           <button
                             type="button"
                             onClick={() => {
-                              onDeckRouteChange({ look: deckIdx + 1, compare: false });
+                              onDeckRouteChange({ outfit: so.signatureHash, look: 1, compare: false });
                             }}
                             className="action-cell justify-center"
                           >
@@ -759,7 +903,134 @@ export function LookDeckCycler({
       )}
 
       {/* 3. Active Spotlight Card Stage (Touch-Swipe Enabled) */}
-      {!currentOutfit ? (
+      {selection.kind === "focused_loading" ? (
+        <HeimdallModuleLoader
+          label={`RESOLVING OUTFIT #${selection.signatureHash.slice(0, 6)}`}
+          detail="Checking ranked board, lookbooks, laundry & archive..."
+        />
+      ) : selection.kind === "focused_unavailable" ? (
+        (() => {
+          const focused = selection.focused;
+          const statusTitleMap: Record<FocusedOutfitResolution["status"], string> = {
+            in_board: "IN BOARD",
+            outside_top_limit: "OUTSIDE TOP 75",
+            diversity_skipped: "DIVERSITY FILTERED",
+            archived: "ARCHIVED COMBINATION",
+            in_laundry: "GARMENT IN LAUNDRY",
+            inactive_scope: "HIDDEN BY SCOPE",
+            mode_or_weather_veto: "MODE / WEATHER FILTERED",
+            pin_mismatch: "EXCLUDED BY PINS",
+            not_found: "OUTFIT NOT FOUND",
+          };
+          const thumbSrc = appendMediaVersion(focused.lookbookImage, focused.lookbookVersion);
+          return (
+            <div className="swiss-cell chamber-halftone reg-mark text-center space-y-3 p-6">
+              {thumbSrc && (
+                <img
+                  src={thumbSrc}
+                  alt={focused.title || `Outfit #${focused.signatureHash.slice(0, 6)}`}
+                  className="w-24 h-32 mx-auto object-cover object-top border border-[var(--border-strong)] bg-[#090A0D]"
+                />
+              )}
+              <div className="space-y-1">
+                <div className="text-[0.625rem] font-bold uppercase tracking-[0.08em] text-[var(--signal-orange)]">
+                  DEEP LINK // #{focused.signatureHash.slice(0, 6)} // {statusTitleMap[focused.status]}
+                </div>
+                {focused.title && (
+                  <div className="font-display text-lg font-bold text-[var(--ink-primary)]">
+                    {focused.title}
+                  </div>
+                )}
+                <p className="text-xs text-[var(--ink-secondary)] uppercase tracking-[0.06em]">
+                  {focused.reason || "This outfit is unavailable in the active board."}
+                </p>
+              </div>
+              {focused.blockingGarments && focused.blockingGarments.length > 0 && (
+                <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                  {focused.blockingGarments.map((g) => (
+                    <span
+                      key={g.id}
+                      className="px-2 py-0.5 border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[0.625rem] uppercase text-[var(--ink-primary)]"
+                    >
+                      {g.name} · {g.laundryState.replace(/_/g, " ")} · {g.status}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                {focused.status === "archived" && canRestoreFocusedArchive && onRestoreArchived && (
+                  <button
+                    type="button"
+                    disabled={restoringFocused}
+                    onClick={async () => {
+                      setRestoringFocused(true);
+                      try {
+                        await onRestoreArchived(focused.signatureHash);
+                      } finally {
+                        setRestoringFocused(false);
+                      }
+                    }}
+                    className="action-cell action-cell--volt disabled:opacity-60"
+                  >
+                    {restoringFocused ? (
+                      <HeimdallActionBusy label="RESTORING" tone="volt" />
+                    ) : (
+                      "RESTORE OUTFIT ->"
+                    )}
+                  </button>
+                )}
+                {focused.status === "archived" && onOpenArchivedQueue && (
+                  <button
+                    type="button"
+                    onClick={onOpenArchivedQueue}
+                    className="action-cell"
+                  >
+                    VIEW ARCHIVES
+                  </button>
+                )}
+                {focused.status === "in_laundry" && onOpenLaundryHub && (
+                  <button
+                    type="button"
+                    onClick={onOpenLaundryHub}
+                    className="action-cell action-cell--volt"
+                  >
+                    CHECK LAUNDRY HUB -&gt;
+                  </button>
+                )}
+                {focused.status === "mode_or_weather_veto" &&
+                  focused.suggestedMode &&
+                  onSwitchModeForOutfit && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSwitchModeForOutfit(focused.suggestedMode!, focused.signatureHash)
+                      }
+                      className="action-cell action-cell--volt"
+                    >
+                      SWITCH TO {focused.suggestedMode.replace(/_/g, " ").toUpperCase()} -&gt;
+                    </button>
+                  )}
+                {focused.status === "pin_mismatch" && onClearPinsForOutfit && (
+                  <button
+                    type="button"
+                    onClick={() => onClearPinsForOutfit(focused.signatureHash)}
+                    className="action-cell action-cell--volt"
+                  >
+                    CLEAR PINS -&gt;
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onDeckRouteChange({ outfit: null, look: 1 })}
+                  className="action-cell"
+                >
+                  RETURN TO {modeLabel.toUpperCase()} DECK
+                </button>
+              </div>
+            </div>
+          );
+        })()
+      ) : !currentOutfit ? (
         <div className="swiss-cell chamber-halftone reg-mark text-center space-y-3 p-6">
           <p className="text-xs text-[var(--ink-secondary)] uppercase tracking-[0.06em]">
             NO OUTFITS MATCH ACTIVE SUB-VIBE FILTER.
@@ -768,7 +1039,7 @@ export function LookDeckCycler({
             {subVibe !== "all" && (
               <button
                 type="button"
-                onClick={() => onDeckRouteChange({ vibe: "all", look: 1 })}
+                onClick={() => onDeckRouteChange({ vibe: "all", outfit: null, look: 1 })}
                 className="action-cell action-cell--volt"
               >
                 SHOW ALL {modeLabel} -&gt;
@@ -777,7 +1048,7 @@ export function LookDeckCycler({
             {lookbookOnly && (
               <button
                 type="button"
-                onClick={() => onDeckRouteChange({ photosOnly: false, look: 1 })}
+                onClick={() => onDeckRouteChange({ photosOnly: false, outfit: null, look: 1 })}
                 className="action-cell"
               >
                 INCLUDE CUTOUT COMBOS
@@ -786,49 +1057,126 @@ export function LookDeckCycler({
           </div>
         </div>
       ) : (
-        <div
-          onTouchStart={(e) => {
-            const t = e.touches[0];
-            if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
-          }}
-          onTouchEnd={(e) => {
-            const start = touchStartRef.current;
-            const end = e.changedTouches[0];
-            touchStartRef.current = null;
-            if (!start || !end) return;
-            const dx = end.clientX - start.x;
-            const dy = end.clientY - start.y;
-            if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.35) {
-              if (dx < 0) goNext();
-              else goPrev();
-            }
-          }}
-        >
-          <OutfitCard
-            key={currentOutfit.signatureHash}
-            rank={safeIndex + 1}
-            totalInDeck={activeDeck.length}
-            weatherSpineLabel={weatherSpineLabel}
-            outfit={currentOutfit}
-            lockedIds={lockedIds}
-            studioCutoutDefault={studioCutoutDefault}
-            liveGenEnabled={liveGenEnabled}
-            canDirectRender={canDirectRender}
-            isShortlisted={shortlistHashes.includes(currentOutfit.signatureHash)}
-            isQueuedForBake={bakeQueueHashes.includes(currentOutfit.signatureHash)}
-            isBakingInAntigravity={activeBakingHashes.includes(currentOutfit.signatureHash)}
-            onToggleLock={onToggleLock}
-            onSwapSlot={handleSwapSlot}
-            onToggleShortlist={toggleShortlist}
-            onWearOutfit={onWearOutfit}
-            onFeedback={onFeedback}
-            onArchiveOutfit={onArchiveOutfit}
-            onGenerateLiveLookbook={onGenerateLiveLookbook}
-            onDirectRender={onDirectRender}
-            onRegenerateOutfit={onRegenerateOutfit}
-            onDeleteLookbook={onDeleteLookbook}
-            onQueueForBake={onQueueForBake}
-          />
+        <div className="space-y-2">
+          {selection.kind === "filtered_out" &&
+            (() => {
+              const missingLookbookFilter = lookbookOnly && !selection.outfit.lookbookImage;
+              const wrongSubVibe =
+                subVibe !== "all" && !activeSubVibeDef.match(selection.outfit);
+              const filterReasons = [
+                missingLookbookFilter ? "1:1 ONLY" : null,
+                wrongSubVibe ? activeSubVibeDef.label.toUpperCase() : null,
+              ].filter(Boolean);
+              return (
+                <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-primary)]">
+                  <span>
+                    // DEEP LINK #{selection.signatureHash.slice(0, 6)} // HIDDEN BY{" "}
+                    {filterReasons.length > 0 ? filterReasons.join(" + ") : "ACTIVE DECK FILTER"}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(missingLookbookFilter || wrongSubVibe) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDeckRouteChange({
+                            ...(missingLookbookFilter ? { photosOnly: false } : {}),
+                            ...(wrongSubVibe ? { vibe: "all" } : {}),
+                            outfit: selection.signatureHash,
+                            look: 1,
+                          })
+                        }
+                        className="action-cell action-cell--volt"
+                      >
+                        [SHOW IN DECK]
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDeckRouteChange({ outfit: null, look: 1 })}
+                      className="action-cell"
+                    >
+                      [BACK TO LIST]
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          {selection.kind === "focused_off_board" && (
+            <div className="border border-[var(--border-strong)] bg-[var(--bg-recessed)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] uppercase tracking-[0.06em] text-[var(--ink-primary)]">
+              <span>
+                // DEEP LINK #{selection.focused.signatureHash.slice(0, 6)} //{" "}
+                {selection.focused.reason || "OUTSIDE TOP 75 BOARD"}
+              </span>
+              <button
+                type="button"
+                onClick={() => onDeckRouteChange({ outfit: null, look: 1 })}
+                className="action-cell"
+              >
+                [RETURN TO DECK]
+              </button>
+            </div>
+          )}
+          <div
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
+            }}
+            onTouchEnd={(e) => {
+              const start = touchStartRef.current;
+              const end = e.changedTouches[0];
+              touchStartRef.current = null;
+              if (!start || !end) return;
+              const dx = end.clientX - start.x;
+              const dy = end.clientY - start.y;
+              if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+                if (dx < 0) goNext();
+                else goPrev();
+              }
+            }}
+          >
+            <OutfitCard
+              key={currentOutfit.signatureHash}
+              rank={
+                selection.kind === "deck_match"
+                  ? selection.index + 1
+                  : selection.kind === "filtered_out"
+                    ? Math.max(
+                        1,
+                        outfits.findIndex((o) => o.signatureHash === selection.signatureHash) + 1
+                      )
+                    : selection.kind === "focused_off_board"
+                      ? (selection.focused.totalScoredRank ?? outfits.length + 1)
+                      : 1
+              }
+              totalInDeck={
+                selection.kind === "deck_match"
+                  ? activeDeck.length
+                  : selection.kind === "filtered_out"
+                    ? outfits.length
+                    : undefined
+              }
+              weatherSpineLabel={weatherSpineLabel}
+              outfit={currentOutfit}
+              lockedIds={lockedIds}
+              studioCutoutDefault={studioCutoutDefault}
+              liveGenEnabled={liveGenEnabled}
+              canDirectRender={canDirectRender}
+              isShortlisted={shortlistHashes.includes(currentOutfit.signatureHash)}
+              isQueuedForBake={bakeQueueHashes.includes(currentOutfit.signatureHash)}
+              isBakingInAntigravity={activeBakingHashes.includes(currentOutfit.signatureHash)}
+              onToggleLock={onToggleLock}
+              onSwapSlot={handleSwapSlot}
+              onToggleShortlist={toggleShortlist}
+              onWearOutfit={handleWearOutfitFromDeck}
+              onFeedback={onFeedback}
+              onArchiveOutfit={handleArchiveOutfitFromDeck}
+              onGenerateLiveLookbook={onGenerateLiveLookbook}
+              onDirectRender={onDirectRender}
+              onRegenerateOutfit={onRegenerateOutfit}
+              onDeleteLookbook={onDeleteLookbook}
+              onQueueForBake={onQueueForBake}
+            />
+          </div>
         </div>
       )}
     </div>

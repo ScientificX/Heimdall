@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAntigravityBridgeStatus, loadAntigravityJobs } from "@/lib/antigravity-bridge";
+import { isValidSignatureHash } from "@/lib/antigravity-security";
 import { buildCurrentUserPayload, requireAuthUser } from "@/lib/auth";
 import { getBakeQueue } from "@/lib/bake-queue";
 import {
@@ -24,7 +25,7 @@ import {
   getPairwiseAffinityMap,
   getTodayLiveRendersCount,
 } from "@/lib/db";
-import { generateRankedOutfits, solveFiveDayWeek } from "@/lib/engine";
+import { generateRankedOutfits, resolveFocusedOutfit, solveFiveDayWeek } from "@/lib/engine";
 import { createTraceId, logEvent, sanitizeTraceId } from "@/lib/logger";
 import { getOpenSearchSinkStats } from "@/lib/opensearch-sink";
 import { getVisionRetagQueue } from "@/lib/retag-queue";
@@ -34,7 +35,12 @@ import {
 } from "@/lib/taste-calibrator";
 import { STYLE_LANE_IDS } from "@/lib/taste-lanes";
 import { runWithTenant } from "@/lib/tenant-context";
-import type { DailyForecastSummary, DayMode, ScoredOutfit } from "@/lib/types";
+import type {
+  DailyForecastSummary,
+  DayMode,
+  FocusedOutfitResolution,
+  ScoredOutfit,
+} from "@/lib/types";
 import { getFiveDayCommuteForecast } from "@/lib/weather";
 
 const weekPlanCache = new Map<
@@ -61,6 +67,14 @@ export async function GET(req: NextRequest) {
     const rainOverrideStr = url.searchParams.get("rainOverride");
     const includeWeek = url.searchParams.get("includeWeek") !== "0";
     const slimPayload = url.searchParams.get("slim") === "1";
+    const rawOutfitParam = url.searchParams.get("outfit");
+    const focusHash = rawOutfitParam !== null ? rawOutfitParam.trim() : "";
+    if (focusHash && !isValidSignatureHash(focusHash)) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid outfit signature hash.", traceId },
+        { status: 400, headers: { "X-Heimdall-Trace-Id": traceId } }
+      );
+    }
 
     const isAdmin = auth.user.role === "admin";
     const config = loadConfig();
@@ -133,6 +147,40 @@ export async function GET(req: NextRequest) {
       todaySolveCache.set(todayCacheKey, todayOutfits);
     }
 
+    let cachedBakeQueue: ReturnType<typeof getBakeQueue> | null = null;
+    let cachedArchived: ReturnType<typeof getAllArchivedCombinations> | null = null;
+    let focusedOutfit: FocusedOutfitResolution | null | undefined = undefined;
+
+    if (focusHash) {
+      if (todayOutfits.some((o) => o.signatureHash === focusHash)) {
+        focusedOutfit = { signatureHash: focusHash, status: "in_board", outfit: null };
+      } else {
+        cachedBakeQueue = getBakeQueue();
+        cachedArchived = getAllArchivedCombinations();
+        focusedOutfit = resolveFocusedOutfit(
+          focusHash,
+          todayOutfits,
+          garments,
+          mode,
+          todayWeather,
+          affinityMap,
+          lookbooks,
+          cachedArchived,
+          archivedFilter,
+          {
+            limit: 75,
+            lockedIds,
+            knownCombos: cachedBakeQueue.map((q) => ({
+              signatureHash: q.signatureHash,
+              garmentIds: q.garmentIds,
+              title: q.title,
+              dayMode: q.dayMode,
+            })),
+          }
+        );
+      }
+    }
+
     // Fast slim response when user switches modes / pins / weather sliders on Today tab
     if (slimPayload) {
       const durationMs = Date.now() - started;
@@ -150,6 +198,7 @@ export async function GET(req: NextRequest) {
           todayWeather,
           todayOutfits,
           lookbooksCount: lookbooks.length,
+          ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
         },
         { headers: { "X-Heimdall-Trace-Id": traceId } }
       );
@@ -186,7 +235,8 @@ export async function GET(req: NextRequest) {
       .prepare("SELECT item_a, item_b, score FROM pairwise_affinity WHERE score != 0 ORDER BY ABS(score) DESC LIMIT 24")
       .all();
 
-    const archivedCombinations = getAllArchivedCombinations();
+    const archivedCombinations = cachedArchived ?? getAllArchivedCombinations();
+    const bakeQueue = cachedBakeQueue ?? getBakeQueue();
     const formalityAudit = buildFormalityCombinationAudit(
       garments,
       lookbooks,
@@ -269,7 +319,7 @@ export async function GET(req: NextRequest) {
         antigravityJobs: isAdmin ? (syncedJobs?.jobs ?? []) : [],
         activeBakingHashes: isAdmin ? (syncedJobs?.activeHashes ?? []) : [],
         todayLiveRendersCount: getTodayLiveRendersCount(),
-        bakeQueue: getBakeQueue(),
+        bakeQueue,
         retagQueue: getVisionRetagQueue(auth.user.slug),
         archivedCombinations,
         formalityAudit,
@@ -279,6 +329,7 @@ export async function GET(req: NextRequest) {
         garments,
         lookbooksCount: lookbooks.length,
         todayOutfits,
+        ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
         weekPlan,
         wearLogs,
         topPairs,

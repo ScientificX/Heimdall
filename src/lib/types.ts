@@ -730,6 +730,35 @@ export interface ScoredOutfit {
   lookbookRenderMeta?: LookbookRenderMeta | null;
 }
 
+export type FocusedOutfitStatus =
+  | "in_board"
+  | "outside_top_limit"
+  | "diversity_skipped"
+  | "archived"
+  | "in_laundry"
+  | "inactive_scope"
+  | "mode_or_weather_veto"
+  | "pin_mismatch"
+  | "not_found";
+
+export interface FocusedOutfitResolution {
+  signatureHash: string;
+  status: FocusedOutfitStatus;
+  outfit: ScoredOutfit | null;
+  totalScoredRank?: number;
+  reason?: string;
+  title?: string;
+  lookbookImage?: string | null;
+  lookbookVersion?: string | null;
+  suggestedMode?: DayMode;
+  blockingGarments?: Array<{
+    id: string;
+    name: string;
+    laundryState: LaundryState;
+    status: InventoryStatus;
+  }>;
+}
+
 export interface TripDayRequest {
   dayLabel: string;
   mode: DayMode;

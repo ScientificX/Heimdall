@@ -18,12 +18,14 @@ import { GET as stateGET } from "@/app/api/state/route";
 import { createUser, getTodayRenderUsage, tryReserveRenderCredit } from "@/lib/auth";
 import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/config";
 import {
+  commitLookbooksAndDequeueBatch,
   getAllArchivedCombinations,
   getAllLookbooks,
   getDb,
   insertGarmentsBatch,
   saveLookbookEntry,
 } from "@/lib/db";
+import { buildSemanticKey, computeOutfitHash, generateRankedOutfits } from "@/lib/engine";
 import {
   ensureJobSchedulerStarted,
   getJob,
@@ -729,5 +731,268 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     assert.equal(agAsyncJson.async, true);
     assert.equal(agAsyncJson.queueJob.type, "antigravity.bake");
     await waitForJob(agAsyncJson.queueJob.id, { timeoutMs: 10_000, stopOnWaitingExternal: true });
+  });
+
+  it("resolves ?outfit=<signatureHash> deep links, enforces tenant isolation, and preserves order after lookbook regen", async () => {
+    // 1. Auth & input validation on ?outfit=
+    assert.equal((await stateGET(makeRequest("/api/state?outfit=aaaa1111bbbb22"))).status, 401);
+    const badRes = await stateGET(
+      makeRequest("/api/state?outfit=bad!hash", { cookie: aliceCookie })
+    );
+    assert.equal(badRes.status, 400);
+
+    // 2. Add two extra shirts so alice exceeds 75 combos + two identical tied shirts/trousers for regen test
+    let inBoardHash = "";
+    let offBoardHash = "";
+    let laundryHash = "";
+    let bossOnlyHash = "";
+    let tiedHash1 = "";
+    let tiedHash2 = "";
+
+    runWithTenant(alice, () => {
+      const extraShirts = [
+        makeGarment({ id: "a_extra_s1", name: "Extra Shirt 1", category: "shirt", colorFamily: "light_blue" }),
+        makeGarment({ id: "a_extra_s2", name: "Extra Shirt 2", category: "shirt", colorFamily: "cream_stone" }),
+        makeGarment({
+          id: "a_tie_s1",
+          name: "Tie Shirt 1",
+          category: "shirt",
+          subcategory: "ocbd",
+          colorFamily: "light_blue",
+          oklch: { L: 0.78, C: 0.06, H: 245 },
+          formality: 4,
+          warmth: 1,
+        }),
+        makeGarment({
+          id: "a_tie_s2",
+          name: "Tie Shirt 2",
+          category: "shirt",
+          subcategory: "ocbd",
+          colorFamily: "light_blue",
+          oklch: { L: 0.78, C: 0.06, H: 245 },
+          formality: 4,
+          warmth: 1,
+        }),
+        makeGarment({
+          id: "a_tie_t1",
+          name: "Tie Trousers 1",
+          category: "trousers",
+          subcategory: "wool_flannel",
+          colorFamily: "grey",
+          oklch: { L: 0.52, C: 0.01, H: 250 },
+          formality: 4,
+          warmth: 3,
+        }),
+        makeGarment({
+          id: "a_tie_t2",
+          name: "Tie Trousers 2",
+          category: "trousers",
+          subcategory: "wool_flannel",
+          colorFamily: "grey",
+          oklch: { L: 0.52, C: 0.01, H: 250 },
+          formality: 4,
+          warmth: 3,
+        }),
+      ];
+      insertGarmentsBatch(extraShirts);
+
+      const allAlice = [...wardrobe, ...extraShirts];
+      const byId = new Map(allAlice.map((g) => [g.id, g]));
+      const shoe = byId.get("m_shoe_derby")!;
+      const s1 = byId.get("a_tie_s1")!;
+      const s2 = byId.get("a_tie_s2")!;
+      const t1 = byId.get("a_tie_t1")!;
+      const t2 = byId.get("a_tie_t2")!;
+      const slots1 = { baseTop: s1, trousers: t1, footwear: shoe };
+      const slots2 = { baseTop: s2, trousers: t2, footwear: shoe };
+      tiedHash1 = computeOutfitHash(slots1);
+      tiedHash2 = computeOutfitHash(slots2);
+      saveLookbookEntry({
+        id: `live_${tiedHash1}`,
+        signatureHash: tiedHash1,
+        semanticKey: buildSemanticKey(slots1),
+        filePath: `/api/media/lookbooks/live_${tiedHash1}.jpg`,
+        title: "Tied 1",
+        garmentIds: [s1.id, t1.id, shoe.id],
+        createdAt: "2026-12-12T10:00:00.000Z",
+      });
+      saveLookbookEntry({
+        id: `live_${tiedHash2}`,
+        signatureHash: tiedHash2,
+        semanticKey: buildSemanticKey(slots2),
+        filePath: `/api/media/lookbooks/live_${tiedHash2}.jpg`,
+        title: "Tied 2",
+        garmentIds: [s2.id, t2.id, shoe.id],
+        createdAt: "2026-12-10T10:00:00.000Z",
+      });
+
+      const hamShirt = makeGarment({
+        id: "a_hamper_shirt",
+        name: "Hamper Oxford",
+        category: "shirt",
+        laundryState: "in_hamper",
+      });
+      insertGarmentsBatch([hamShirt]);
+      const hamSlots = { baseTop: hamShirt, trousers: t1, footwear: shoe };
+      laundryHash = computeOutfitHash(hamSlots);
+      saveLookbookEntry({
+        id: `live_${laundryHash}`,
+        signatureHash: laundryHash,
+        semanticKey: buildSemanticKey(hamSlots),
+        filePath: `/api/media/lookbooks/live_${laundryHash}.jpg`,
+        title: "Hamper Look",
+        garmentIds: [hamShirt.id, t1.id, shoe.id],
+        createdAt: "2026-12-11T10:00:00.000Z",
+      });
+    });
+
+    // Seed an isolated boss-only lookbook to verify cross-tenant isolation
+    runWithTenant(boss, () => {
+      const bossSecretShirt = makeGarment({ id: "boss_only_shirt", name: "Boss Private Shirt", category: "shirt" });
+      const bossTr = wardrobe.find((g) => g.id === "m_trousers_grey")!;
+      const bossShoe = wardrobe.find((g) => g.id === "m_shoe_derby")!;
+      insertGarmentsBatch([bossSecretShirt]);
+      const bSlots = { baseTop: bossSecretShirt, trousers: bossTr, footwear: bossShoe };
+      bossOnlyHash = computeOutfitHash(bSlots);
+      saveLookbookEntry({
+        id: `live_${bossOnlyHash}`,
+        signatureHash: bossOnlyHash,
+        semanticKey: buildSemanticKey(bSlots),
+        filePath: `/api/media/lookbooks/live_${bossOnlyHash}.jpg`,
+        title: "Boss Secret Look",
+        garmentIds: [bossSecretShirt.id, bossTr.id, bossShoe.id],
+        createdAt: "2026-12-15T10:00:00.000Z",
+      });
+    });
+
+    // Baseline /api/state for alice
+    const baseStateRes = await stateGET(
+      makeRequest("/api/state?mode=office_smart&includeWeek=0", { cookie: aliceCookie })
+    );
+    assert.equal(baseStateRes.status, 200);
+    const baseState = await baseStateRes.json();
+    const boardHashes = new Set<string>(baseState.todayOutfits.map((o: { signatureHash: string }) => o.signatureHash));
+    inBoardHash = baseState.todayOutfits[0].signatureHash;
+
+    // Pick an off-board combo for alice using the exact same weather from state
+    runWithTenant(alice, () => {
+      const all250 = generateRankedOutfits(
+        baseState.garments,
+        "office_smart",
+        baseState.todayWeather,
+        new Map(),
+        getAllLookbooks(),
+        { limit: 250 }
+      );
+      const off = all250.find((o) => !boardHashes.has(o.signatureHash));
+      assert.ok(off, "expected an off-board combo beyond top 75 / diversity filter");
+      offBoardHash = off!.signatureHash;
+    });
+
+    // 3. in_board on slim=1 and full
+    const slimInBoard = await (
+      await stateGET(makeRequest(`/api/state?slim=1&mode=office_smart&outfit=${inBoardHash}`, { cookie: aliceCookie }))
+    ).json();
+    assert.deepEqual(slimInBoard.focusedOutfit, {
+      signatureHash: inBoardHash,
+      status: "in_board",
+      outfit: null,
+    });
+
+    const fullInBoard = await (
+      await stateGET(makeRequest(`/api/state?mode=office_smart&includeWeek=0&outfit=${inBoardHash}`, { cookie: aliceCookie }))
+    ).json();
+    assert.equal(fullInBoard.focusedOutfit.status, "in_board");
+
+    // 4. Off-board combo resolves with outfit payload
+    const offRes = await (
+      await stateGET(makeRequest(`/api/state?slim=1&mode=office_smart&outfit=${offBoardHash}`, { cookie: aliceCookie }))
+    ).json();
+    assert.ok(
+      offRes.focusedOutfit.status === "outside_top_limit" ||
+        offRes.focusedOutfit.status === "diversity_skipped"
+    );
+    assert.equal(offRes.focusedOutfit.outfit?.signatureHash, offBoardHash);
+
+    // 5. in_laundry resolves with blockingGarments
+    const laundryRes = await (
+      await stateGET(makeRequest(`/api/state?slim=1&mode=office_smart&outfit=${laundryHash}`, { cookie: aliceCookie }))
+    ).json();
+    assert.equal(laundryRes.focusedOutfit.status, "in_laundry");
+    assert.equal(laundryRes.focusedOutfit.blockingGarments?.[0]?.id, "a_hamper_shirt");
+
+    // 6. Cross-tenant isolation: alice must NOT see bossOnlyHash
+    const crossTenantRes = await (
+      await stateGET(makeRequest(`/api/state?slim=1&mode=office_smart&outfit=${bossOnlyHash}`, { cookie: aliceCookie }))
+    ).json();
+    assert.equal(crossTenantRes.focusedOutfit.status, "not_found");
+    assert.equal(crossTenantRes.focusedOutfit.outfit, null);
+    assert.equal(crossTenantRes.focusedOutfit.title, undefined);
+
+    // 7. Regen order invariance: replace the second-sorted tied lookbook with a newer timestamp & .png file
+    const orderBefore: string[] = baseState.todayOutfits.map(
+      (o: { signatureHash: string }) => o.signatureHash
+    );
+    const idx1 = orderBefore.indexOf(tiedHash1);
+    const idx2 = orderBefore.indexOf(tiedHash2);
+    assert.ok(idx1 >= 0 && idx2 >= 0);
+    const secondTiedHash = idx1 < idx2 ? tiedHash2 : tiedHash1;
+    const regenIso = "2026-12-18T11:22:33.000Z";
+    runWithTenant(alice, () => {
+      const existing = getAllLookbooks().find((l) => l.signatureHash === secondTiedHash)!;
+      commitLookbooksAndDequeueBatch(
+        [
+          {
+            ...existing,
+            filePath: `/api/media/lookbooks/live_${secondTiedHash}.png`,
+            createdAt: regenIso,
+          },
+        ],
+        [secondTiedHash],
+        { replaceMatching: true }
+      );
+    });
+    const afterRegenState = await (
+      await stateGET(makeRequest("/api/state?mode=office_smart&includeWeek=0", { cookie: aliceCookie }))
+    ).json();
+    const orderAfter: string[] = afterRegenState.todayOutfits.map(
+      (o: { signatureHash: string }) => o.signatureHash
+    );
+    assert.deepEqual(orderAfter, orderBefore);
+    const updatedCombo = afterRegenState.todayOutfits.find(
+      (o: { signatureHash: string }) => o.signatureHash === secondTiedHash
+    );
+    assert.equal(updatedCombo.lookbookImage, `/api/media/lookbooks/live_${secondTiedHash}.png`);
+    assert.equal(updatedCombo.lookbookVersion, String(Date.parse(regenIso)));
+
+    // 8. Archive an outfit and verify ?outfit= resolves archived status
+    const targetToArchive = baseState.todayOutfits[0];
+    const archAct = await actionsPOST(
+      makeJsonRequest(
+        "/api/actions",
+        {
+          action: "archive_combination",
+          dayMode: "office_smart",
+          slotIds: {
+            baseTop: targetToArchive.slots.baseTop.id,
+            midLayer: targetToArchive.slots.midLayer?.id,
+            blazer: targetToArchive.slots.blazer?.id,
+            outerwear: targetToArchive.slots.outerwear?.id,
+            trousers: targetToArchive.slots.trousers?.id,
+            footwear: targetToArchive.slots.footwear.id,
+          },
+        },
+        { cookie: aliceCookie }
+      )
+    );
+    assert.equal(archAct.status, 200);
+    const archivedRes = await (
+      await stateGET(
+        makeRequest(`/api/state?slim=1&mode=office_smart&outfit=${targetToArchive.signatureHash}`, {
+          cookie: aliceCookie,
+        })
+      )
+    ).json();
+    assert.equal(archivedRes.focusedOutfit.status, "archived");
   });
 });

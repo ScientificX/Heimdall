@@ -16,6 +16,7 @@ export interface AtelierRouteState {
   locked: string[];
   vibe: string;
   photosOnly: boolean;
+  outfit: string | null;
   look: number;
   compare: boolean;
   closetCat: string;
@@ -33,6 +34,7 @@ export const DEFAULT_ROUTE_STATE: AtelierRouteState = {
   locked: [],
   vibe: "all",
   photosOnly: false,
+  outfit: null,
   look: 1,
   compare: false,
   closetCat: "all",
@@ -41,6 +43,14 @@ export const DEFAULT_ROUTE_STATE: AtelierRouteState = {
   closetQuery: "",
   queueView: "all",
 };
+
+const OUTFIT_HASH_RE = /^[a-zA-Z0-9_-]{6,64}$/;
+
+export function normalizeOutfitHashParam(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return OUTFIT_HASH_RE.test(trimmed) ? trimmed : null;
+}
 
 const VALID_TABS = new Set<ActiveTab>(["today", "week", "laundry", "closet", "queues", "config"]);
 const VALID_MODES = new Set<DayMode>([
@@ -89,6 +99,7 @@ export function parseRouteFromSearch(
       typeof base?.look === "number" && Number.isSafeInteger(base.look) && base.look >= 1
         ? base.look
         : DEFAULT_ROUTE_STATE.look,
+    outfit: normalizeOutfitHashParam(base?.outfit),
     locked: Array.isArray(base?.locked)
       ? Array.from(new Set(base.locked.map((s) => String(s).trim()).filter(Boolean)))
       : [],
@@ -105,13 +116,19 @@ export function parseRouteFromSearch(
         ? "office_smart"
         : safeBase.mode;
 
+  const parsedOutfit = normalizeOutfitHashParam(params.get("outfit"));
+  const outfit = parsedOutfit !== null ? parsedOutfit : tab === "today" ? null : safeBase.outfit;
+
   const rawView = params.get("view") as TodayViewMode | null;
-  const hasExplicitView = Boolean(rawView && VALID_VIEWS.has(rawView));
+  const hasExplicitViewParam = Boolean(rawView && VALID_VIEWS.has(rawView));
+  const hasExplicitView = hasExplicitViewParam || (tab === "today" && parsedOutfit !== null);
   const view: TodayViewMode =
-    rawView && VALID_VIEWS.has(rawView)
+    hasExplicitViewParam && rawView
       ? rawView
       : tab === "today"
-        ? "top5"
+        ? parsedOutfit !== null
+          ? "deck"
+          : "top5"
         : safeBase.view;
 
   const rawPin = params.get("pin");
@@ -215,6 +232,7 @@ export function parseRouteFromSearch(
       locked,
       vibe,
       photosOnly,
+      outfit,
       look,
       compare,
       closetCat,
@@ -255,7 +273,9 @@ export function serializeRouteToSearch(route: AtelierRouteState): string {
       if (route.photosOnly) {
         params.set("photos", "1");
       }
-      if (route.look > 1) {
+      if (route.outfit) {
+        params.set("outfit", route.outfit);
+      } else if (route.look > 1) {
         params.set("look", String(Math.max(1, Math.floor(route.look))));
       }
       if (route.compare) {
@@ -306,6 +326,9 @@ export function formatRouteDocumentTitle(route: AtelierRouteState): string {
     return "Heimdall · Archived Queue";
   }
   if (route.view === "deck") {
+    if (route.outfit) {
+      return `Heimdall · ${modeTitle} (#${route.outfit.slice(0, 6)})`;
+    }
     return route.look > 1
       ? `Heimdall · ${modeTitle} (Look ${route.look})`
       : `Heimdall · ${modeTitle} Deck`;
@@ -429,5 +452,5 @@ export function useAtelierRouter() {
     [navigate]
   );
 
-  return { route, navigate, applyConfigDefaults };
+  return { route, routeRef, navigate, applyConfigDefaults };
 }

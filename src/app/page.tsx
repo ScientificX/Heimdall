@@ -20,6 +20,7 @@ import { QueuesHubView } from "@/components/QueuesHubView";
 import { TasteCalibratorModal } from "@/components/TasteCalibratorModal";
 import { WeekAndTripView } from "@/components/WeekAndTripView";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
+import { resolveMobileSlideIndex } from "@/lib/deck-selection";
 import {
   type ActiveTab,
   parseRouteFromSearch,
@@ -42,6 +43,7 @@ import type {
   DailyForecastSummary,
   DayMode,
   DirectImgenMode,
+  FocusedOutfitResolution,
   FormalityCombinationAudit,
   Garment,
   InstancePolicySummary,
@@ -82,6 +84,7 @@ interface AppStatePayload {
   garments: Garment[];
   lookbooksCount: number;
   todayOutfits: ScoredOutfit[];
+  focusedOutfit?: FocusedOutfitResolution | null;
   weekPlan: { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null }[];
 }
 
@@ -98,8 +101,9 @@ interface NotifyOptions {
 }
 
 export default function HomePage() {
-  const { route, navigate, applyConfigDefaults } = useAtelierRouter();
+  const { route, routeRef, navigate, applyConfigDefaults } = useAtelierRouter();
   const { tab, mode, view: todayView, locked: lockedIds } = route;
+  const requestedOutfitHash = tab === "today" && todayView === "deck" ? route.outfit : null;
   const [tempOverride, setTempOverride] = useState<string>("");
   const [rainOverride, setRainOverride] = useState<"" | "true" | "false">("");
 
@@ -159,6 +163,8 @@ export default function HomePage() {
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [mobileSlideIdx, setMobileSlideIdx] = useState(0);
+  const [mobileSlideHash, setMobileSlideHash] = useState<string | null>(null);
+  const [resolvingOutfitHash, setResolvingOutfitHash] = useState<string | null>(null);
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const filtersRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -170,6 +176,7 @@ export default function HomePage() {
   const lockSignature = lockedIds.join(",");
   useEffect(() => {
     setMobileSlideIdx(0);
+    setMobileSlideHash(null);
     if (carouselRef.current) {
       carouselRef.current.scrollTo({ left: 0, behavior: "auto" });
     }
@@ -196,9 +203,20 @@ export default function HomePage() {
   const clientCacheRef = useRef<
     Map<string, { todayWeather: DailyForecastSummary; todayOutfits: ScoredOutfit[]; lookbooksCount: number }>
   >(new Map());
+  const focusedOutfitCacheRef = useRef<Map<string, FocusedOutfitResolution | null>>(new Map());
+  const pendingDesktopScrollRef = useRef<{
+    hash: string;
+    prevIdx: number;
+    baselineOutfits: ScoredOutfit[] | null;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const hydratedRef = useRef(false);
   const mutationEpochRef = useRef(0);
+
+  const clearTodayCaches = useCallback(() => {
+    clientCacheRef.current.clear();
+    focusedOutfitCacheRef.current.clear();
+  }, []);
 
   const dismissTicket = useCallback((id: string) => {
     setTickets((prev) => prev.filter((t) => t.id !== id));
@@ -230,11 +248,24 @@ export default function HomePage() {
   );
 
   const fetchFullState = useCallback(
-    async (opts?: { m?: DayMode; locks?: string[]; temp?: string; rain?: string }) => {
+    async (opts?: {
+      m?: DayMode;
+      locks?: string[];
+      temp?: string;
+      rain?: string;
+      outfit?: string | null;
+    }) => {
       const m = opts?.m ?? mode;
       const locks = opts?.locks ?? lockedIds;
       const temp = opts?.temp ?? tempOverride;
       const rain = opts?.rain ?? rainOverride;
+      const curRoute = routeRef.current;
+      const outfit =
+        opts?.outfit !== undefined
+          ? opts.outfit
+          : curRoute.tab === "today" && curRoute.view === "deck"
+            ? curRoute.outfit
+            : null;
 
       const wasHydrated = hydratedRef.current;
       const hadBootError = Boolean(bootErrorRef.current);
@@ -243,6 +274,7 @@ export default function HomePage() {
         bootStartRef.current = startedAt;
       }
 
+      abortRef.current?.abort();
       bootErrorRef.current = null;
       setBootError(null);
       setRevalidating(true);
@@ -251,6 +283,7 @@ export default function HomePage() {
         if (locks.length) params.set("locked", locks.join(","));
         if (temp !== "") params.set("tempOverride", temp);
         if (rain !== "") params.set("rainOverride", rain);
+        if (outfit) params.set("outfit", outfit);
         const res = await fetch(`/api/state?${params.toString()}`, { cache: "no-store" });
         if (res.status === 401) {
           if (typeof window !== "undefined") window.location.assign("/login");
@@ -268,12 +301,20 @@ export default function HomePage() {
         }
         const data: AppStatePayload = await res.json();
         if (!wasHydrated && data?.config?.features) {
+          const linkedOutfit = outfit
+            ? data.todayOutfits.find((o) => o.signatureHash === outfit) ||
+              (data.focusedOutfit?.signatureHash === outfit ? data.focusedOutfit.outfit : null)
+            : null;
           applyConfigDefaults({
             defaultView: data.config.features.deckCyclerDefault ? "deck" : "top5",
-            defaultPhotosOnly: data.config.features.lookbookOnlyInDeck,
+            defaultPhotosOnly:
+              Boolean(data.config.features.lookbookOnlyInDeck) &&
+              (!linkedOutfit || Boolean(linkedOutfit.lookbookImage)),
           });
         }
-        setState(data);
+        const normalizedFocused =
+          data.focusedOutfit?.status === "in_board" ? null : (data.focusedOutfit ?? null);
+        setState({ ...data, focusedOutfit: normalizedFocused });
         hydratedRef.current = true;
 
         const key = buildTodayKey(m, locks, temp, rain, mutationEpochRef.current);
@@ -282,6 +323,9 @@ export default function HomePage() {
           todayOutfits: data.todayOutfits,
           lookbooksCount: data.lookbooksCount,
         });
+        if (outfit && normalizedFocused) {
+          focusedOutfitCacheRef.current.set(`${key}|${outfit}`, normalizedFocused);
+        }
 
         if (!wasHydrated) {
           const elapsed = Date.now() - (bootStartRef.current ?? startedAt);
@@ -303,9 +347,10 @@ export default function HomePage() {
         }
       } finally {
         setRevalidating(false);
+        setResolvingOutfitHash((cur) => (cur === outfit ? null : cur));
       }
     },
-    [mode, lockedIds, tempOverride, rainOverride, buildTodayKey, applyConfigDefaults, notify]
+    [mode, lockedIds, tempOverride, rainOverride, routeRef, buildTodayKey, applyConfigDefaults, notify]
   );
 
   useEffect(() => {
@@ -318,7 +363,11 @@ export default function HomePage() {
       typeof window !== "undefined" ? window.location.search : "",
       historyBase
     );
-    fetchFullState({ m: init.route.mode, locks: init.route.locked });
+    fetchFullState({
+      m: init.route.mode,
+      locks: init.route.locked,
+      outfit: init.route.tab === "today" && init.route.view === "deck" ? init.route.outfit : null,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -327,17 +376,38 @@ export default function HomePage() {
 
     const key = buildTodayKey(mode, lockedIds, tempOverride, rainOverride, mutationEpochRef.current);
     const cached = clientCacheRef.current.get(key);
-    if (cached) {
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              todayWeather: cached.todayWeather,
-              todayOutfits: cached.todayOutfits,
-              lookbooksCount: cached.lookbooksCount,
-            }
-          : prev
-      );
+    const inCachedBoard =
+      Boolean(cached && requestedOutfitHash) &&
+      cached!.todayOutfits.some((o) => o.signatureHash === requestedOutfitHash);
+    const focusedCacheKey = requestedOutfitHash ? `${key}|${requestedOutfitHash}` : null;
+    const hasFocusedCache = Boolean(
+      focusedCacheKey && focusedOutfitCacheRef.current.has(focusedCacheKey)
+    );
+
+    if (cached && (!requestedOutfitHash || inCachedBoard || hasFocusedCache)) {
+      const nextFocused =
+        !requestedOutfitHash || inCachedBoard
+          ? null
+          : (focusedOutfitCacheRef.current.get(focusedCacheKey!) ?? null);
+      setState((prev) => {
+        if (!prev) return prev;
+        if (
+          prev.todayWeather === cached.todayWeather &&
+          prev.todayOutfits === cached.todayOutfits &&
+          prev.lookbooksCount === cached.lookbooksCount &&
+          (prev.focusedOutfit ?? null) === nextFocused
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          todayWeather: cached.todayWeather,
+          todayOutfits: cached.todayOutfits,
+          lookbooksCount: cached.lookbooksCount,
+          focusedOutfit: nextFocused,
+        };
+      });
+      setResolvingOutfitHash(null);
       setRevalidating(false);
       return;
     }
@@ -347,10 +417,12 @@ export default function HomePage() {
     abortRef.current = ctrl;
 
     setRevalidating(true);
+    setResolvingOutfitHash(requestedOutfitHash);
     const params = new URLSearchParams({ mode, slim: "1", includeWeek: "0" });
     if (lockedIds.length) params.set("locked", lockedIds.join(","));
     if (tempOverride !== "") params.set("tempOverride", tempOverride);
     if (rainOverride !== "") params.set("rainOverride", rainOverride);
+    if (requestedOutfitHash) params.set("outfit", requestedOutfitHash);
 
     fetch(`/api/state?${params.toString()}`, { cache: "no-store", signal: ctrl.signal })
       .then((r) => {
@@ -358,11 +430,21 @@ export default function HomePage() {
           if (typeof window !== "undefined") window.location.assign("/login");
           return null;
         }
+        if (!r.ok) return null;
         return r.json();
       })
       .then((slim) => {
         if (ctrl.signal.aborted || !slim) return;
-        clientCacheRef.current.set(key, slim);
+        clientCacheRef.current.set(key, {
+          todayWeather: slim.todayWeather,
+          todayOutfits: slim.todayOutfits,
+          lookbooksCount: slim.lookbooksCount,
+        });
+        const nextFocused =
+          slim.focusedOutfit?.status === "in_board" ? null : (slim.focusedOutfit ?? null);
+        if (focusedCacheKey && slim.focusedOutfit !== undefined) {
+          focusedOutfitCacheRef.current.set(focusedCacheKey, nextFocused);
+        }
         setState((prev) =>
           prev
             ? {
@@ -370,6 +452,7 @@ export default function HomePage() {
                 todayWeather: slim.todayWeather,
                 todayOutfits: slim.todayOutfits,
                 lookbooksCount: slim.lookbooksCount ?? prev.lookbooksCount,
+                focusedOutfit: nextFocused,
               }
             : prev
         );
@@ -378,11 +461,14 @@ export default function HomePage() {
         // Ignore aborted requests
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setRevalidating(false);
+        if (!ctrl.signal.aborted) {
+          setRevalidating(false);
+          setResolvingOutfitHash((cur) => (cur === requestedOutfitHash ? null : cur));
+        }
       });
 
     return () => ctrl.abort();
-  }, [mode, lockedIds, tempOverride, rainOverride, buildTodayKey]);
+  }, [mode, lockedIds, tempOverride, rainOverride, requestedOutfitHash, buildTodayKey]);
 
   const toggleLock = useCallback(
     (id: string) => {
@@ -391,6 +477,7 @@ export default function HomePage() {
         locked: prev.locked.includes(id)
           ? prev.locked.filter((x) => x !== id)
           : [...prev.locked, id],
+        outfit: null,
         look: 1,
       }));
     },
@@ -404,7 +491,7 @@ export default function HomePage() {
     meta?: { category?: string; tone?: CompletionTone; handleErrorLocally?: boolean }
   ) {
     mutationEpochRef.current += 1;
-    clientCacheRef.current.clear();
+    clearTodayCaches();
 
     if (optimisticUpdater) {
       setState((prev) => (prev ? optimisticUpdater(prev) : prev));
@@ -499,7 +586,7 @@ export default function HomePage() {
         setActiveFlushJobId((cur) => (cur === job.id ? null : cur));
         setFlushingProgress(null);
         mutationEpochRef.current += 1;
-        clientCacheRef.current.clear();
+        clearTodayCaches();
         void fetchFullState();
 
         const resObj = (job.result || {}) as {
@@ -568,7 +655,7 @@ export default function HomePage() {
       if (job.type === "antigravity.bake") {
         lastAgDoneRef.current.delete(job.id);
         mutationEpochRef.current += 1;
-        clientCacheRef.current.clear();
+        clearTodayCaches();
         void fetchFullState();
         if (job.status === "completed") {
           notify("New 1:1 full-body lookbook baked & ready!", {
@@ -602,11 +689,11 @@ export default function HomePage() {
         job.type === "lookbook.render"
       ) {
         mutationEpochRef.current += 1;
-        clientCacheRef.current.clear();
+        clearTodayCaches();
         void fetchFullState();
       }
     },
-    [fetchFullState, isAdminUser, navigate, notify]
+    [clearTodayCaches, fetchFullState, isAdminUser, navigate, notify]
   );
 
   const jobsPoller = useJobsPoller({
@@ -646,7 +733,7 @@ export default function HomePage() {
       if (renderedCount > flushLastRenderedRef.current) {
         flushLastRenderedRef.current = renderedCount;
         mutationEpochRef.current += 1;
-        clientCacheRef.current.clear();
+        clearTodayCaches();
         void fetchFullState();
       }
     } else {
@@ -660,7 +747,7 @@ export default function HomePage() {
         const prevDone = lastAgDoneRef.current.get(j.id);
         if (prevDone !== undefined && j.progressDone > prevDone) {
           mutationEpochRef.current += 1;
-          clientCacheRef.current.clear();
+          clearTodayCaches();
           void fetchFullState();
         }
         lastAgDoneRef.current.set(j.id, j.progressDone);
@@ -668,12 +755,13 @@ export default function HomePage() {
         lastAgDoneRef.current.delete(j.id);
       }
     }
-  }, [activeFlushJobId, fetchFullState, jobsPoller.jobs]);
+  }, [activeFlushJobId, clearTodayCaches, fetchFullState, jobsPoller.jobs]);
 
   const autoRelaxedCasualRef = useRef(false);
   useEffect(() => {
     if (!state || autoRelaxedCasualRef.current) return;
     if (
+      !route.outfit &&
       state.garments.length > 0 &&
       state.todayOutfits.length === 0 &&
       mode === "office_smart" &&
@@ -688,7 +776,45 @@ export default function HomePage() {
         navigate({ mode: "casual_weekend" }, { replace: true });
       }
     }
-  }, [state, mode, lockedIds.length, navigate]);
+  }, [state, mode, route.outfit, lockedIds.length, navigate]);
+
+  useEffect(() => {
+    pendingDesktopScrollRef.current = null;
+  }, [mode, lockSignature, tab, todayView]);
+
+  const topFiveHashes = useMemo(
+    () => (state?.todayOutfits || []).slice(0, 5).map((o) => o.signatureHash),
+    [state?.todayOutfits]
+  );
+
+  useEffect(() => {
+    if (!state) return;
+    const resolvedIdx = resolveMobileSlideIndex(topFiveHashes, mobileSlideHash, mobileSlideIdx);
+    if (resolvedIdx !== mobileSlideIdx) {
+      setMobileSlideIdx(resolvedIdx);
+      const child = carouselRef.current?.children[resolvedIdx] as HTMLElement | undefined;
+      if (carouselRef.current && child) {
+        carouselRef.current.scrollTo({ left: child.offsetLeft, behavior: "auto" });
+      }
+    }
+
+    const pending = pendingDesktopScrollRef.current;
+    if (pending && state.todayOutfits !== pending.baselineOutfits) {
+      pendingDesktopScrollRef.current = null;
+      if (
+        todayView === "top5" &&
+        typeof window !== "undefined" &&
+        window.innerWidth >= 768
+      ) {
+        const newIdx = topFiveHashes.indexOf(pending.hash);
+        if (newIdx >= 0 && newIdx !== pending.prevIdx) {
+          document
+            .getElementById(`pick-${newIdx + 1}`)
+            ?.scrollIntoView({ behavior: "auto", block: "nearest" });
+        }
+      }
+    }
+  }, [state, topFiveHashes, todayView, mobileSlideHash, mobileSlideIdx]);
 
   const byId = useMemo(
     () => new Map((state?.garments || []).map((g) => [g.id, g])),
@@ -774,6 +900,25 @@ export default function HomePage() {
       g.notes.startsWith("Fallback metadata")
   );
 
+  const anchorActiveOutfit = (o: ScoredOutfit) => {
+    if (tab === "today" && todayView === "deck") {
+      if (routeRef.current.outfit !== o.signatureHash) {
+        navigate({ outfit: o.signatureHash, look: 1 }, { replace: true });
+      }
+    } else if (tab === "today") {
+      const idx = todayOutfits.slice(0, 5).findIndex((x) => x.signatureHash === o.signatureHash);
+      if (idx >= 0) {
+        setMobileSlideHash(o.signatureHash);
+        setMobileSlideIdx(idx);
+        pendingDesktopScrollRef.current = {
+          hash: o.signatureHash,
+          prevIdx: idx,
+          baselineOutfits: todayOutfits,
+        };
+      }
+    }
+  };
+
   const handleWearOutfit = async (o: ScoredOutfit, briefOnly?: boolean) => {
     await postAction(
       {
@@ -790,6 +935,7 @@ export default function HomePage() {
   };
 
   const handleFeedback = async (o: ScoredOutfit, kind: "boost" | "skip") => {
+    anchorActiveOutfit(o);
     await postAction(
       {
         action: kind === "boost" ? "boost_outfit" : "skip_outfit",
@@ -1044,6 +1190,7 @@ export default function HomePage() {
   };
 
   const handleRegenerateOutfit = async (o: ScoredOutfit) => {
+    anchorActiveOutfit(o);
     const renderStarted = Date.now();
     const res = await postAction(
       {
@@ -1094,6 +1241,7 @@ export default function HomePage() {
   };
 
   const handleDeleteLookbook = async (o: ScoredOutfit) => {
+    anchorActiveOutfit(o);
     const deleteStarted = Date.now();
     const res = await postAction(
       {
@@ -1127,6 +1275,7 @@ export default function HomePage() {
   };
 
   const handleGenerateLiveLookbook = async (o: ScoredOutfit) => {
+    anchorActiveOutfit(o);
     const renderStarted = Date.now();
     const res = await postAction(
       {
@@ -1322,6 +1471,7 @@ export default function HomePage() {
   };
 
   const handleQueueForBake = async (o: ScoredOutfit) => {
+    anchorActiveOutfit(o);
     const placeholder: BakeQueueItem = {
       signatureHash: o.signatureHash,
       semanticKey: o.semanticKey,
@@ -1395,6 +1545,7 @@ export default function HomePage() {
                   archivedOpen: false,
                   locked: [],
                   vibe: "all",
+                  outfit: null,
                   look: 1,
                   compare: false,
                 },
@@ -1701,7 +1852,7 @@ export default function HomePage() {
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => navigate({ mode: m.id, vibe: "all", look: 1 })}
+                        onClick={() => navigate({ mode: m.id, vibe: "all", outfit: null, look: 1 })}
                         title={m.sub}
                         className="tab-secondary px-2.5 xl:px-3 py-2 text-[0.6875rem] font-semibold uppercase tracking-[0.04em] shrink-0 whitespace-nowrap"
                       >
@@ -1731,7 +1882,9 @@ export default function HomePage() {
                         type="button"
                         role="tab"
                         aria-selected={todayView === "deck"}
-                        onClick={() => navigate({ view: "deck", look: 1 }, { scrollTop: true })}
+                        onClick={() =>
+                          navigate({ view: "deck", outfit: null, look: 1 }, { scrollTop: true })
+                        }
                         className="tab-secondary px-2.5 py-1 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] border-l border-[var(--border-strong)] whitespace-nowrap"
                       >
                         CYCLE [{todayOutfits.length}]
@@ -1984,7 +2137,7 @@ export default function HomePage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => navigate({ locked: [], look: 1 })}
+                  onClick={() => navigate({ locked: [], outfit: null, look: 1 })}
                   className="action-cell text-[0.625rem] py-1 px-2"
                 >
                   CLEAR PIN
@@ -2004,6 +2157,13 @@ export default function HomePage() {
                   liveGenEnabled={config.features.liveLookbookGeneration}
                   canDirectRender={canDirectRender}
                   lookIndex={Math.max(0, route.look - 1)}
+                  outfitHash={route.outfit}
+                  focusedOutfit={state.focusedOutfit ?? null}
+                  isResolvingFocused={Boolean(route.outfit && resolvingOutfitHash === route.outfit)}
+                  canRestoreFocusedArchive={Boolean(
+                    route.outfit &&
+                      archivedCombinations.some((a) => a.signatureHash === route.outfit)
+                  )}
                   subVibe={route.vibe}
                   lookbookOnly={route.photosOnly}
                   showCompare={route.compare}
@@ -2011,6 +2171,23 @@ export default function HomePage() {
                   activeBakingHashes={activeBakingHashes}
                   onDeckRouteChange={(patch, opts) => navigate(patch, opts)}
                   onExitToTopFive={() => navigate({ view: "top5" })}
+                  onSwitchModeForOutfit={(nextMode, hash) =>
+                    navigate({
+                      mode: nextMode,
+                      view: "deck",
+                      vibe: "all",
+                      outfit: hash,
+                      look: 1,
+                    })
+                  }
+                  onClearPinsForOutfit={(hash) =>
+                    navigate({ locked: [], view: "deck", outfit: hash, look: 1 })
+                  }
+                  onRestoreArchived={handleRestoreArchived}
+                  onOpenArchivedQueue={() =>
+                    navigate({ tab: "queues", queueView: "archived" }, { scrollTop: true })
+                  }
+                  onOpenLaundryHub={() => navigate({ tab: "laundry" }, { scrollTop: true })}
                   onToggleLock={toggleLock}
                   onWearOutfit={handleWearOutfit}
                   onFeedback={handleFeedback}
@@ -2073,7 +2250,9 @@ export default function HomePage() {
                       {hasCasualFallbackOutfits && (
                         <button
                           type="button"
-                          onClick={() => navigate({ mode: "casual_weekend", locked: [], look: 1 })}
+                          onClick={() =>
+                            navigate({ mode: "casual_weekend", locked: [], outfit: null, look: 1 })
+                          }
                           className="action-cell action-cell--volt"
                         >
                           SWITCH TO CASUAL WEEKEND -&gt;
@@ -2082,7 +2261,7 @@ export default function HomePage() {
                       {lockedIds.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => navigate({ locked: [], look: 1 })}
+                          onClick={() => navigate({ locked: [], outfit: null, look: 1 })}
                           className="action-cell action-cell--volt"
                         >
                           CLEAR PINS
@@ -2110,12 +2289,18 @@ export default function HomePage() {
                   <>
                     {/* Mobile Swipeable Top-5 Carousel */}
                     {(() => {
-                      const slideCount = Math.min(5, todayOutfits.length);
+                      const topFive = todayOutfits.slice(0, 5);
+                      const slideCount = topFive.length;
                       const maxSlide = Math.max(0, slideCount - 1);
-                      const activeSlide = Math.min(mobileSlideIdx, maxSlide);
+                      const activeSlide = resolveMobileSlideIndex(
+                        topFive.map((o) => o.signatureHash),
+                        mobileSlideHash,
+                        mobileSlideIdx
+                      );
                       const scrollToSlide = (i: number) => {
                         const clamped = Math.max(0, Math.min(maxSlide, i));
                         setMobileSlideIdx(clamped);
+                        setMobileSlideHash(topFive[clamped]?.signatureHash ?? null);
                         const child = carouselRef.current?.children[clamped] as HTMLElement | undefined;
                         if (carouselRef.current && child) {
                           carouselRef.current.scrollTo({ left: child.offsetLeft, behavior: "auto" });
@@ -2131,7 +2316,7 @@ export default function HomePage() {
 
                               <div className="flex items-center gap-2">
                                 <div className="flex items-center gap-1">
-                                  {todayOutfits.slice(0, 5).map((o, i) => (
+                                  {topFive.map((o, i) => (
                                     <button
                                       key={o.signatureHash}
                                       type="button"
@@ -2178,13 +2363,15 @@ export default function HomePage() {
                                 0,
                                 Math.min(maxSlide, Math.round(el.scrollLeft / (el.clientWidth + 16)))
                               );
-                              if (idx !== activeSlide) {
+                              const nextHash = topFive[idx]?.signatureHash ?? null;
+                              if (idx !== activeSlide || nextHash !== mobileSlideHash) {
                                 setMobileSlideIdx(idx);
+                                setMobileSlideHash(nextHash);
                               }
                             }}
                             className="flex overflow-x-auto snap-x snap-mandatory gap-4 no-scrollbar"
                           >
-                            {todayOutfits.slice(0, 5).map((outfit, idx) => (
+                            {topFive.map((outfit, idx) => (
                               <div key={outfit.signatureHash} className="w-full shrink-0 snap-center pt-3.5">
                                 <OutfitCard
                                   rank={idx + 1}
@@ -2253,7 +2440,9 @@ export default function HomePage() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => navigate({ view: "deck", look: 1 }, { scrollTop: true })}
+                          onClick={() =>
+                            navigate({ view: "deck", outfit: null, look: 1 }, { scrollTop: true })
+                          }
                           className="swiss-cell action-cell action-cell--volt chrome-frame justify-center px-6 py-4 text-xs"
                         >
                           CYCLE ALL {todayOutfits.length} LOOKS -&gt;
@@ -2344,6 +2533,7 @@ export default function HomePage() {
                   view: "top5",
                   locked: [id],
                   vibe: "all",
+                  outfit: null,
                   look: 1,
                 },
                 { scrollTop: true }
@@ -2391,7 +2581,7 @@ export default function HomePage() {
             }}
             onUploaded={async () => {
               mutationEpochRef.current += 1;
-              clientCacheRef.current.clear();
+              clearTodayCaches();
               notify("Wardrobe updated!", { tone: "done", category: "CLOSET" });
               await fetchFullState();
             }}
@@ -2423,7 +2613,7 @@ export default function HomePage() {
             onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
             onLookbooksGenerated={async () => {
               mutationEpochRef.current += 1;
-              clientCacheRef.current.clear();
+              clearTodayCaches();
               notify("New 9:16 triptych lookbooks saved to MediaStore!", {
                 tone: "done",
                 category: "LOOKBOOK",
@@ -2432,7 +2622,7 @@ export default function HomePage() {
             }}
             onRetagCompleted={async () => {
               mutationEpochRef.current += 1;
-              clientCacheRef.current.clear();
+              clearTodayCaches();
               await fetchFullState();
             }}
             onResetTasteCalibration={handleResetTasteCalibration}
@@ -2455,7 +2645,10 @@ export default function HomePage() {
             onRenderBakeQueueItemLive={handleRenderBakeQueueItemLive}
             onFlushBakeQueue={handleFlushBakeQueue}
             onBrowseDeckCutouts={() =>
-              navigate({ tab: "today", view: "deck", photosOnly: false, look: 1 }, { scrollTop: true })
+              navigate(
+                { tab: "today", view: "deck", photosOnly: false, outfit: null, look: 1 },
+                { scrollTop: true }
+              )
             }
             onOpenLaundryHub={() => navigate({ tab: "laundry" }, { scrollTop: true })}
             onOpenGatewayConfig={() => navigate({ tab: "config" }, { scrollTop: true })}
@@ -2592,7 +2785,7 @@ export default function HomePage() {
         onClose={() => setCalibratorState({ open: false })}
         onCompleted={async (res) => {
           mutationEpochRef.current += 1;
-          clientCacheRef.current.clear();
+          clearTodayCaches();
           setState((prev) =>
             prev
               ? {

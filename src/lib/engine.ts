@@ -18,6 +18,7 @@ import {
   pickTripAnchorOvercoat,
 } from "./garment-rules";
 import {
+  formatOutfitPlusTitle,
   getStylePackStrategy,
   isBlazerGarment,
   isBottomGarment,
@@ -30,12 +31,16 @@ import {
 import { resolveStyleLane } from "./taste-lanes";
 import { toMediaVersion } from "./media-url";
 import type {
+  ArchivedCombination,
   ArchivedFilter,
   ClosetAnalyticsReport,
   CpwGarmentMetric,
   DailyForecastSummary,
   DayMode,
+  FocusedOutfitResolution,
   Garment,
+  InventoryStatus,
+  LaundryState,
   LookbookRenderMeta,
   OrphanDiagnosisItem,
   OrphanRescueSuggestion,
@@ -46,6 +51,12 @@ import type {
 } from "./types";
 
 export { computeTwinKeyFromIds, oklchDeltaE };
+
+function compareSignatureHashAsc(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
 
 export function computeOutfitHash(slots: OutfitSlots): string {
   const key = [
@@ -696,27 +707,7 @@ export function scoreOutfitCandidate(
   };
 }
 
-/**
- * Reconstruct exact OutfitSlots from a pre-baked LookbookEntry (substituting a clean visual twin
- * if a white shirt/tee in the lookbook is currently in the hamper!).
- */
-function reconstructSlotsFromLookbook(
-  lb: LookbookEntry,
-  eligibleById: Map<string, Garment>,
-  eligiblePool: Garment[],
-  twinMap?: Map<string, string>
-): OutfitSlots | null {
-  const resolved: Garment[] = [];
-  for (const rawId of lb.garmentIds) {
-    let g = eligibleById.get(rawId);
-    if (!g) {
-      // Check if an identical clean visual twin is available in the pool
-      g = eligiblePool.find((cand) => areVisualTwins(rawId, cand.id, twinMap));
-    }
-    if (!g) return null;
-    resolved.push(g);
-  }
-
+function assignSlotsFromResolvedGarments(resolved: Garment[]): OutfitSlots | null {
   const trousers = resolved.find((g) => isBottomGarment(g)) || null;
   const onePiece = resolved.find((g) => g.category === "dress_jumpsuit") || null;
   const footwear = resolved.find((g) => g.category === "footwear");
@@ -767,6 +758,30 @@ function reconstructSlotsFromLookbook(
   return { baseTop, midLayer, blazer, outerwear, trousers, footwear };
 }
 
+/**
+ * Reconstruct exact OutfitSlots from a pre-baked LookbookEntry (substituting a clean visual twin
+ * if a white shirt/tee in the lookbook is currently in the hamper!).
+ */
+function reconstructSlotsFromLookbook(
+  lb: LookbookEntry,
+  eligibleById: Map<string, Garment>,
+  eligiblePool: Garment[],
+  twinMap?: Map<string, string>
+): OutfitSlots | null {
+  const resolved: Garment[] = [];
+  for (const rawId of lb.garmentIds) {
+    let g = eligibleById.get(rawId);
+    if (!g) {
+      // Check if an identical clean visual twin is available in the pool
+      g = eligiblePool.find((cand) => areVisualTwins(rawId, cand.id, twinMap));
+    }
+    if (!g) return null;
+    resolved.push(g);
+  }
+
+  return assignSlotsFromResolvedGarments(resolved);
+}
+
 export function generateRankedOutfits(
   allGarments: Garment[],
   mode: DayMode,
@@ -780,6 +795,13 @@ export function generateRankedOutfits(
     archivedFilter?: ArchivedFilter;
     overrideWishlist?: boolean;
     allowPinFallback?: boolean;
+    inspectHash?: string;
+    onInspectHash?: (hit: {
+      outfit: ScoredOutfit;
+      inResult: boolean;
+      reason: "in_board" | "diversity_skipped" | "outside_top_limit";
+      totalScoredRank: number;
+    } | null) => void;
   } = {}
 ): ScoredOutfit[] {
   const cfg = loadConfig();
@@ -1011,22 +1033,38 @@ export function generateRankedOutfits(
       const bHas = b.lookbookImage ? 1 : 0;
       if (aHas !== bHas) return bHas - aHas;
     }
-    return b.totalScore - a.totalScore;
+    const scoreDiff = b.totalScore - a.totalScore;
+    if (scoreDiff !== 0) return scoreDiff;
+    const aExact = a.lookbookMatchType === "exact" ? 1 : 0;
+    const bExact = b.lookbookMatchType === "exact" ? 1 : 0;
+    if (aExact !== bExact) return bExact - aExact;
+    return compareSignatureHashAsc(a.signatureHash, b.signatureHash);
   });
 
   const diverse: ScoredOutfit[] = [];
   const usedTopTr = new Map<string, number>();
   const usedLookbooks = new Set<string>();
+  let skippedInspectByDiversity = false;
 
   for (const item of scored) {
     if (diverse.length >= limit) break;
     // Never show the exact same lookbook photo twice in the same list!
-    if (item.lookbookImage && usedLookbooks.has(item.lookbookImage)) continue;
+    if (item.lookbookImage && usedLookbooks.has(item.lookbookImage)) {
+      if (options.inspectHash && item.signatureHash === options.inspectHash) {
+        skippedInspectByDiversity = true;
+      }
+      continue;
+    }
 
     const focalKey = item.slots.blazer?.id || item.slots.midLayer?.id || item.slots.outerwear?.id || "solo";
     const bottomKey = item.slots.trousers ? item.slots.trousers.id : `1p:${item.slots.baseTop.id}`;
     const topTrKey = `${item.slots.baseTop.colorFamily}::${bottomKey}::${focalKey}`;
-    if ((usedTopTr.get(topTrKey) || 0) >= 1 && lockedSet.size === 0) continue;
+    if ((usedTopTr.get(topTrKey) || 0) >= 1 && lockedSet.size === 0) {
+      if (options.inspectHash && item.signatureHash === options.inspectHash) {
+        skippedInspectByDiversity = true;
+      }
+      continue;
+    }
 
     diverse.push(item);
     if (item.lookbookImage) usedLookbooks.add(item.lookbookImage);
@@ -1036,7 +1074,12 @@ export function generateRankedOutfits(
   if (diverse.length < limit) {
     for (const item of scored) {
       if (diverse.length >= limit) break;
-      if (item.lookbookImage && usedLookbooks.has(item.lookbookImage)) continue;
+      if (item.lookbookImage && usedLookbooks.has(item.lookbookImage)) {
+        if (options.inspectHash && item.signatureHash === options.inspectHash) {
+          skippedInspectByDiversity = true;
+        }
+        continue;
+      }
       if (!diverse.some((d) => d.signatureHash === item.signatureHash)) {
         diverse.push(item);
         if (item.lookbookImage) usedLookbooks.add(item.lookbookImage);
@@ -1048,7 +1091,474 @@ export function generateRankedOutfits(
     return generateRankedOutfits(allGarments, "casual_weekend", weather, affinityMap, lookbooks, options);
   }
 
+  if (options.inspectHash && options.onInspectHash) {
+    const totalIdx = scored.findIndex((s) => s.signatureHash === options.inspectHash);
+    if (totalIdx < 0) {
+      options.onInspectHash(null);
+    } else if (diverse.some((d) => d.signatureHash === options.inspectHash)) {
+      options.onInspectHash({
+        outfit: scored[totalIdx],
+        inResult: true,
+        reason: "in_board",
+        totalScoredRank: totalIdx + 1,
+      });
+    } else {
+      options.onInspectHash({
+        outfit: scored[totalIdx],
+        inResult: false,
+        reason: skippedInspectByDiversity ? "diversity_skipped" : "outside_top_limit",
+        totalScoredRank: totalIdx + 1,
+      });
+    }
+  }
+
   return diverse;
+}
+
+export interface KnownOutfitComboRef {
+  signatureHash: string | null;
+  garmentIds: string[];
+  title?: string;
+  dayMode?: DayMode;
+  filePath?: string | null;
+  createdAt?: string | null;
+}
+
+const MODE_PROBE_ORDER: DayMode[] = [
+  "office_smart",
+  "casual_weekend",
+  "sharp_tailoring",
+  "evening_drinks",
+  "zero_iron_rush",
+];
+
+function isBlockingLaundryForMode(garment: Garment, mode: DayMode): boolean {
+  if (
+    garment.laundryState === "in_hamper" ||
+    garment.laundryState === "hang_drying" ||
+    garment.laundryState === "dry_clean_queue" ||
+    garment.laundryState === "airing_rest"
+  ) {
+    return true;
+  }
+  return mode === "zero_iron_rush" && garment.laundryState === "needs_ironing";
+}
+
+/**
+ * Resolves an explicit `?outfit=<signatureHash>` link that did not appear in the
+ * current Top-N `todayOutfits` board (ranking overflow, diversity skip, archive,
+ * laundry state, scope toggle, pin mismatch, or mode/weather veto).
+ */
+export function resolveFocusedOutfit(
+  focusHash: string,
+  todayOutfits: ScoredOutfit[],
+  allGarments: Garment[],
+  mode: DayMode,
+  weather: DailyForecastSummary,
+  affinityMap: Map<string, number>,
+  lookbooks: LookbookEntry[],
+  archivedCombinations: ArchivedCombination[],
+  archivedFilter: ArchivedFilter,
+  options: {
+    limit?: number;
+    lockedIds?: string[];
+    knownCombos?: KnownOutfitComboRef[];
+    overrideWishlist?: boolean;
+  } = {}
+): FocusedOutfitResolution {
+  if (todayOutfits.some((o) => o.signatureHash === focusHash)) {
+    return { signatureHash: focusHash, status: "in_board", outfit: null };
+  }
+
+  const arch = archivedCombinations.find((a) => a.signatureHash === focusHash);
+  if (arch) {
+    return {
+      signatureHash: focusHash,
+      status: "archived",
+      outfit: null,
+      title: arch.title || undefined,
+      lookbookImage: arch.lookbookImage || null,
+      reason: arch.reason
+        ? `This outfit is in your Archived Queue (${arch.reason}).`
+        : "This outfit is in your Archived Queue.",
+    };
+  }
+  if (archivedFilter.hashes.has(focusHash)) {
+    return {
+      signatureHash: focusHash,
+      status: "archived",
+      outfit: null,
+      reason: "This outfit is in your Archived Queue.",
+    };
+  }
+
+  const allById = new Map(allGarments.map((g) => [g.id, g]));
+  const twinMap = buildTwinCanonicalMap(allGarments);
+  const cfg = loadConfig();
+  const lockedIds = options.lockedIds || [];
+  const lockedSet = new Set(lockedIds);
+  const limit = options.limit ?? 75;
+  const allowWishlist = options.overrideWishlist ?? cfg.features.wishlistPreview;
+
+  const combinedRefs: KnownOutfitComboRef[] = [
+    ...lookbooks.map((lb) => ({
+      signatureHash: lb.signatureHash,
+      garmentIds: lb.garmentIds,
+      title: lb.title,
+      filePath: lb.filePath,
+      createdAt: lb.createdAt ?? null,
+    })),
+    ...(options.knownCombos || []),
+  ];
+
+  let known: KnownOutfitComboRef | null = null;
+  for (const entry of combinedRefs) {
+    if (entry.signatureHash === focusHash) {
+      known = entry;
+      break;
+    }
+    if (!entry.signatureHash && entry.garmentIds.length > 0) {
+      const resolvedForHash = entry.garmentIds
+        .map((id) => allById.get(id))
+        .filter((g): g is Garment => Boolean(g));
+      if (resolvedForHash.length === entry.garmentIds.length) {
+        const candidateSlots = assignSlotsFromResolvedGarments(resolvedForHash);
+        if (candidateSlots && computeOutfitHash(candidateSlots) === focusHash) {
+          known = entry;
+          break;
+        }
+      }
+    }
+  }
+
+  if (known) {
+    const verifiedLb = known.filePath
+      ? null
+      : findVerifiedLookbook(known.garmentIds, focusHash, lookbooks, twinMap);
+    const knownLookbookImage = known.filePath || verifiedLb?.entry.filePath || null;
+    const knownLookbookVersion = known.filePath
+      ? toMediaVersion(known.createdAt)
+      : verifiedLb?.entry.version || null;
+
+    if (isOutfitArchived(focusHash, known.garmentIds, archivedFilter, twinMap)) {
+      return {
+        signatureHash: focusHash,
+        status: "archived",
+        outfit: null,
+        title: known.title || undefined,
+        lookbookImage: knownLookbookImage,
+        lookbookVersion: knownLookbookVersion,
+        reason: "Matches a twin combination in your Archived Queue.",
+      };
+    }
+
+    const resolved: Garment[] = [];
+    let missingAny = known.garmentIds.length === 0;
+    for (const gid of known.garmentIds) {
+      const found = allById.get(gid);
+      if (!found) {
+        missingAny = true;
+        break;
+      }
+      resolved.push(found);
+    }
+    if (missingAny) {
+      return {
+        signatureHash: focusHash,
+        status: "not_found",
+        outfit: null,
+        title: known.title || undefined,
+        lookbookImage: knownLookbookImage,
+        lookbookVersion: knownLookbookVersion,
+        reason: "One or more garments in this outfit are no longer in your closet.",
+      };
+    }
+
+    const blockingLaundry = resolved.filter((g) => isBlockingLaundryForMode(g, mode));
+    if (blockingLaundry.length > 0) {
+      const blockingGarments: Array<{
+        id: string;
+        name: string;
+        laundryState: LaundryState;
+        status: InventoryStatus;
+      }> = blockingLaundry.map((g) => ({
+        id: g.id,
+        name: g.name,
+        laundryState: g.laundryState,
+        status: g.status,
+      }));
+      return {
+        signatureHash: focusHash,
+        status: "in_laundry",
+        outfit: null,
+        title: known.title || undefined,
+        lookbookImage: knownLookbookImage,
+        lookbookVersion: knownLookbookVersion,
+        blockingGarments,
+        reason: `Currently unavailable: ${blockingLaundry
+          .map((g) => `${g.name} (${g.laundryState.replace(/_/g, " ")})`)
+          .join(", ")}.`,
+      };
+    }
+
+    const blockingScope = resolved.filter(
+      (g) =>
+        g.category === "accessory" ||
+        (g.status === "incoming" && !cfg.features.includeIncomingOrders) ||
+        (g.status === "wishlist" && !allowWishlist)
+    );
+    if (blockingScope.length > 0) {
+      const blockingGarments = blockingScope.map((g) => ({
+        id: g.id,
+        name: g.name,
+        laundryState: g.laundryState,
+        status: g.status,
+      }));
+      return {
+        signatureHash: focusHash,
+        status: "inactive_scope",
+        outfit: null,
+        title: known.title || undefined,
+        lookbookImage: knownLookbookImage,
+        lookbookVersion: knownLookbookVersion,
+        blockingGarments,
+        reason: `Hidden by active SCOPE filters (${blockingScope
+          .map((g) => `${g.name}: ${g.status}`)
+          .join(", ")}).`,
+      };
+    }
+
+    if (lockedIds.length > 0 && lockedIds.some((id) => !known!.garmentIds.includes(id))) {
+      return {
+        signatureHash: focusHash,
+        status: "pin_mismatch",
+        outfit: null,
+        title: known.title || undefined,
+        lookbookImage: knownLookbookImage,
+        lookbookVersion: knownLookbookVersion,
+        reason: "Excluded by your currently pinned garment filter.",
+      };
+    }
+
+    const slots = assignSlotsFromResolvedGarments(resolved);
+    if (!slots) {
+      return {
+        signatureHash: focusHash,
+        status: "not_found",
+        outfit: null,
+        title: known.title || undefined,
+        lookbookImage: knownLookbookImage,
+        lookbookVersion: knownLookbookVersion,
+        reason: "This outfit could not be reconstructed from current garment categories.",
+      };
+    }
+
+    const archiveSignals =
+      cfg.tasteProfile?.includeArchiveSignals !== false
+        ? computeArchiveTasteSignals(allGarments, archivedCombinations)
+        : undefined;
+    const allowPinFallback = lockedSet.size > 0;
+    const failsZeroIronCare =
+      mode === "zero_iron_rush" && resolved.some((g) => g.careLevel === "needs_iron");
+    const scored = failsZeroIronCare
+      ? null
+      : scoreOutfitCandidate(
+          slots,
+          mode,
+          weather,
+          affinityMap,
+          lookbooks,
+          lockedSet,
+          archiveSignals,
+          twinMap,
+          allowPinFallback && lockedSet.has(slots.footwear.id)
+        );
+
+    if (!scored) {
+      const candidateModes = Array.from(
+        new Set([known.dayMode, ...MODE_PROBE_ORDER].filter((m): m is DayMode => Boolean(m && m !== mode)))
+      );
+      let suggestedMode: DayMode | undefined;
+      for (const probeMode of candidateModes) {
+        const probeIronBlocked =
+          probeMode === "zero_iron_rush" &&
+          resolved.some((g) => g.laundryState === "needs_ironing" || g.careLevel === "needs_iron");
+        if (probeIronBlocked) continue;
+        if (
+          scoreOutfitCandidate(
+            slots,
+            probeMode,
+            weather,
+            affinityMap,
+            lookbooks,
+            new Set(),
+            archiveSignals,
+            twinMap,
+            false
+          ) !== null
+        ) {
+          suggestedMode = probeMode;
+          break;
+        }
+      }
+
+      return {
+        signatureHash: focusHash,
+        status: "mode_or_weather_veto",
+        outfit: null,
+        title: known.title || formatOutfitPlusTitle(slots),
+        lookbookImage: knownLookbookImage,
+        lookbookVersion: knownLookbookVersion,
+        ...(suggestedMode ? { suggestedMode } : {}),
+        reason: suggestedMode
+          ? `Filtered by current mode or weather rules — available under ${suggestedMode.replace(/_/g, " ").toUpperCase()}.`
+          : "Filtered out by current mode or weather rules (rain suede shield, formality, or warmth).",
+      };
+    }
+
+    let inspected: {
+      outfit: ScoredOutfit;
+      inResult: boolean;
+      reason: "in_board" | "diversity_skipped" | "outside_top_limit";
+      totalScoredRank: number;
+    } | null = null;
+    generateRankedOutfits(allGarments, mode, weather, affinityMap, lookbooks, {
+      limit,
+      lockedIds,
+      archivedFilter,
+      overrideWishlist: options.overrideWishlist,
+      allowPinFallback,
+      inspectHash: focusHash,
+      onInspectHash: (hit) => {
+        inspected = hit;
+      },
+    });
+    const hit = inspected as {
+      outfit: ScoredOutfit;
+      inResult: boolean;
+      reason: "in_board" | "diversity_skipped" | "outside_top_limit";
+      totalScoredRank: number;
+    } | null;
+
+    if (hit) {
+      if (hit.reason === "in_board") {
+        return { signatureHash: focusHash, status: "in_board", outfit: null };
+      }
+      return {
+        signatureHash: focusHash,
+        status: hit.reason,
+        outfit: hit.outfit,
+        totalScoredRank: hit.totalScoredRank,
+        reason:
+          hit.reason === "diversity_skipped"
+            ? "Skipped by the board's diversity/duplicate-photo filter."
+            : `Ranked #${hit.totalScoredRank} (outside Top ${limit} board).`,
+      };
+    }
+
+    return {
+      signatureHash: focusHash,
+      status: "outside_top_limit",
+      outfit: scored,
+      reason: `Ranked outside the Top ${limit} board for this mode.`,
+    };
+  }
+
+  let combHit: {
+    outfit: ScoredOutfit;
+    inResult: boolean;
+    reason: "in_board" | "diversity_skipped" | "outside_top_limit";
+    totalScoredRank: number;
+  } | null = null;
+  generateRankedOutfits(allGarments, mode, weather, affinityMap, lookbooks, {
+    limit,
+    lockedIds,
+    archivedFilter,
+    overrideWishlist: options.overrideWishlist,
+    allowPinFallback: lockedIds.length > 0,
+    inspectHash: focusHash,
+    onInspectHash: (hit) => {
+      combHit = hit;
+    },
+  });
+  const directCombHit = combHit as {
+    outfit: ScoredOutfit;
+    inResult: boolean;
+    reason: "in_board" | "diversity_skipped" | "outside_top_limit";
+    totalScoredRank: number;
+  } | null;
+  if (directCombHit) {
+    if (directCombHit.inResult) {
+      return { signatureHash: focusHash, status: "in_board", outfit: null };
+    }
+    return {
+      signatureHash: focusHash,
+      status: directCombHit.reason,
+      outfit: directCombHit.outfit,
+      totalScoredRank: directCombHit.totalScoredRank,
+      reason:
+        directCombHit.reason === "diversity_skipped"
+          ? "Skipped by the board's diversity/duplicate-photo filter."
+          : `Ranked #${directCombHit.totalScoredRank} (outside Top ${limit} board).`,
+    };
+  }
+
+  if (lockedIds.length > 0) {
+    let unpinnedHit: { outfit: ScoredOutfit } | null = null;
+    generateRankedOutfits(allGarments, mode, weather, affinityMap, lookbooks, {
+      limit,
+      lockedIds: [],
+      archivedFilter,
+      overrideWishlist: options.overrideWishlist,
+      allowPinFallback: false,
+      inspectHash: focusHash,
+      onInspectHash: (hit) => {
+        unpinnedHit = hit;
+      },
+    });
+    const matchedUnpinned = unpinnedHit as { outfit: ScoredOutfit } | null;
+    if (matchedUnpinned) {
+      return {
+        signatureHash: focusHash,
+        status: "pin_mismatch",
+        outfit: null,
+        title: formatOutfitPlusTitle(matchedUnpinned.outfit.slots),
+        reason: "Excluded by your currently pinned garment filter.",
+      };
+    }
+  }
+
+  if (archivedFilter.twinKeys.size > 0) {
+    let unarchivedHit: { outfit: ScoredOutfit } | null = null;
+    generateRankedOutfits(allGarments, mode, weather, affinityMap, lookbooks, {
+      limit,
+      lockedIds: [],
+      archivedFilter: undefined,
+      overrideWishlist: options.overrideWishlist,
+      allowPinFallback: false,
+      inspectHash: focusHash,
+      onInspectHash: (hit) => {
+        unarchivedHit = hit;
+      },
+    });
+    const matchedUnarchived = unarchivedHit as { outfit: ScoredOutfit } | null;
+    if (matchedUnarchived) {
+      return {
+        signatureHash: focusHash,
+        status: "archived",
+        outfit: null,
+        title: formatOutfitPlusTitle(matchedUnarchived.outfit.slots),
+        reason: "Matches a twin combination in your Archived Queue.",
+      };
+    }
+  }
+
+  return {
+    signatureHash: focusHash,
+    status: "not_found",
+    outfit: null,
+    reason: "This outfit link could not be found in your current wardrobe.",
+  };
 }
 
 export function solveFiveDayWeek(
@@ -1222,7 +1732,13 @@ export function packTripCapsule(
       const reuseB = b.garmentIds.filter((id) => usedIds.has(id)).length * 4.5;
       const nonIronA = a.slots.baseTop.careLevel === "non_iron" ? 3 : 0;
       const nonIronB = b.slots.baseTop.careLevel === "non_iron" ? 3 : 0;
-      return b.totalScore + lbB + reuseB + nonIronB - (a.totalScore + lbA + reuseA + nonIronA);
+      const scoreDiff =
+        b.totalScore + lbB + reuseB + nonIronB - (a.totalScore + lbA + reuseA + nonIronA);
+      if (scoreDiff !== 0) return scoreDiff;
+      const aExact = a.lookbookMatchType === "exact" ? 1 : 0;
+      const bExact = b.lookbookMatchType === "exact" ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return compareSignatureHashAsc(a.signatureHash, b.signatureHash);
     });
 
     const pick = ranked[0];

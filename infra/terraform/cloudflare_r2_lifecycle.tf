@@ -16,6 +16,13 @@ resource "cloudflare_r2_bucket_lifecycle" "heimdall_daily_backups" {
   bucket_name  = var.r2_bucket_name
   jurisdiction = var.r2_jurisdiction
 
+  lifecycle {
+    precondition {
+      condition     = var.env_name == "prod"
+      error_message = "Bucket-wide R2 lifecycle rules are owned exclusively by prod; UAT must keep manage_r2_lifecycle = false."
+    }
+  }
+
   rules = [
     {
       id      = "heimdall-expire-rolling-daily-backups"

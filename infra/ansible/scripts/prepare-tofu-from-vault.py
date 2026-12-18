@@ -51,8 +51,25 @@ def find_ansible_bin(name: str) -> str:
     raise RuntimeError(f"{name} binary not found in PATH.")
 
 
-def unwrap_vault_value(val: Any, vault_bin: str, vault_pass: pathlib.Path) -> str:
-    """Unwrap plain strings or `{'__ansible_vault': '$ANSIBLE_VAULT;...'}` dicts via `ansible-vault decrypt`."""
+def build_vault_lib(vault_pass: pathlib.Path) -> Any | None:
+    """Load Ansible's VaultLib once for fast in-process decryption when `ansible` is importable."""
+    try:
+        from ansible.parsing.vault import VaultLib, VaultSecret
+    except Exception:
+        return None
+    secret_bytes = vault_pass.read_bytes().rstrip(b"\r\n")
+    if not secret_bytes:
+        raise RuntimeError(f"Vault password file is empty: {vault_pass}")
+    return VaultLib([("default", VaultSecret(secret_bytes))])
+
+
+def unwrap_vault_value(
+    val: Any,
+    vault_bin: str | None,
+    vault_pass: pathlib.Path,
+    vault_lib: Any | None = None,
+) -> str:
+    """Unwrap plain strings or `{'__ansible_vault': '$ANSIBLE_VAULT;...'}` dicts via VaultLib or `ansible-vault decrypt`."""
     if val is None:
         return ""
     ciphertext: str | None = None
@@ -62,9 +79,13 @@ def unwrap_vault_value(val: Any, vault_bin: str, vault_pass: pathlib.Path) -> st
         ciphertext = val
 
     if ciphertext is not None:
+        if vault_lib is not None:
+            decrypted = vault_lib.decrypt(ciphertext.strip().encode("utf-8"))
+            return decrypted.decode("utf-8") if isinstance(decrypted, bytes) else str(decrypted)
+        resolved_vault_bin = vault_bin or find_ansible_bin("ansible-vault")
         dec = subprocess.run(
             [
-                vault_bin,
+                resolved_vault_bin,
                 "decrypt",
                 "--vault-password-file",
                 str(vault_pass),
@@ -91,7 +112,8 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path, env_name: str)
         return 1
 
     inv_bin = find_ansible_bin("ansible-inventory")
-    vault_bin = find_ansible_bin("ansible-vault")
+    vault_lib = build_vault_lib(vault_pass)
+    vault_bin = None if vault_lib is not None else find_ansible_bin("ansible-vault")
     proc = subprocess.run(
         [
             inv_bin,
@@ -111,7 +133,7 @@ def emit_config(ansible_dir: pathlib.Path, shm_dir: pathlib.Path, env_name: str)
     def get_str(key: str, default: str = "") -> str:
         if key not in raw_hostvars or raw_hostvars[key] is None:
             return default
-        return unwrap_vault_value(raw_hostvars[key], vault_bin, vault_pass).strip()
+        return unwrap_vault_value(raw_hostvars[key], vault_bin, vault_pass, vault_lib=vault_lib).strip()
 
     required = [
         "cloudflare_account_id",

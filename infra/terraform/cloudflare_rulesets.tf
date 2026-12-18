@@ -14,6 +14,13 @@ resource "cloudflare_ruleset" "heimdall_cache_bypass" {
   kind        = "zone"
   phase       = "http_request_cache_settings"
 
+  lifecycle {
+    precondition {
+      condition     = var.env_name == "prod"
+      error_message = "Zone-singleton Cloudflare cache rulesets are owned exclusively by prod; UAT must keep enable_cache_bypass_ruleset = false."
+    }
+  }
+
   rules = [
     {
       ref         = "heimdall_bypass_api_cache"
@@ -36,6 +43,13 @@ resource "cloudflare_ruleset" "heimdall_auth_ratelimit" {
   description = "Rate-limit brute-force attempts on ${var.hostname}/api/auth/*"
   kind        = "zone"
   phase       = "http_ratelimit"
+
+  lifecycle {
+    precondition {
+      condition     = var.env_name == "prod"
+      error_message = "Zone-singleton Cloudflare auth rate-limit rulesets are owned exclusively by prod; UAT must keep enable_auth_ratelimit = false."
+    }
+  }
 
   rules = [
     {

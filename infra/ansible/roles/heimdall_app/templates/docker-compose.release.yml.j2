@@ -1,10 +1,12 @@
 # Managed by Ansible (Heimdall heimdall_app — zero .env files)
 # Pins non-root host UID:GID, optional observability network, and (when enabled) immutable GHCR image tags.
+{% set web_tag = web_release_tag | default(release_tag | default('main'), true) %}
+{% set worker_tag = worker_release_tag | default(release_tag | default('main'), true) %}
 services:
   heimdall:
 {% if deploy_use_ghcr_images | default(true) | bool %}
-    image: "{{ ghcr_registry | default('ghcr.io') }}/{{ ghcr_namespace | default('scientificx') }}/heimdall:{{ release_tag | default('main') }}"
-    pull_policy: always
+    image: "{{ ghcr_registry | default('ghcr.io') }}/{{ ghcr_namespace | default('scientificx') }}/heimdall:{{ web_tag }}"
+    pull_policy: {{ 'always' if web_tag in ['main', 'latest'] else 'missing' }}
 {% endif %}
     user: "{{ heimdall_container_uid }}:{{ heimdall_container_gid }}"
 {% if manage_opensearch | default(true) | bool %}
@@ -17,8 +19,8 @@ services:
 {% if deploy_use_ghcr_images | default(true) | bool %}
 
   enrichment-worker:
-    image: "{{ ghcr_registry | default('ghcr.io') }}/{{ ghcr_namespace | default('scientificx') }}/heimdall-enrichment-worker:{{ release_tag | default('main') }}"
-    pull_policy: always
+    image: "{{ ghcr_registry | default('ghcr.io') }}/{{ ghcr_namespace | default('scientificx') }}/heimdall-enrichment-worker:{{ worker_tag }}"
+    pull_policy: {{ 'always' if worker_tag in ['main', 'latest'] else 'missing' }}
 {% endif %}
 {% if manage_opensearch | default(true) | bool %}
 

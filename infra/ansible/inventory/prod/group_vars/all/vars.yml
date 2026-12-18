@@ -47,6 +47,7 @@ enrichment_vlm_model: "gemini-2.5-flash"
 enrichment_max_zip_mb: 95
 onnx_model_name: "isnet-general-use"
 onnx_model_url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx"
+onnx_model_sha256: "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a"
 onnx_idle_unload_sec: 120
 
 # Shared Image & VLM Gateway (runtime-switchable to "gemini_direct" in /admin)

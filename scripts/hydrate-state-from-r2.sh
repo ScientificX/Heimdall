@@ -98,9 +98,70 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$DATA_DIR" != "/" ]]; then
+  DATA_DIR="${DATA_DIR%/}"
+fi
 REMOTE="${REMOTE%/}"
 PREFIX="${PREFIX#/}"
 PREFIX="${PREFIX%/}"
+
+R2_LOCK_WAIT_SEC="${R2_LOCK_WAIT_SEC:-15}"
+if [[ ! "$R2_LOCK_WAIT_SEC" =~ ^[0-9]+$ ]]; then
+  echo "Error: Invalid R2_LOCK_WAIT_SEC '${R2_LOCK_WAIT_SEC}' (expected non-negative integer)." >&2
+  exit 2
+fi
+
+LOCK_DIR="${DATA_DIR}/.r2-state.lock"
+LOCK_OWNED=0
+STAGING_DIR=""
+
+cleanup() {
+  if [[ -n "${STAGING_DIR:-}" ]]; then
+    rm -rf "$STAGING_DIR"
+  fi
+  if [[ "${LOCK_OWNED:-0}" -eq 1 && -d "${LOCK_DIR:-}" ]]; then
+    local owner_pid
+    owner_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+    if [[ "$owner_pid" == "$$" ]]; then
+      rm -rf "$LOCK_DIR"
+    fi
+    LOCK_OWNED=0
+  fi
+}
+
+acquire_r2_lock() {
+  mkdir -p "$DATA_DIR"
+  local waited=0
+  local holder_pid=""
+  while true; do
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "${LOCK_DIR}/pid"
+      LOCK_OWNED=1
+      return 0
+    fi
+
+    holder_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+    if [[ -z "$holder_pid" && -d "$LOCK_DIR" ]]; then
+      sleep 1
+      holder_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+    fi
+
+    if [[ "$holder_pid" =~ ^[0-9]+$ ]] && kill -0 "$holder_pid" 2>/dev/null; then
+      if [[ "$waited" -ge "$R2_LOCK_WAIT_SEC" ]]; then
+        echo "Error: Another R2 state sync/hydrate is running (PID ${holder_pid})." >&2
+        exit 1
+      fi
+      sleep 1
+      waited=$((waited + 1))
+      continue
+    fi
+
+    if [[ -d "$LOCK_DIR" ]]; then
+      echo "Warning: Removing stale R2 state lock ${LOCK_DIR} (PID ${holder_pid:-unknown})." >&2
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+  done
+}
 
 if [[ ! "$PREFIX" =~ ^[a-z0-9_-]+$ ]]; then
   echo "Error: Invalid --prefix '${PREFIX}' (must match ^[a-z0-9_-]+$)." >&2
@@ -184,11 +245,12 @@ if [[ "$YES" -eq 0 ]]; then
   fi
 fi
 
-STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/heimdall-r2-hydrate.XXXXXX")"
-cleanup() {
-  rm -rf "$STAGING_DIR"
-}
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
+acquire_r2_lock
+
+_TMP_BASE="${TMPDIR:-/tmp}"
+_TMP_BASE="${_TMP_BASE%/}"
+STAGING_DIR="$(mktemp -d "${_TMP_BASE}/heimdall-r2-hydrate.XXXXXX")"
 
 echo "[1/5] Downloading multi-tenant state from ${SOURCE_URI}..."
 RCLONE_COPY_ARGS=(
@@ -199,6 +261,7 @@ RCLONE_COPY_ARGS=(
   --fast-list
   --stats-one-line
   --stats 5s
+  --exclude "/backups/**"
 )
 if [[ "$INCLUDE_MEDIA" -eq 0 ]]; then
   RCLONE_COPY_ARGS+=(--exclude "/users/*/media/**")
@@ -255,18 +318,50 @@ if [[ "${#TENANT_SLUGS[@]}" -eq 0 ]]; then
   exit 1
 fi
 
+STATE_FILES=(
+  "config.json"
+  "seed_catalog.json"
+  "bake_queue.json"
+  "antigravity_jobs.json"
+  "enrichment_jobs.json"
+  "triptych_jobs.json"
+  "retag_queue.json"
+)
+
 echo "[3/5] Creating pre-hydrate local safety backup (if existing DBs exist)..."
-if [[ "$SKIP_PREBACKUP" -eq 0 && ( -f "${DATA_DIR}/system/users.db" || -d "${DATA_DIR}/users" ) ]]; then
-  PREBACKUP_DIR="${TMPDIR:-/tmp}/heimdall-pre-hydrate-$(date -u +%Y%m%dT%H%M%SZ)"
-  mkdir -p "$PREBACKUP_DIR"
+if [[ "$SKIP_PREBACKUP" -eq 0 && ( -f "${DATA_DIR}/system/users.db" || -f "${DATA_DIR}/system/jobs.db" || -d "${DATA_DIR}/users" ) ]]; then
+  PREBACKUP_DIR="$(mktemp -d "${_TMP_BASE}/heimdall-pre-hydrate-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
   chmod 700 "$PREBACKUP_DIR"
   if [[ -d "${DATA_DIR}/system" ]]; then
     mkdir -p "${PREBACKUP_DIR}/system"
-    cp -R "${DATA_DIR}/system/." "${PREBACKUP_DIR}/system/"
+    for sysfile in "users.db" "users.db-wal" "users.db-shm" "jobs.db" "jobs.db-wal" "jobs.db-shm" "global_config.json"; do
+      if [[ -f "${DATA_DIR}/system/${sysfile}" ]]; then
+        cp -p "${DATA_DIR}/system/${sysfile}" "${PREBACKUP_DIR}/system/${sysfile}"
+      fi
+    done
   fi
   if [[ -d "${DATA_DIR}/users" ]]; then
     mkdir -p "${PREBACKUP_DIR}/users"
-    cp -R "${DATA_DIR}/users/." "${PREBACKUP_DIR}/users/"
+    for udir in "${DATA_DIR}/users"/*; do
+      [[ -d "$udir" ]] || continue
+      uslug="$(basename "$udir")"
+      [[ "$uslug" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || continue
+      ubackup="${PREBACKUP_DIR}/users/${uslug}"
+      for ufile in "wardrobe.db" "wardrobe.db-wal" "wardrobe.db-shm" "${STATE_FILES[@]}"; do
+        if [[ -f "${udir}/${ufile}" ]]; then
+          mkdir -p "$ubackup"
+          cp -p "${udir}/${ufile}" "${ubackup}/${ufile}"
+        fi
+      done
+      if [[ "$INCLUDE_MEDIA" -eq 1 ]]; then
+        for mdir in "reference" "garments" "lookbooks"; do
+          if [[ -d "${udir}/${mdir}" ]]; then
+            mkdir -p "${ubackup}/${mdir}"
+            cp -R "${udir}/${mdir}/." "${ubackup}/${mdir}/"
+          fi
+        done
+      fi
+    done
   fi
   echo "    Local safety backup saved to: ${PREBACKUP_DIR}"
 fi
@@ -288,16 +383,6 @@ if [[ -f "${STAGING_DIR}/system/global_config.json" ]]; then
     cp -p "${STAGING_DIR}/system/global_config.json" "${DATA_DIR}/system/global_config.json"
   fi
 fi
-
-STATE_FILES=(
-  "config.json"
-  "seed_catalog.json"
-  "bake_queue.json"
-  "antigravity_jobs.json"
-  "enrichment_jobs.json"
-  "triptych_jobs.json"
-  "retag_queue.json"
-)
 
 for slug in "${TENANT_SLUGS[@]}"; do
   target_user_dir="${DATA_DIR}/users/${slug}"

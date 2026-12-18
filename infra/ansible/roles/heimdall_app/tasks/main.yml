@@ -66,8 +66,22 @@
     password: "{{ (vault_ghcr_read_token | string) if ((vault_ghcr_read_token | default('') | string | length) > 0) else (ci_ghcr_token | string) }}"
     state: present
 
+- name: Inspect running heimdall container effective UID (detect legacy UID 0 upgrade)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if [ "$(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' heimdall 2>/dev/null || true)" = "true" ]; then
+      docker exec heimdall id -u 2>/dev/null || echo "0"
+    else
+      echo "none"
+    fi
+  args:
+    executable: /bin/bash
+  register: running_heimdall_uid
+  changed_when: false
+
 - name: Reclaim any legacy root-owned files under {{ heimdall_data_dir | default('/opt/heimdall/data') }} (preserving system/cloudflared)
   become: true
+  when: (running_heimdall_uid.stdout | trim) not in [heimdall_container_uid | string] or (force_reclaim_data | default(false) | bool)
   ansible.builtin.shell: |
     set -euo pipefail
     DATA_DIR="{{ heimdall_data_dir | default('/opt/heimdall/data') }}"
@@ -111,10 +125,17 @@
     chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
   changed_when: true
 
+- name: Check whether ONNX segmentation model ({{ onnx_model_name | default('isnet-general-use') }}.onnx) is already present
+  ansible.builtin.stat:
+    path: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/models/{{ onnx_model_name | default('isnet-general-use') }}.onnx"
+  register: onnx_model_stat
+
 - name: Pre-warm ONNX segmentation model ({{ onnx_model_name | default('isnet-general-use') }}.onnx) for air-gapped worker
+  when: not onnx_model_stat.stat.exists
   ansible.builtin.get_url:
     url: "{{ onnx_model_url | default('https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx') }}"
     dest: "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/models/{{ onnx_model_name | default('isnet-general-use') }}.onnx"
+    checksum: "{{ ('sha256:' ~ onnx_model_sha256) if ((onnx_model_sha256 | default('') | string | length) > 0) else omit }}"
     mode: "0644"
     timeout: 180
 
@@ -138,19 +159,6 @@
         src: docker-compose.release.yml.j2
         dest: "{{ heimdall_root | default('/opt/heimdall') }}/docker-compose.release.yml"
         mode: "0644"
-
-    - name: Inspect running heimdall container effective UID (detect legacy UID 0 upgrade)
-      ansible.builtin.shell: |
-        set -euo pipefail
-        if [ "$(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' heimdall 2>/dev/null || true)" = "true" ]; then
-          docker exec heimdall id -u 2>/dev/null || echo "0"
-        else
-          echo "none"
-        fi
-      args:
-        executable: /bin/bash
-      register: running_heimdall_uid
-      changed_when: false
 
     - name: Pre-pull GHCR images before one-time UID transition stop
       when:
@@ -225,7 +233,7 @@
           -f docker-compose.yml
           -f docker-compose.prod.yml
           -f docker-compose.release.yml
-          up -d --pull always --no-build --remove-orphans
+          up -d {{ '--pull always ' if (force_pull | default(false) | bool) else '' }}--no-build --remove-orphans
         chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
       changed_when: true
 
@@ -274,6 +282,7 @@
       changed_when: false
 
     - name: Verify host {{ ansible_user }} online SQLite WAL backup (--stage-only) against live non-root container
+      when: verify_wal_backup | default(true) | bool
       ansible.builtin.shell: |
         set -euo pipefail
         if [ -f "{{ heimdall_data_dir | default('/opt/heimdall/data') }}/system/users.db" ]; then
@@ -294,6 +303,21 @@
       retries: 20
       delay: 3
 
+    - name: "Verify internal heimdall -> enrichment-worker:8090 mesh reachability"
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - heimdall
+          - node
+          - -e
+          - "fetch('http://enrichment-worker:8090/health').then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok || !j.ok) { console.error(r.status, j); process.exit(1); } }).catch(e => { console.error(e); process.exit(1); })"
+      register: mesh_health
+      changed_when: false
+      until: mesh_health.rc == 0
+      retries: 5
+      delay: 2
+
     - name: "Health Gate 3/3: Verify public Cloudflare Tunnel HTTPS 200 on https://{{ heimdall_domain | default('heimdall.toesk.uk') }}/login"
       when: verify_public_tunnel | default(true) | bool
       ansible.builtin.uri:
@@ -306,6 +330,28 @@
       delay: 3
 
   rescue:
+    - name: Capture recent container logs for failure diagnosis
+      ansible.builtin.command:
+        cmd: docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=80
+        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
+      register: crash_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Capture failing container state/health/exit-code before rollback
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - "{% raw %}{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}{% endraw %}"
+          - heimdall
+          - heimdall-enrichment-worker
+          - heimdall-cloudflared
+      register: crash_inspect
+      changed_when: false
+      failed_when: false
+
     - name: Restore previous docker-compose.release.yml after failed health check
       when:
         - prev_release_stat.stat.exists
@@ -329,19 +375,12 @@
         chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
       changed_when: true
 
-    - name: Capture recent container logs for failure diagnosis
-      ansible.builtin.command:
-        cmd: docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=60
-        chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
-      register: crash_logs
-      changed_when: false
-      failed_when: false
-
     - name: Fail deployment after automatic rollback
       ansible.builtin.fail:
         msg: >-
           Release '{{ release_tag | default('main') }}' failed post-deploy health gates and was rolled back
-          automatically. Recent Compose logs: {{ crash_logs.stdout | default('') }}
+          automatically. Container states: {{ crash_inspect.stdout | default('') }}
+          Recent Compose logs: {{ crash_logs.stdout | default('') }}
 
 - name: Install nightly 03:30 UTC R2 state backup systemd unit & timer
   become: true
@@ -354,6 +393,7 @@
         owner: root
         group: root
         mode: "0644"
+      register: r2_sync_service_tpl
 
     - name: Render /etc/systemd/system/heimdall-r2-sync.timer
       ansible.builtin.template:
@@ -362,16 +402,61 @@
         owner: root
         group: root
         mode: "0644"
+      register: r2_sync_timer_tpl
 
     - name: Enable and start heimdall-r2-sync.timer
       ansible.builtin.systemd:
         name: heimdall-r2-sync.timer
-        daemon_reload: true
+        daemon_reload: "{{ (r2_sync_service_tpl is changed) or (r2_sync_timer_tpl is changed) }}"
         enabled: true
         state: started
 
-- name: Prune dangling Docker images older than 7 days to keep 4 GB VPS disk lean
-  ansible.builtin.command:
-    cmd: docker image prune -f --filter "until=168h"
+- name: Prune dangling and unreferenced older Heimdall images safely (preserving active & rollback refs)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ROOT_DIR="{{ heimdall_root | default('/opt/heimdall') }}"
+    KEEP_FILE="$(mktemp)"
+    trap 'rm -f "$KEEP_FILE"' EXIT
+
+    {
+      docker ps -a --filter 'name=^/heimdall' --format '{% raw %}{{.Image}}{% endraw %}' 2>/dev/null || true
+      for rel in "${ROOT_DIR}/docker-compose.release.yml" "${ROOT_DIR}/docker-compose.release.prev.yml"; do
+        if [ -f "$rel" ]; then
+          sed -n 's/^[[:space:]]*image:[[:space:]]*["'\'']\{0,1\}\([^"'\''#[:space:]]*\)["'\'']\{0,1\}.*/\1/p' "$rel" || true
+        fi
+      done
+    } | sort -u > "$KEEP_FILE"
+
+    PRUNE_OUT="$(docker image prune -f --filter "until=168h" 2>&1 || true)"
+    printf '%s\n' "$PRUNE_OUT"
+
+    CUTOFF_EPOCH="$(date -u -d '7 days ago' +%s)"
+    REMOVED=0
+    while IFS='|' read -r ref created_at; do
+      [ -n "$ref" ] || continue
+      case "$ref" in
+        *heimdall*|*enrichment-worker*) ;;
+        *) continue ;;
+      esac
+      case "$ref" in
+        *:\<none\>|*\<none\>*) continue ;;
+      esac
+      if grep -qxF "$ref" "$KEEP_FILE"; then
+        continue
+      fi
+      CREATED_TS="$(printf '%s\n' "$created_at" | awk '{if ($3 ~ /^[+-][0-9]{4}$/) print $1 " " $2 " " $3; else print $1 " " $2}')"
+      CREATED_EPOCH="$(date -u -d "${CREATED_TS}" +%s 2>/dev/null || echo 0)"
+      if [ "$CREATED_EPOCH" -gt 0 ] && [ "$CREATED_EPOCH" -lt "$CUTOFF_EPOCH" ]; then
+        if docker rmi "$ref" >/dev/null 2>&1; then
+          REMOVED=$((REMOVED + 1))
+        fi
+      fi
+    done < <(docker images --format '{% raw %}{{.Repository}}:{{.Tag}}|{{.CreatedAt}}{% endraw %}' 2>/dev/null || true)
+
+    echo "REMOVED_IMAGES=${REMOVED}"
+  args:
+    executable: /bin/bash
   register: prune_out
-  changed_when: "'Total reclaimed space: 0B' not in (prune_out.stdout | default(''))"
+  changed_when: >-
+    ('Total reclaimed space: 0B' not in (prune_out.stdout | default(''))) or
+    ('REMOVED_IMAGES=0' not in (prune_out.stdout | default('')))

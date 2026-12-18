@@ -106,3 +106,6 @@
     src: rclone.conf.j2
     dest: "{{ '/root/.config/rclone/rclone.conf' if ansible_user == 'root' else '/home/' ~ ansible_user ~ '/.config/rclone/rclone.conf' }}"
     mode: "0600"
+
+- name: Flush config handlers (restart cloudflared before rollout health gates)
+  ansible.builtin.meta: flush_handlers

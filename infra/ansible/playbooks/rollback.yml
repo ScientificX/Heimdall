@@ -29,11 +29,15 @@
             chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
           changed_when: true
 
-        - name: Hydrate multi-tenant SQLite state from r2:heimdall/backups/daily/{{ restore_from_daily }}
+        - name: Hydrate multi-tenant SQLite state from {{ r2_state_prefix | default('live') }} daily backup {{ restore_from_daily }}
           ansible.builtin.command:
-            cmd: >-
-              {{ heimdall_root | default('/opt/heimdall') }}/scripts/hydrate-state-from-r2.sh
-              --from-daily {{ restore_from_daily }} --yes
+            argv:
+              - "{{ heimdall_root | default('/opt/heimdall') }}/scripts/hydrate-state-from-r2.sh"
+              - "--prefix"
+              - "{{ r2_state_prefix | default('live') }}"
+              - "--from-daily"
+              - "{{ restore_from_daily }}"
+              - "--yes"
             chdir: "{{ heimdall_root | default('/opt/heimdall') }}"
           changed_when: true
 

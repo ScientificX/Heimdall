@@ -85,9 +85,70 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$DATA_DIR" != "/" ]]; then
+  DATA_DIR="${DATA_DIR%/}"
+fi
 REMOTE="${REMOTE%/}"
 PREFIX="${PREFIX#/}"
 PREFIX="${PREFIX%/}"
+
+R2_LOCK_WAIT_SEC="${R2_LOCK_WAIT_SEC:-15}"
+if [[ ! "$R2_LOCK_WAIT_SEC" =~ ^[0-9]+$ ]]; then
+  echo "Error: Invalid R2_LOCK_WAIT_SEC '${R2_LOCK_WAIT_SEC}' (expected non-negative integer)." >&2
+  exit 2
+fi
+
+LOCK_DIR="${DATA_DIR}/.r2-state.lock"
+LOCK_OWNED=0
+STAGING_DIR=""
+
+cleanup() {
+  if [[ -n "${STAGING_DIR:-}" ]]; then
+    rm -rf "$STAGING_DIR"
+  fi
+  if [[ "${LOCK_OWNED:-0}" -eq 1 && -d "${LOCK_DIR:-}" ]]; then
+    local owner_pid
+    owner_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+    if [[ "$owner_pid" == "$$" ]]; then
+      rm -rf "$LOCK_DIR"
+    fi
+    LOCK_OWNED=0
+  fi
+}
+
+acquire_r2_lock() {
+  mkdir -p "$DATA_DIR"
+  local waited=0
+  local holder_pid=""
+  while true; do
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "${LOCK_DIR}/pid"
+      LOCK_OWNED=1
+      return 0
+    fi
+
+    holder_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+    if [[ -z "$holder_pid" && -d "$LOCK_DIR" ]]; then
+      sleep 1
+      holder_pid="$(cat "${LOCK_DIR}/pid" 2>/dev/null || true)"
+    fi
+
+    if [[ "$holder_pid" =~ ^[0-9]+$ ]] && kill -0 "$holder_pid" 2>/dev/null; then
+      if [[ "$waited" -ge "$R2_LOCK_WAIT_SEC" ]]; then
+        echo "Error: Another R2 state sync/hydrate is running (PID ${holder_pid})." >&2
+        exit 1
+      fi
+      sleep 1
+      waited=$((waited + 1))
+      continue
+    fi
+
+    if [[ -d "$LOCK_DIR" ]]; then
+      echo "Warning: Removing stale R2 state lock ${LOCK_DIR} (PID ${holder_pid:-unknown})." >&2
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+  done
+}
 
 if [[ ! "$PREFIX" =~ ^[a-z0-9_-]+$ ]]; then
   echo "Error: Invalid --prefix '${PREFIX}' (must match ^[a-z0-9_-]+$)." >&2
@@ -154,11 +215,12 @@ if command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse --is-inside-w
   fi
 fi
 
-STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/heimdall-r2-state-sync.XXXXXX")"
-cleanup() {
-  rm -rf "$STAGING_DIR"
-}
-trap cleanup EXIT
+trap cleanup EXIT INT TERM
+acquire_r2_lock
+
+_TMP_BASE="${TMPDIR:-/tmp}"
+_TMP_BASE="${_TMP_BASE%/}"
+STAGING_DIR="$(mktemp -d "${_TMP_BASE}/heimdall-r2-state-sync.XXXXXX")"
 
 vacuum_and_verify() {
   local src_db="$1"

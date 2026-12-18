@@ -1,15 +1,17 @@
+# syntax=docker/dockerfile:1.7
 FROM node:22-bookworm-slim AS base
+ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 
 FROM base AS deps
 COPY package.json package-lock.json* ./
-RUN npm install
+RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-audit --no-fund
 
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV DOCKER_BUILD="1"
-RUN NODE_OPTIONS="--no-warnings" npm run build
+RUN --mount=type=cache,target=/app/.next/cache NODE_OPTIONS="--no-warnings" npm run build
 
 FROM base AS runner
 ENV NODE_ENV=production

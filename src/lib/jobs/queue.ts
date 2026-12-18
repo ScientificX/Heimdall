@@ -53,8 +53,6 @@ export const JOB_POOLS: readonly JobPoolName[] = [
   "antigravity_rpc",
 ] as const;
 
-export const JOB_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
-
 const ACTIVE_STATUSES: readonly JobStatus[] = [
   "queued",
   "running",
@@ -75,9 +73,6 @@ const TERMINAL_STATUSES: ReadonlySet<JobStatus> = new Set([
   "cancelled",
 ]);
 
-const SPOOL_REL_PATH_RE =
-  /^(?:data\/)?cache\/(?:jobs|uploads)\/[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/;
-
 const LEASE_DURATION_MS = 60_000;
 const LEASE_RENEW_INTERVAL_MS = 20_000;
 const FALLBACK_TICK_MS = 1000;
@@ -87,85 +82,22 @@ const RETENTION_SWEEP_INTERVAL_MS = 10 * 60_000;
 const ORPHAN_SPOOL_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_WAIT_TIMEOUT_MS = 180_000;
 
-export class RetryableJobError extends Error {
-  readonly code: string;
-  readonly delayMs?: number;
-  readonly checkpoint?: Record<string, unknown>;
-
-  constructor(
-    message: string,
-    opts?: { code?: string; delayMs?: number; checkpoint?: Record<string, unknown> }
-  ) {
-    super(message);
-    this.name = "RetryableJobError";
-    this.code = opts?.code || "RETRYABLE_ERROR";
-    this.delayMs = opts?.delayMs;
-    this.checkpoint = opts?.checkpoint;
-  }
-}
-
-export class PauseJobError extends Error {
-  readonly code: string;
-  readonly checkpoint?: Record<string, unknown>;
-
-  constructor(
-    message: string,
-    opts?: { code?: string; checkpoint?: Record<string, unknown> }
-  ) {
-    super(message);
-    this.name = "PauseJobError";
-    this.code = opts?.code || "JOB_PAUSED";
-    this.checkpoint = opts?.checkpoint;
-  }
-}
-
-export class FatalJobError extends Error {
-  readonly code: string;
-  readonly checkpoint?: Record<string, unknown>;
-
-  constructor(
-    message: string,
-    opts?: { code?: string; checkpoint?: Record<string, unknown> }
-  ) {
-    super(message);
-    this.name = "FatalJobError";
-    this.code = opts?.code || "FATAL_ERROR";
-    this.checkpoint = opts?.checkpoint;
-  }
-}
-
-export class JobQueueBackpressureError extends Error {
-  readonly status = 429;
-  readonly code: string;
-
-  constructor(message: string, code = "QUEUE_BACKPRESSURE") {
-    super(message);
-    this.name = "JobQueueBackpressureError";
-    this.code = code;
-  }
-}
-
-export class JobWaitTimeoutError extends Error {
-  readonly status = 504;
-  readonly jobId: string;
-  readonly timeoutMs: number;
-
-  constructor(jobId: string, timeoutMs: number) {
-    super(`Timed out waiting for job '${jobId}' after ${Math.round(timeoutMs / 1000)}s`);
-    this.name = "JobWaitTimeoutError";
-    this.jobId = jobId;
-    this.timeoutMs = timeoutMs;
-  }
-}
-
-export class JobConflictError extends Error {
-  readonly status = 409;
-
-  constructor(message: string) {
-    super(message);
-    this.name = "JobConflictError";
-  }
-}
+import {
+  RetryableJobError,
+  PauseJobError,
+  FatalJobError,
+  JobQueueBackpressureError,
+  JobWaitTimeoutError,
+  JobConflictError,
+} from "./errors";
+export {
+  RetryableJobError,
+  PauseJobError,
+  FatalJobError,
+  JobQueueBackpressureError,
+  JobWaitTimeoutError,
+  JobConflictError,
+} from "./errors";
 
 export type JobStageOutcome =
   | {
@@ -602,139 +534,29 @@ export function closeJobQueue(): void {
   state.bootId = makeBootId();
 }
 
-export function getJobSpoolDir(jobId: string): string {
-  if (!JOB_ID_RE.test(jobId)) {
-    throw new Error(`Invalid job ID '${jobId}'`);
-  }
-  return path.join(getJobSpoolRootDir(), jobId);
-}
+import {
+  JOB_ID_RE,
+  getJobSpoolDir,
+  getUploadSpoolDir,
+  toSpoolRelPath,
+  resolveSpoolRelPath,
+  getSpoolUsageBytes,
+  assertSpoolBudget,
+  cleanupSpoolDir,
+  findMissingSpoolPaths,
+} from "./spool";
+export {
+  getJobSpoolDir,
+  getUploadSpoolDir,
+  toSpoolRelPath,
+  resolveSpoolRelPath,
+  getSpoolUsageBytes,
+  assertSpoolBudget,
+  cleanupSpoolDir,
+  findMissingSpoolPaths,
+} from "./spool";
 
-export function getUploadSpoolDir(jobId: string): string {
-  if (!JOB_ID_RE.test(jobId)) {
-    throw new Error(`Invalid job ID '${jobId}'`);
-  }
-  return path.join(getUploadSpoolRootDir(), jobId);
-}
-
-export function toSpoolRelPath(absPath: string): string {
-  const root = path.resolve(getRootDataDir());
-  const cacheRoot = path.resolve(root, "cache");
-  const resolved = path.resolve(absPath);
-  if (!resolved.startsWith(cacheRoot + path.sep)) {
-    throw new Error(`Spool path outside cache root: ${absPath}`);
-  }
-  return path.relative(root, resolved).replace(/\\/g, "/");
-}
-
-export function resolveSpoolRelPath(relPath: string): string {
-  let clean = String(relPath || "").trim().replace(/^data\//, "");
-  if (!clean || clean.includes("\0") || clean.includes("\\") || clean.startsWith("/")) {
-    throw new Error(`Invalid spool path '${relPath}'`);
-  }
-  const parts = clean.split("/").filter(Boolean);
-  if (parts.length === 0 || parts.some((p) => p === "." || p === ".." || p.includes(".."))) {
-    throw new Error(`Forbidden spool traversal '${relPath}'`);
-  }
-  clean = parts.join("/");
-  const cacheRoot = path.resolve(getRootDataDir(), "cache");
-  const abs = path.resolve(getRootDataDir(), ...parts);
-  if (!abs.startsWith(cacheRoot + path.sep)) {
-    throw new Error(`Spool path escapes cache root: ${relPath}`);
-  }
-  return abs;
-}
-
-function walkDirBytes(dirPath: string): number {
-  if (!fs.existsSync(dirPath)) return 0;
-  let total = 0;
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  for (const entry of entries) {
-    const full = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      total += walkDirBytes(full);
-    } else if (entry.isFile()) {
-      try {
-        total += fs.statSync(full).size;
-      } catch {
-        // ignore stat race
-      }
-    }
-  }
-  return total;
-}
-
-export function getSpoolUsageBytes(): number {
-  return walkDirBytes(getJobSpoolRootDir()) + walkDirBytes(getUploadSpoolRootDir());
-}
-
-export function assertSpoolBudget(additionalBytes = 0): void {
-  const maxMb = loadGlobalConfig().queue.maxSpoolMb || 1024;
-  const capBytes = maxMb * 1024 * 1024;
-  const usedBytes = getSpoolUsageBytes();
-  if (usedBytes + Math.max(0, additionalBytes) > capBytes) {
-    throw new JobQueueBackpressureError(
-      `Job spool budget exceeded (${Math.round(usedBytes / (1024 * 1024))} MB / ${maxMb} MB). Wait for active jobs to complete.`,
-      "SPOOL_BUDGET_EXCEEDED"
-    );
-  }
-}
-
-export function cleanupSpoolDir(jobId: string, kind: "jobs" | "uploads" = "jobs"): void {
-  if (!JOB_ID_RE.test(jobId)) return;
-  const target =
-    kind === "uploads"
-      ? path.join(getUploadSpoolRootDir(), jobId)
-      : path.join(getJobSpoolRootDir(), jobId);
-  try {
-    fs.rmSync(target, { recursive: true, force: true });
-  } catch {
-    // ignore cleanup failure
-  }
-}
-
-function collectSpoolStrings(value: unknown, depth: number, visited: Set<unknown>, out: string[]): void {
-  if (depth > 8 || value === null || value === undefined) return;
-  if (typeof value === "string") {
-    if (SPOOL_REL_PATH_RE.test(value)) {
-      out.push(value);
-    }
-    return;
-  }
-  if (typeof value !== "object") return;
-  if (visited.has(value)) return;
-  visited.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectSpoolStrings(item, depth + 1, visited, out);
-    }
-    return;
-  }
-  for (const v of Object.values(value as Record<string, unknown>)) {
-    collectSpoolStrings(v, depth + 1, visited, out);
-  }
-}
-
-export function findMissingSpoolPaths(
-  payload: Record<string, unknown>,
-  checkpoint: Record<string, unknown>
-): string[] {
-  const candidates: string[] = [];
-  const visited = new Set<unknown>();
-  collectSpoolStrings(payload, 0, visited, candidates);
-  collectSpoolStrings(checkpoint, 0, visited, candidates);
-  const missing: string[] = [];
-  for (const rel of candidates) {
-    try {
-      const abs = resolveSpoolRelPath(rel);
-      if (!fs.existsSync(abs)) {
-        missing.push(rel);
-      }
-    } catch {
-      missing.push(rel);
-    }
-  }
-  return missing;
-}
+export { JOB_ID_RE } from "./spool";
 
 interface ExtractedCredit {
   reservedCreditDate: string;

@@ -5,6 +5,18 @@ import {
   reconcileAntigravityBakeJob,
 } from "../antigravity/bridge";
 import { getBakeQueue } from "../lookbook/bake-queue";
+import {
+  handleEnrichmentCommitJob,
+  handleEnrichmentRetagJob,
+  handleEnrichmentTransformItemJob,
+} from "./handlers-enrichment";
+import { handleLogsBackfillJob, handleLogsPruneJob } from "./handlers-logs";
+export { handleLogsBackfillJob, handleLogsPruneJob } from "./handlers-logs";
+export {
+  handleEnrichmentCommitJob,
+  handleEnrichmentRetagJob,
+  handleEnrichmentTransformItemJob,
+} from "./handlers-enrichment";
 import { loadConfig } from "../core/config";
 import { getAllGarments, insertGarmentsBatch } from "../db";
 import { segmentAndOklchWithWorker } from "../enrichment/client";
@@ -777,96 +789,11 @@ export interface UploadSinglePayload {
   } | null;
 }
 
-export async function handleEnrichmentRetagJob(
-  ctx: JobHandlerContext
-): Promise<JobStageOutcome> {
-  const payload = (ctx.job.payload || {}) as { batchId?: string; itemIds?: string[] };
-  const batchId = String(payload.batchId || "");
-  if (!batchId) {
-    throw new FatalJobError("batchId is required for enrichment.retag", {
-      code: "INVALID_PAYLOAD",
-    });
-  }
-  const outcome = await retagEnrichmentJobItems({
-    user: ctx.user,
-    jobId: batchId,
-    itemIds: Array.isArray(payload.itemIds) ? payload.itemIds : undefined,
-    traceId: ctx.job.traceId,
-  });
-  return {
-    outcome: "completed",
-    result: {
-      batchId,
-      retagCount: outcome.succeededItemIds.size,
-      modelUsed: outcome.modelUsed,
-      retagError: outcome.error,
-    },
-    progressDone: 1,
-    progressTotal: 1,
-    progressLabel: `Re-tagged ${outcome.succeededItemIds.size} draft item(s)`,
-  };
-}
 
-export async function handleEnrichmentTransformItemJob(
-  ctx: JobHandlerContext
-): Promise<JobStageOutcome> {
-  const payload = (ctx.job.payload || {}) as {
-    batchId?: string;
-    itemId?: string;
-    deltaCw?: number;
-    methodOverride?: EnrichmentSegmentationMethod;
-  };
-  const batchId = String(payload.batchId || "");
-  const itemId = String(payload.itemId || "");
-  if (!batchId || !itemId) {
-    throw new FatalJobError("batchId and itemId are required", { code: "INVALID_PAYLOAD" });
-  }
-  await rotateEnrichmentItem(
-    ctx.user,
-    batchId,
-    itemId,
-    typeof payload.deltaCw === "number" ? payload.deltaCw : 0,
-    payload.methodOverride
-  );
-  return {
-    outcome: "completed",
-    result: { batchId, itemId },
-    progressDone: 1,
-    progressTotal: 1,
-    progressLabel: "Updated studio cutout",
-  };
-}
 
-export async function handleEnrichmentCommitJob(
-  ctx: JobHandlerContext
-): Promise<JobStageOutcome> {
-  const payload = (ctx.job.payload || {}) as { batchId?: string };
-  const batchId = String(payload.batchId || "");
-  if (!batchId) {
-    throw new FatalJobError("batchId is required", { code: "INVALID_PAYLOAD" });
-  }
-  try {
-    const res = await commitEnrichmentJob(ctx.user, batchId, ctx.job.traceId);
-    return {
-      outcome: "completed",
-      result: {
-        batchId,
-        committedIds: res.garments.map((g) => g.id),
-        committedCount: res.garments.length,
-      },
-      progressDone: Math.max(1, res.garments.length),
-      progressTotal: Math.max(1, res.garments.length),
-      progressLabel: `Committed ${res.garments.length} piece(s)`,
-    };
-  } catch (err) {
-    if (err instanceof JobConflictError) {
-      throw new FatalJobError(err.message, { code: "CONFLICT" });
-    }
-    throw new FatalJobError(err instanceof Error ? err.message : "Commit failed", {
-      code: "COMMIT_FAILED",
-    });
-  }
-}
+
+
+
 
 export async function handleUploadSingleJob(
   ctx: JobHandlerContext
@@ -1103,93 +1030,9 @@ export async function handleUploadSingleJob(
   }
 }
 
-export async function handleLogsBackfillJob(
-  ctx: JobHandlerContext
-): Promise<JobStageOutcome> {
-  const payload = (ctx.job.payload || {}) as {
-    date?: string;
-    override?: {
-      url?: string;
-      indexPrefix?: string;
-      authType?: OpenSearchAuthType;
-      username?: string;
-      allowInsecureTls?: boolean;
-    };
-  };
-  const date = typeof payload.date === "string" && payload.date ? payload.date : undefined;
-  const override = payload.override;
-  const entries = readLocalLogsForDate(date);
-  const tpl = await ensureOpenSearchTemplate(override);
-  if (!tpl.ok) {
-    logWarn({
-      traceId: ctx.job.traceId,
-      jobId: ctx.job.id,
-      category: "observability.opensearch",
-      event: "opensearch.backfill_failed",
-      ok: false,
-      error: tpl.error || "Template setup failed",
-    });
-    throw new FatalJobError(
-      tpl.error || "Failed to initialize OpenSearch template before backfill.",
-      {
-        code: "OPENSEARCH_TEMPLATE_FAILED",
-        checkpoint: { failed: entries.length },
-      }
-    );
-  }
 
-  const res = await backfillEntriesToOpenSearch(entries, override);
-  logInfo({
-    traceId: ctx.job.traceId,
-    jobId: ctx.job.id,
-    category: "observability.opensearch",
-    event: "opensearch.backfill_complete",
-    ok: res.ok,
-    error: res.error,
-    meta: { total: entries.length, indexed: res.indexed, failed: res.failed },
-  });
 
-  const total = Math.max(1, entries.length);
-  return {
-    outcome: "completed",
-    result: {
-      ...res,
-      total: entries.length,
-    },
-    progressDone: total,
-    progressTotal: total,
-    progressLabel: res.ok
-      ? `Backfilled ${res.indexed} log event(s)`
-      : `Backfill incomplete (${res.indexed}/${entries.length})`,
-  };
-}
 
-export async function handleLogsPruneJob(
-  ctx: JobHandlerContext
-): Promise<JobStageOutcome> {
-  const payload = (ctx.job.payload || {}) as { retentionDays?: number };
-  const retentionDays =
-    typeof payload.retentionDays === "number" && Number.isFinite(payload.retentionDays)
-      ? payload.retentionDays
-      : undefined;
-  const removed = pruneOldLogs(retentionDays);
-  const dates = listLogDates();
-  logInfo({
-    traceId: ctx.job.traceId,
-    jobId: ctx.job.id,
-    category: "observability.logs",
-    event: "logs.pruned",
-    ok: true,
-    meta: { removedFiles: removed },
-  });
-  return {
-    outcome: "completed",
-    result: { ok: true, removed, dates },
-    progressDone: 1,
-    progressTotal: 1,
-    progressLabel: `Pruned ${removed} log file(s)`,
-  };
-}
 
 export function registerDefaultJobHandlers(): void {
   if (!hasJobHandler("triptych.run")) {

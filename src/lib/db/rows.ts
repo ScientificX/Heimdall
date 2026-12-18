@@ -1,0 +1,47 @@
+import type { Garment, LaundryState } from "../../types";
+import { safeJsonParse } from "./context";
+
+export function rowToGarment(r: Record<string, unknown>): Garment {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    brand: r.brand ? String(r.brand) : null,
+    category: r.category as Garment["category"],
+    subcategory: String(r.subcategory),
+    primaryColor: String(r.primary_color),
+    colorFamily: r.color_family as Garment["colorFamily"],
+    dominantHex: String(r.dominant_hex),
+    oklch: safeJsonParse(r.oklch_json, { L: 0.5, C: 0.02, H: 0 }),
+    undertone: r.undertone as Garment["undertone"],
+    value: r.value as Garment["value"],
+    swatches: safeJsonParse(r.swatches_json, []),
+    pattern: r.pattern as Garment["pattern"],
+    fabric: String(r.fabric),
+    fitSilhouette: r.fit_silhouette as Garment["fitSilhouette"],
+    sleeveType: r.sleeve_type as Garment["sleeveType"],
+    collarType: String(r.collar_type),
+    careLevel: r.care_level as Garment["careLevel"],
+    careTrack: String(r.care_track),
+    formality: Number(r.formality),
+    warmth: Number(r.warmth),
+    rainSafe: Boolean(r.rain_safe),
+    suede: Boolean(r.suede),
+    officeFriendly: Boolean(r.office_friendly),
+    status: r.status as Garment["status"],
+    laundryState: r.laundry_state as LaundryState,
+    wearsSinceWash: Number(r.wears_since_wash || 0),
+    maxWearsOverride: r.max_wears_override !== null ? Number(r.max_wears_override) : null,
+    totalWears: Number(r.total_wears || 0),
+    costEur: r.cost_eur !== null ? Number(r.cost_eur) : null,
+    lastWornAt: r.last_worn_at ? String(r.last_worn_at) : null,
+    stateChangedAt: r.state_changed_at ? String(r.state_changed_at) : null,
+    readyAt: r.ready_at ? String(r.ready_at) : null,
+    cardImage: String(r.card_image),
+    cutoutImage: String(r.cutout_image),
+    segmented: Boolean(r.segmented),
+    notes: String(r.notes || ""),
+    twinGroup: r.twin_group ? String(r.twin_group) : null,
+    suitGroup: r.suit_group ? String(r.suit_group) : null,
+  };
+}
+

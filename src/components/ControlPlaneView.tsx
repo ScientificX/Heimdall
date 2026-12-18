@@ -195,7 +195,7 @@ export function ControlPlaneView({
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
-  const [photoVersion, setPhotoVersion] = useState(1);
+  const [photoOverrideUrl, setPhotoOverrideUrl] = useState<string | null | undefined>(undefined);
   const [photoMsg, setPhotoMsg] = useState<string | null>(null);
   const [photoErr, setPhotoErr] = useState<string | null>(null);
 
@@ -251,6 +251,12 @@ export function ControlPlaneView({
     config.userProfile.buildSummary,
     config.userProfile.backdropSetting,
   ]);
+
+  useEffect(() => {
+    setPhotoOverrideUrl(undefined);
+  }, [profileRefUrl, currentUser?.id]);
+
+  const effectiveProfileRefUrl = photoOverrideUrl === undefined ? profileRefUrl : photoOverrideUrl;
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -339,7 +345,9 @@ export function ControlPlaneView({
         setPhotoErr(json?.error || `Upload failed (HTTP ${res.status})`);
         return;
       }
-      setPhotoVersion((v) => v + 1);
+      if (typeof json?.profileRefUrl === "string" && json.profileRefUrl) {
+        setPhotoOverrideUrl(json.profileRefUrl);
+      }
       setPhotoMsg("Likeness photo updated.");
       await onProfilePhotoChanged?.();
     } catch {
@@ -361,7 +369,7 @@ export function ControlPlaneView({
         setPhotoErr(json?.error || "Failed to remove likeness photo.");
         return;
       }
-      setPhotoVersion((v) => v + 1);
+      setPhotoOverrideUrl(null);
       setPhotoMsg("Likeness photo removed.");
       await onProfilePhotoChanged?.();
     } catch {
@@ -493,9 +501,9 @@ export function ControlPlaneView({
                 {/* Likeness Reference Photo Uploader */}
                 <div className="pt-3 border-t border-[var(--border-grid)] flex flex-wrap items-center gap-4">
                   <div className="w-20 h-24 border border-[var(--border-strong)] bg-[var(--bg-void)] shrink-0 overflow-hidden flex items-center justify-center">
-                    {profileRefUrl ? (
+                    {effectiveProfileRefUrl ? (
                       <img
-                        src={`${profileRefUrl}?v=${photoVersion}`}
+                        src={effectiveProfileRefUrl}
                         alt="Likeness reference"
                         className="w-full h-full object-cover"
                       />
@@ -528,13 +536,13 @@ export function ControlPlaneView({
                       >
                         {photoUploading ? (
                           <HeimdallActionBusy label="UPLOADING" tone="volt" />
-                        ) : profileRefUrl ? (
+                        ) : effectiveProfileRefUrl ? (
                           "REPLACE PHOTO"
                         ) : (
                           "UPLOAD PHOTO"
                         )}
                       </button>
-                      {profileRefUrl && (
+                      {effectiveProfileRefUrl && (
                         <button
                           type="button"
                           disabled={photoUploading}

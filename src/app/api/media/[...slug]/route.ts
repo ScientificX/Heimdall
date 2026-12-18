@@ -12,6 +12,18 @@ export async function GET(
   if (auth.response) return auth.response;
 
   return runWithTenant(auth.user, async () => {
+    const requestedTenant = req.nextUrl.searchParams.get("u")?.trim().toLowerCase();
+    if (requestedTenant && requestedTenant !== auth.user.slug) {
+      return new NextResponse("Not found", {
+        status: 404,
+        headers: {
+          "Cache-Control": "no-store",
+          Vary: "Cookie",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
     const { slug } = await context.params;
     if (!slug || !slug.length) {
       return new NextResponse("Not found", { status: 404 });
@@ -59,13 +71,17 @@ export async function GET(
       return new NextResponse("Not found", { status: 404 });
     }
 
+    const cacheControl = relPath.startsWith("reference/")
+      ? "private, no-cache"
+      : "private, max-age=604800, stale-while-revalidate=2592000";
+
     const ifNoneMatch = req.headers.get("if-none-match");
     if (ifNoneMatch && ifNoneMatch === obj.etag) {
       return new NextResponse(null, {
         status: 304,
         headers: {
           ETag: obj.etag,
-          "Cache-Control": "private, max-age=604800, stale-while-revalidate=2592000",
+          "Cache-Control": cacheControl,
           Vary: "Cookie",
           "X-Content-Type-Options": "nosniff",
           "Content-Security-Policy": "sandbox",
@@ -78,7 +94,7 @@ export async function GET(
       headers: {
         "Content-Type": obj.contentType,
         ETag: obj.etag,
-        "Cache-Control": "private, max-age=604800, stale-while-revalidate=2592000",
+        "Cache-Control": cacheControl,
         Vary: "Cookie",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "sandbox",

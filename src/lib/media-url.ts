@@ -20,6 +20,35 @@ export function appendMediaVersion(
   return `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}`;
 }
 
+export function etagToMediaVersion(etag: string | null | undefined): string | null {
+  if (!etag) return null;
+  const cleaned = etag
+    .trim()
+    .replace(/^W\//i, "")
+    .replace(/^"+|"+$/g, "")
+    .trim();
+  return cleaned || null;
+}
+
+export function buildTenantMediaUrl(
+  relPath: string,
+  userSlug: string,
+  etag?: string | null
+): string {
+  const normalizedRel = String(relPath || "").replace(/^\/+/, "");
+  const params = new URLSearchParams();
+  const cleanSlug = String(userSlug || "").trim().toLowerCase();
+  if (cleanSlug) {
+    params.set("u", cleanSlug);
+  }
+  const version = etagToMediaVersion(etag);
+  if (version) {
+    params.set("v", version);
+  }
+  const qs = params.toString();
+  return `/api/media/${normalizedRel}${qs ? `?${qs}` : ""}`;
+}
+
 export function getDegradedBadgeInfo(meta: LookbookRenderMeta | null | undefined): {
   label: string;
   title: string;

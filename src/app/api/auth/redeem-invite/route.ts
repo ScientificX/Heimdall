@@ -75,6 +75,7 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
     res.headers.set("Set-Cookie", buildSessionCookieHeader(token, req, maxAgeSec));
+    res.headers.set("Clear-Site-Data", '"cache"');
     return res;
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Invite redemption failed";

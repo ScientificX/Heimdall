@@ -13,5 +13,6 @@ export async function POST(req: NextRequest) {
   }
   const res = NextResponse.json({ ok: true });
   res.headers.set("Set-Cookie", buildClearSessionCookieHeader(req));
+  res.headers.set("Clear-Site-Data", '"cache"');
   return res;
 }

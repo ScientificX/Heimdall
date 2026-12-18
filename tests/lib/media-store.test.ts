@@ -19,7 +19,7 @@ import {
   R2MediaStore,
   resetMediaStoreForTests,
 } from "@/lib/media-store";
-import { appendMediaVersion, toMediaVersion } from "@/lib/media-url";
+import { appendMediaVersion, buildTenantMediaUrl, etagToMediaVersion, toMediaVersion } from "@/lib/media-url";
 import { createTestWorkspace, type TestWorkspace } from "../helpers/env";
 import { makeMinimalJpeg, makeMinimalPng, makeMinimalWebp } from "../helpers/fixtures";
 
@@ -360,5 +360,120 @@ describe("media-store", () => {
       appendMediaVersion("/api/media/lookbooks/a.webp?v=999", ver),
       "/api/media/lookbooks/a.webp?v=999"
     );
+
+    assert.equal(etagToMediaVersion(null), null);
+    assert.equal(etagToMediaVersion('W/""'), null);
+    assert.equal(etagToMediaVersion('W/"alice-1a-2b"'), "alice-1a-2b");
+    assert.equal(etagToMediaVersion('w/"StrongEtag99"'), "StrongEtag99");
+    assert.equal(etagToMediaVersion('"quoted-etag"'), "quoted-etag");
+    assert.equal(
+      buildTenantMediaUrl("/reference/profile_ref.png", "Alice", 'W/"alice-1a-2b"'),
+      "/api/media/reference/profile_ref.png?u=alice&v=alice-1a-2b"
+    );
+    assert.equal(
+      buildTenantMediaUrl("reference/profile_ref.jpg", "boss", null),
+      "/api/media/reference/profile_ref.jpg?u=boss"
+    );
+  });
+
+  it("scopes ETags by tenant slug and supports statObject across LocalDiskMediaStore and R2MediaStore", async () => {
+    const png = makeMinimalPng();
+    const localStoreA = new LocalDiskMediaStore(new ByteCappedLruCache(16 * 1024 * 1024));
+    await localStoreA.putObject("alice", "reference/profile_ref.png", png, "image/png");
+    await localStoreA.putObject("bob", "reference/profile_ref.png", png, "image/png");
+
+    const alicePath = await localStoreA.resolveLocalCachePath("alice", "reference/profile_ref.png");
+    const bobPath = await localStoreA.resolveLocalCachePath("bob", "reference/profile_ref.png");
+    assert.ok(alicePath && bobPath);
+    const sharedDate = new Date(Date.now() - 10_000);
+    fs.utimesSync(alicePath!, sharedDate, sharedDate);
+    fs.utimesSync(bobPath!, sharedDate, sharedDate);
+
+    // Fresh cache reads both files from disk with identical size + mtimeMs
+    const localStoreB = new LocalDiskMediaStore(new ByteCappedLruCache(16 * 1024 * 1024));
+    const aliceStat = await localStoreB.statObject("alice", "reference/profile_ref.png");
+    const bobStat = await localStoreB.statObject("bob", "reference/profile_ref.png");
+    const aliceObj = await localStoreB.getObject("alice", "reference/profile_ref.png");
+    const bobObj = await localStoreB.getObject("bob", "reference/profile_ref.png");
+    assert.ok(aliceStat?.etag && bobStat?.etag);
+    assert.equal(aliceStat!.etag, aliceObj!.etag);
+    assert.equal(bobStat!.etag, bobObj!.etag);
+    assert.ok(aliceStat!.etag.startsWith('W/"alice-'));
+    assert.ok(bobStat!.etag.startsWith('W/"bob-'));
+    assert.notEqual(aliceStat!.etag, bobStat!.etag);
+    assert.equal(await localStoreB.statObject("alice", "reference/missing.png"), null);
+
+    // R2MediaStore.statObject across RAM, disk cache, HeadObjectCommand variants, and local mirror fallback
+    const r2Cache = new ByteCappedLruCache(16 * 1024 * 1024);
+    const r2Store = new R2MediaStore({
+      endpoint: "https://r2.example.com",
+      region: "auto",
+      bucket: "heimdall",
+      prefix: "uat",
+      accessKeyId: "ak",
+      secretAccessKey: "sk",
+      cache: r2Cache,
+    });
+    const headResponses = new Map<string, Record<string, unknown>>();
+    const s3Mock = (r2Store as unknown as { s3: { send: (cmd: unknown) => Promise<unknown> } }).s3;
+    s3Mock.send = async (cmd: unknown) => {
+      const c = cmd as { constructor: { name: string }; input: Record<string, unknown> };
+      const name = c.constructor.name;
+      if (name === "PutObjectCommand") return {};
+      if (name === "HeadObjectCommand") {
+        const key = String(c.input.Key);
+        if (!headResponses.has(key)) {
+          const err = new Error("NotFound") as Error & { name: string };
+          err.name = "NotFound";
+          throw err;
+        }
+        return headResponses.get(key)!;
+      }
+      throw new Error(`Unexpected command ${name}`);
+    };
+
+    await r2Store.putObject("alice", "reference/profile_ref.png", png, "image/png");
+    const ramStat = await r2Store.statObject("alice", "reference/profile_ref.png");
+    assert.ok(ramStat?.etag?.startsWith('W/"alice-'));
+
+    // RAM evicted -> falls back to disk cache
+    r2Cache.clear();
+    const diskStat = await r2Store.statObject("alice", "reference/profile_ref.png");
+    assert.ok(diskStat?.etag?.startsWith('W/"alice-'));
+
+    // Disk cache removed -> falls back to HeadObjectCommand
+    const diskCacheFile = await r2Store.resolveLocalCachePath("alice", "reference/profile_ref.png");
+    assert.ok(diskCacheFile);
+    fs.unlinkSync(diskCacheFile!);
+    r2Cache.clear();
+
+    const r2Key = "uat/users/alice/media/reference/profile_ref.png";
+    headResponses.set(r2Key, { ETag: '"abc123etag"' });
+    assert.deepEqual(await r2Store.statObject("alice", "reference/profile_ref.png"), {
+      etag: 'W/"alice-abc123etag"',
+    });
+
+    const lastModified = new Date("2026-12-17T12:00:00.000Z");
+    headResponses.set(r2Key, { ContentLength: png.length, LastModified: lastModified });
+    const metaStat = await r2Store.statObject("alice", "reference/profile_ref.png");
+    assert.equal(
+      metaStat?.etag,
+      `W/"alice-${png.length.toString(16)}-${Math.floor(lastModified.getTime()).toString(16)}"`
+    );
+
+    headResponses.set(r2Key, {});
+    assert.deepEqual(await r2Store.statObject("alice", "reference/profile_ref.png"), { etag: null });
+    assert.equal(await r2Store.exists("alice", "reference/profile_ref.png"), true);
+
+    // Not in R2 -> falls back to local mirror or returns null when absent everywhere
+    headResponses.delete(r2Key);
+    assert.equal(await r2Store.statObject("alice", "reference/profile_ref.png"), null);
+
+    const mirrorPath = path.join(ws.dataDir, "users", "alice", "reference", "profile_ref.png");
+    fs.mkdirSync(path.dirname(mirrorPath), { recursive: true });
+    fs.writeFileSync(mirrorPath, png);
+    const mirrorStat = await r2Store.statObject("alice", "reference/profile_ref.png");
+    assert.ok(mirrorStat?.etag?.startsWith('W/"alice-'));
+    assert.equal(await r2Store.statObject("alice", "reference/missing.png"), null);
   });
 });

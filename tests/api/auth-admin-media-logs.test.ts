@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import http from "node:http";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -24,7 +25,7 @@ import { GET as mediaGET } from "@/app/api/media/[...slug]/route";
 import { buildCurrentUserPayload, createInvite, createSession, createUser } from "@/lib/auth";
 import { DEFAULT_GLOBAL_CONFIG, isMultiUserInitialized, loadGlobalConfig, saveGlobalConfig } from "@/lib/config";
 import { logInfo } from "@/lib/logger";
-import { getMediaStore } from "@/lib/media-store";
+import { getMediaStore, resetMediaStoreForTests } from "@/lib/media-store";
 import { runWithTenant } from "@/lib/tenant-context";
 import type { AuthUser } from "@/lib/types";
 
@@ -82,6 +83,7 @@ describe("API routes: auth, admin, media, and logs", () => {
       makeJsonRequest("/api/auth/login", { username: "alice", password: "wrong" })
     );
     assert.equal(badLogin.status, 401);
+    assert.equal(badLogin.headers.get("clear-site-data"), null);
 
     // Redeem invite flow
     const { rawCode } = createInvite({ createdBy: boss.id, label: "New Member", dailyRenderQuota: 4 });
@@ -108,6 +110,7 @@ describe("API routes: auth, admin, media, and logs", () => {
       })
     );
     assert.equal(redeemed.status, 201);
+    assert.equal(redeemed.headers.get("clear-site-data"), '"cache"');
     const carolCookie = extractSessionCookie(redeemed)!;
     assert.ok(carolCookie.startsWith("heimdall_session="));
 
@@ -123,7 +126,9 @@ describe("API routes: auth, admin, media, and logs", () => {
     assert.equal(reused.status, 409);
 
     // Logout revokes only its cookie
-    assert.equal((await logoutPOST(makeRequest("/api/auth/logout", { method: "POST", cookie: carolCookie }))).status, 200);
+    const logoutRes = await logoutPOST(makeRequest("/api/auth/logout", { method: "POST", cookie: carolCookie }));
+    assert.equal(logoutRes.status, 200);
+    assert.equal(logoutRes.headers.get("clear-site-data"), '"cache"');
     assert.equal((await meGET(makeRequest("/api/auth/me", { cookie: carolCookie }))).status, 401);
 
     // Change password checks
@@ -203,6 +208,7 @@ describe("API routes: auth, admin, media, and logs", () => {
       makeJsonRequest("/api/auth/login", { username: target.slug, password: "TargetPassword!2026" })
     );
     assert.equal(targetLogin.status, 200);
+    assert.equal(targetLogin.headers.get("clear-site-data"), '"cache"');
     const targetCookie = extractSessionCookie(targetLogin)!;
 
     const decoyPwAttempt = await changePwPOST(
@@ -475,6 +481,65 @@ describe("API routes: auth, admin, media, and logs", () => {
       { params: Promise.resolve({ slug: ["garments", "cards", "b1.png"] }) }
     );
     assert.equal(notMod.status, 304);
+
+    // Reference photos use tenant-scoped ETags, private no-cache revalidation, and ?u= tenant guard
+    const sameRefPng = makeValidPng(20, 20);
+    await store.putObject("boss", "reference/profile_ref.png", sameRefPng, "image/png");
+    await store.putObject("alice", "reference/profile_ref.png", sameRefPng, "image/png");
+    const bossRefLocal = await store.resolveLocalCachePath("boss", "reference/profile_ref.png");
+    const aliceRefLocal = await store.resolveLocalCachePath("alice", "reference/profile_ref.png");
+    assert.ok(bossRefLocal && aliceRefLocal);
+    const sharedTime = new Date(Date.now() - 10_000);
+    fs.utimesSync(bossRefLocal!, sharedTime, sharedTime);
+    fs.utimesSync(aliceRefLocal!, sharedTime, sharedTime);
+    resetMediaStoreForTests();
+
+    const bossRefRes = await mediaGET(
+      makeRequest("/api/media/reference/profile_ref.png?u=boss", { cookie: bossCookie }),
+      { params: Promise.resolve({ slug: ["reference", "profile_ref.png"] }) }
+    );
+    const aliceRefRes = await mediaGET(
+      makeRequest("/api/media/reference/profile_ref.png?u=alice", { cookie: aliceCookie }),
+      { params: Promise.resolve({ slug: ["reference", "profile_ref.png"] }) }
+    );
+    assert.equal(bossRefRes.status, 200);
+    assert.equal(aliceRefRes.status, 200);
+    assert.equal(bossRefRes.headers.get("cache-control"), "private, no-cache");
+    assert.equal(aliceRefRes.headers.get("cache-control"), "private, no-cache");
+
+    const bossRefEtag = bossRefRes.headers.get("etag")!;
+    const aliceRefEtag = aliceRefRes.headers.get("etag")!;
+    assert.ok(bossRefEtag.startsWith('W/"boss-'));
+    assert.ok(aliceRefEtag.startsWith('W/"alice-'));
+    assert.notEqual(bossRefEtag, aliceRefEtag);
+
+    // Boss's ETag must never trigger 304 for Alice; Alice's own ETag must return 304
+    const crossEtagRes = await mediaGET(
+      makeRequest("/api/media/reference/profile_ref.png", {
+        cookie: aliceCookie,
+        headers: { "if-none-match": bossRefEtag },
+      }),
+      { params: Promise.resolve({ slug: ["reference", "profile_ref.png"] }) }
+    );
+    assert.equal(crossEtagRes.status, 200);
+
+    const ownRef304Res = await mediaGET(
+      makeRequest("/api/media/reference/profile_ref.png", {
+        cookie: aliceCookie,
+        headers: { "if-none-match": aliceRefEtag },
+      }),
+      { params: Promise.resolve({ slug: ["reference", "profile_ref.png"] }) }
+    );
+    assert.equal(ownRef304Res.status, 304);
+    assert.equal(ownRef304Res.headers.get("cache-control"), "private, no-cache");
+
+    // Mismatched ?u= tenant param fails closed with 404 + no-store
+    const mismatchTenantRes = await mediaGET(
+      makeRequest("/api/media/reference/profile_ref.png?u=alice", { cookie: bossCookie }),
+      { params: Promise.resolve({ slug: ["reference", "profile_ref.png"] }) }
+    );
+    assert.equal(mismatchTenantRes.status, 404);
+    assert.equal(mismatchTenantRes.headers.get("cache-control"), "no-store");
   });
 
   it("enforces log scoping, downloads, client errors, admin log actions, and OpenSearch bypass bug", async () => {

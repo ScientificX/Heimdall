@@ -3,6 +3,7 @@ import { requireAuthUser } from "@/lib/auth";
 import { loadConfig, saveConfig } from "@/lib/config";
 import { createTraceId, logError, logInfo } from "@/lib/logger";
 import { detectImageMagic, getMediaStore, MAX_IMAGE_UPLOAD_BYTES } from "@/lib/media-store";
+import { buildTenantMediaUrl } from "@/lib/media-url";
 import { runWithTenant } from "@/lib/tenant-context";
 
 const REF_EXTENSIONS = ["jpg", "png", "webp"] as const;
@@ -64,7 +65,8 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      const profileRefUrl = `/api/media/${relPath}`;
+      const stat = await store.statObject(auth.user.slug, relPath);
+      const profileRefUrl = buildTenantMediaUrl(relPath, auth.user.slug, stat?.etag);
       logInfo({
         traceId,
         category: "wardrobe.mutations",
@@ -78,6 +80,7 @@ export async function POST(req: NextRequest) {
         ok: true,
         profileRefUrl,
         relPath,
+        etag: stat?.etag ?? null,
         bytes: buf.length,
         contentType: detected.mime,
       });

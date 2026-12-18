@@ -33,9 +33,14 @@ export interface MediaObjectResult {
   cacheTier: "ram" | "disk" | "r2";
 }
 
+export interface MediaObjectStat {
+  etag: string | null;
+}
+
 export interface MediaStore {
   readonly driver: MediaStoreDriver;
   getObject(userSlug: string, relPath: string): Promise<MediaObjectResult | null>;
+  statObject(userSlug: string, relPath: string): Promise<MediaObjectStat | null>;
   putObject(
     userSlug: string,
     relPath: string,
@@ -239,8 +244,8 @@ export function parseImageDimensions(buf: Buffer): { width: number; height: numb
   return null;
 }
 
-function computeWeakEtag(size: number, mtimeMs: number): string {
-  return `W/"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
+function computeWeakEtag(userSlug: string, size: number, mtimeMs: number): string {
+  return `W/"${userSlug}-${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`;
 }
 
 export class ByteCappedLruCache {
@@ -383,7 +388,7 @@ export class LocalDiskMediaStore implements MediaStore {
   }
 
   async getObject(userSlug: string, relPath: string): Promise<MediaObjectResult | null> {
-    const { fullPath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
+    const { safeSlug, fullPath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
     let stat;
     try {
       stat = await fsp.stat(fullPath);
@@ -393,7 +398,7 @@ export class LocalDiskMediaStore implements MediaStore {
       return null;
     }
 
-    const etag = computeWeakEtag(stat.size, stat.mtimeMs);
+    const etag = computeWeakEtag(safeSlug, stat.size, stat.mtimeMs);
     const ramHit = this.cache.get(cacheKey);
     if (ramHit && ramHit.etag === etag) {
       return {
@@ -416,10 +421,10 @@ export class LocalDiskMediaStore implements MediaStore {
     body: Buffer,
     contentType?: string
   ): Promise<void> {
-    const { fullPath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
+    const { safeSlug, fullPath, cacheKey, normRel } = this.resolveTarget(userSlug, relPath);
     await atomicWriteFile(fullPath, body);
     const stat = await fsp.stat(fullPath);
-    const etag = computeWeakEtag(stat.size, stat.mtimeMs);
+    const etag = computeWeakEtag(safeSlug, stat.size, stat.mtimeMs);
     this.cache.set(cacheKey, {
       buffer: body,
       contentType: contentType || inferContentType(normRel),
@@ -437,14 +442,18 @@ export class LocalDiskMediaStore implements MediaStore {
     }
   }
 
-  async exists(userSlug: string, relPath: string): Promise<boolean> {
-    const { fullPath } = this.resolveTarget(userSlug, relPath);
+  async statObject(userSlug: string, relPath: string): Promise<MediaObjectStat | null> {
+    const { safeSlug, fullPath } = this.resolveTarget(userSlug, relPath);
     try {
       const st = await fsp.stat(fullPath);
-      return st.isFile();
+      return st.isFile() ? { etag: computeWeakEtag(safeSlug, st.size, st.mtimeMs) } : null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  async exists(userSlug: string, relPath: string): Promise<boolean> {
+    return (await this.statObject(userSlug, relPath)) !== null;
   }
 
   async listPrefix(userSlug: string, prefix: string): Promise<string[]> {
@@ -544,7 +553,7 @@ export class R2MediaStore implements MediaStore {
   }
 
   async getObject(userSlug: string, relPath: string): Promise<MediaObjectResult | null> {
-    const { r2Key, diskCachePath, userMirrorPath, cacheKey, normRel } = this.resolveTarget(
+    const { safeSlug, r2Key, diskCachePath, userMirrorPath, cacheKey, normRel } = this.resolveTarget(
       userSlug,
       relPath
     );
@@ -565,7 +574,7 @@ export class R2MediaStore implements MediaStore {
       if (st.isFile()) {
         const buffer = await fsp.readFile(diskCachePath);
         const contentType = inferContentType(normRel);
-        const etag = computeWeakEtag(st.size, st.mtimeMs);
+        const etag = computeWeakEtag(safeSlug, st.size, st.mtimeMs);
         this.cache.set(cacheKey, { buffer, contentType, etag });
         return { buffer, contentType, etag, cacheTier: "disk" };
       }
@@ -582,7 +591,7 @@ export class R2MediaStore implements MediaStore {
         const contentType = res.ContentType || inferContentType(normRel);
         await atomicWriteFile(diskCachePath, buffer);
         const st = await fsp.stat(diskCachePath);
-        const etag = computeWeakEtag(st.size, st.mtimeMs);
+        const etag = computeWeakEtag(safeSlug, st.size, st.mtimeMs);
         this.cache.set(cacheKey, { buffer, contentType, etag });
         return { buffer, contentType, etag, cacheTier: "r2" };
       }
@@ -594,7 +603,7 @@ export class R2MediaStore implements MediaStore {
           if (st.isFile()) {
             const buffer = await fsp.readFile(userMirrorPath);
             const contentType = inferContentType(normRel);
-            const etag = computeWeakEtag(st.size, st.mtimeMs);
+            const etag = computeWeakEtag(safeSlug, st.size, st.mtimeMs);
             this.cache.set(cacheKey, { buffer, contentType, etag });
             return { buffer, contentType, etag, cacheTier: "disk" };
           }
@@ -611,7 +620,7 @@ export class R2MediaStore implements MediaStore {
       if (st.isFile()) {
         const buffer = await fsp.readFile(userMirrorPath);
         const contentType = inferContentType(normRel);
-        const etag = computeWeakEtag(st.size, st.mtimeMs);
+        const etag = computeWeakEtag(safeSlug, st.size, st.mtimeMs);
         await atomicWriteFile(diskCachePath, buffer);
         this.cache.set(cacheKey, { buffer, contentType, etag });
         return { buffer, contentType, etag, cacheTier: "disk" };
@@ -629,7 +638,7 @@ export class R2MediaStore implements MediaStore {
     body: Buffer,
     contentType?: string
   ): Promise<void> {
-    const { r2Key, diskCachePath, userMirrorPath, cacheKey, normRel } = this.resolveTarget(
+    const { safeSlug, r2Key, diskCachePath, userMirrorPath, cacheKey, normRel } = this.resolveTarget(
       userSlug,
       relPath
     );
@@ -648,7 +657,7 @@ export class R2MediaStore implements MediaStore {
     await atomicWriteFile(diskCachePath, body);
     await fsp.unlink(userMirrorPath).catch(() => {});
     const st = await fsp.stat(diskCachePath);
-    const etag = computeWeakEtag(st.size, st.mtimeMs);
+    const etag = computeWeakEtag(safeSlug, st.size, st.mtimeMs);
     this.cache.set(cacheKey, { buffer: body, contentType: resolvedType, etag });
   }
 
@@ -665,27 +674,54 @@ export class R2MediaStore implements MediaStore {
     }
   }
 
-  async exists(userSlug: string, relPath: string): Promise<boolean> {
-    const { r2Key, diskCachePath, userMirrorPath, cacheKey } = this.resolveTarget(
+  async statObject(userSlug: string, relPath: string): Promise<MediaObjectStat | null> {
+    const { safeSlug, r2Key, diskCachePath, userMirrorPath, cacheKey } = this.resolveTarget(
       userSlug,
       relPath
     );
-    if (this.cache.get(cacheKey)) return true;
+    const ramHit = this.cache.get(cacheKey);
+    if (ramHit) {
+      return { etag: ramHit.etag };
+    }
     try {
-      if ((await fsp.stat(diskCachePath)).isFile()) return true;
+      const st = await fsp.stat(diskCachePath);
+      if (st.isFile()) {
+        return { etag: computeWeakEtag(safeSlug, st.size, st.mtimeMs) };
+      }
     } catch {
       // continue
     }
     try {
-      await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: r2Key }));
-      return true;
+      const head = await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: r2Key }));
+      const rawEtag =
+        typeof head?.ETag === "string"
+          ? head.ETag
+              .trim()
+              .replace(/^W\//i, "")
+              .replace(/^"+|"+$/g, "")
+              .replace(/[^a-zA-Z0-9._-]/g, "")
+          : "";
+      if (rawEtag) {
+        return { etag: `W/"${safeSlug}-${rawEtag}"` };
+      }
+      if (typeof head?.ContentLength === "number" && head?.LastModified instanceof Date) {
+        return {
+          etag: computeWeakEtag(safeSlug, head.ContentLength, head.LastModified.getTime()),
+        };
+      }
+      return { etag: null };
     } catch {
       try {
-        return (await fsp.stat(userMirrorPath)).isFile();
+        const st = await fsp.stat(userMirrorPath);
+        return st.isFile() ? { etag: computeWeakEtag(safeSlug, st.size, st.mtimeMs) } : null;
       } catch {
-        return false;
+        return null;
       }
     }
+  }
+
+  async exists(userSlug: string, relPath: string): Promise<boolean> {
+    return (await this.statObject(userSlug, relPath)) !== null;
   }
 
   async listPrefix(userSlug: string, prefix: string): Promise<string[]> {

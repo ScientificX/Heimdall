@@ -13,6 +13,7 @@ import {
 } from "@/lib/config";
 import { canUseLiveGateway } from "@/lib/lookbook-gen";
 import { getMediaStore } from "@/lib/media-store";
+import { buildTenantMediaUrl } from "@/lib/media-url";
 import {
   getAllArchivedCombinations,
   getAllGarments,
@@ -189,13 +190,18 @@ export async function GET(req: NextRequest) {
     let profileRefUrl: string | null = null;
     try {
       const store = getMediaStore();
-      if (await store.exists(auth.user.slug, refRel)) {
-        profileRefUrl = `/api/media/${refRel}`;
-      } else if (
-        refRel !== "reference/profile_ref.jpg" &&
-        (await store.exists(auth.user.slug, "reference/profile_ref.jpg"))
-      ) {
-        profileRefUrl = "/api/media/reference/profile_ref.jpg";
+      const primaryStat = await store.statObject(auth.user.slug, refRel);
+      if (primaryStat) {
+        profileRefUrl = buildTenantMediaUrl(refRel, auth.user.slug, primaryStat.etag);
+      } else if (refRel !== "reference/profile_ref.jpg") {
+        const fallbackStat = await store.statObject(auth.user.slug, "reference/profile_ref.jpg");
+        if (fallbackStat) {
+          profileRefUrl = buildTenantMediaUrl(
+            "reference/profile_ref.jpg",
+            auth.user.slug,
+            fallbackStat.etag
+          );
+        }
       }
     } catch {
       profileRefUrl = null;

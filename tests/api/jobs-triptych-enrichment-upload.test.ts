@@ -16,6 +16,7 @@ import { GET as enrichmentGET, POST as enrichmentPOST } from "@/app/api/enrichme
 import { POST as jobActionPOST } from "@/app/api/jobs/[id]/route";
 import { GET as jobsGET } from "@/app/api/jobs/route";
 import { DELETE as profilePhotoDELETE, POST as profilePhotoPOST } from "@/app/api/profile/photo/route";
+import { GET as stateGET } from "@/app/api/state/route";
 import { GET as triptychGET, POST as triptychPOST } from "@/app/api/triptych/route";
 import { POST as uploadPOST } from "@/app/api/upload/route";
 import { createUser } from "@/lib/auth";
@@ -23,6 +24,7 @@ import { insertGarmentsBatch } from "@/lib/db";
 import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/config";
 import { enqueueJob, getJobsDb } from "@/lib/job-queue";
 import { getMediaStore } from "@/lib/media-store";
+import { buildTenantMediaUrl } from "@/lib/media-url";
 import { runWithTenant } from "@/lib/tenant-context";
 import type { AuthUser } from "@/lib/types";
 
@@ -434,8 +436,51 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
       makeRequest("/api/profile/photo", { method: "POST", cookie: aliceCookie, body: okRef })
     );
     assert.equal(refPost.status, 200);
-    assert.equal((await refPost.json()).profileRefUrl, "/api/media/reference/profile_ref.png");
+    const refPostJson = await refPost.json();
+    assert.equal(refPostJson.relPath, "reference/profile_ref.png");
+    assert.ok(typeof refPostJson.etag === "string" && refPostJson.etag.startsWith('W/"alice-'));
+    assert.equal(
+      refPostJson.profileRefUrl,
+      buildTenantMediaUrl("reference/profile_ref.png", "alice", refPostJson.etag)
+    );
     assert.equal(await getMediaStore().exists("alice", "reference/profile_ref.png"), true);
+
+    // Replacing photo rotates ETag and profileRefUrl, and GET /api/state serves the matching URL
+    const largerPng = makeValidPng(32, 32);
+    const replaceRef = new FormData();
+    replaceRef.append("file", new File([new Uint8Array(largerPng)], "me2.png", { type: "image/png" }));
+    const replacePost = await profilePhotoPOST(
+      makeRequest("/api/profile/photo", { method: "POST", cookie: aliceCookie, body: replaceRef })
+    );
+    assert.equal(replacePost.status, 200);
+    const replaceJson = await replacePost.json();
+    assert.ok(typeof replaceJson.etag === "string" && replaceJson.etag.startsWith('W/"alice-'));
+    assert.notEqual(replaceJson.etag, refPostJson.etag);
+    assert.notEqual(replaceJson.profileRefUrl, refPostJson.profileRefUrl);
+    assert.equal(
+      replaceJson.profileRefUrl,
+      buildTenantMediaUrl("reference/profile_ref.png", "alice", replaceJson.etag)
+    );
+
+    const aliceStateRes = await stateGET(makeRequest("/api/state", { cookie: aliceCookie }));
+    assert.equal(aliceStateRes.status, 200);
+    const aliceStateJson = await aliceStateRes.json();
+    assert.equal(aliceStateJson.profileRefUrl, replaceJson.profileRefUrl);
+
+    // Boss uploading the same filename receives a distinct ?u=boss URL
+    const bossRef = new FormData();
+    bossRef.append("file", new File([new Uint8Array(largerPng)], "boss.png", { type: "image/png" }));
+    const bossPost = await profilePhotoPOST(
+      makeRequest("/api/profile/photo", { method: "POST", cookie: bossCookie, body: bossRef })
+    );
+    assert.equal(bossPost.status, 200);
+    const bossJson = await bossPost.json();
+    assert.ok(bossJson.profileRefUrl.includes("u=boss"));
+    assert.equal(
+      bossJson.profileRefUrl,
+      buildTenantMediaUrl("reference/profile_ref.png", "boss", bossJson.etag)
+    );
+    assert.notEqual(bossJson.profileRefUrl, replaceJson.profileRefUrl);
 
     const refDel = await profilePhotoDELETE(
       makeRequest("/api/profile/photo", { method: "DELETE", cookie: aliceCookie })

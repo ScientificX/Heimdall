@@ -2528,6 +2528,7 @@ export default function HomePage() {
 
         {tab === "config" && (
           <ControlPlaneView
+            key={state.currentUser?.id ?? "anon"}
             currentUser={state.currentUser}
             instancePolicy={state.instancePolicy}
             profileRefUrl={state.profileRefUrl}

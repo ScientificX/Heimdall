@@ -68,6 +68,7 @@ export async function POST(req: NextRequest) {
       user: buildCurrentUserPayload(user),
     });
     res.headers.set("Set-Cookie", buildSessionCookieHeader(token, req, maxAgeSec));
+    res.headers.set("Clear-Site-Data", '"cache"');
     return res;
   } catch (err) {
     return NextResponse.json(

@@ -21,6 +21,8 @@ import { TasteCalibratorModal } from "@/components/taste/TasteCalibratorModal";
 import { WeekAndTripView } from "@/components/planner/WeekAndTripView";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
 import { useAtelierRouter } from "@/hooks/useAtelierRouter";
+import { useCompletionTickets } from "@/hooks/useCompletionTickets";
+import { useHeimdallTheme } from "@/hooks/useHeimdallTheme";
 import { resolveMobileSlideIndex } from "@/shared/deck-selection";
 import {
   type ActiveTab,
@@ -116,8 +118,6 @@ export default function HomePage() {
   const [activeFlushJobId, setActiveFlushJobId] = useState<string | null>(null);
   const flushLastRenderedRef = useRef<number>(0);
   const flushStartedAtRef = useRef<number>(0);
-  const [tickets, setTickets] = useState<CompletionTicket[]>([]);
-  const ticketSeqRef = useRef(0);
   const [state, setState] = useState<AppStatePayload | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
   const bootErrorRef = useRef<string | null>(null);
@@ -127,38 +127,11 @@ export default function HomePage() {
     initialLane?: CalibrationLaneId;
   }>({ open: false });
 
-  const [theme, setTheme] = useState<"dark" | "light">("light");
-
-  useEffect(() => {
-    try {
-      const stored =
-        document.documentElement.dataset.theme === "dark" ||
-        localStorage.getItem("heimdall_theme") === "dark"
-          ? "dark"
-          : "light";
-      setTheme(stored);
-      document.documentElement.dataset.theme = stored;
-      document.documentElement.classList.toggle("dark", stored === "dark");
-    } catch {
-      // ignore storage failure
-    }
-  }, []);
-
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === "light" ? "dark" : "light";
-      try {
-        document.documentElement.dataset.theme = next;
-        document.documentElement.classList.toggle("dark", next === "dark");
-        localStorage.setItem("heimdall_theme", next);
-        const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", next === "dark" ? "#090A0D" : "#EAEBE6");
-      } catch {
-        // ignore storage failure
-      }
-      return next;
-    });
-  }, []);
+  const { theme, toggleTheme } = useHeimdallTheme();
+  const { tickets, dismissTicket, pushTicket } = useCompletionTickets({
+    idPrefix: "tkt",
+    defaultCategory: "SYS",
+  });
 
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -218,28 +191,12 @@ export default function HomePage() {
     focusedOutfitCacheRef.current.clear();
   }, []);
 
-  const dismissTicket = useCallback((id: string) => {
-    setTickets((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const notify = useCallback((msg: string, opts?: NotifyOptions) => {
-    ticketSeqRef.current += 1;
-    const id = `tkt_${ticketSeqRef.current}_${Date.now().toString(36)}`;
-    const nextTicket: CompletionTicket = {
-      id,
-      tone: opts?.tone ?? "done",
-      category: opts?.category ?? "SYS",
-      message: msg,
-      detail: opts?.detail,
-      durationMs: opts?.durationMs,
-      ttlMs: opts?.ttlMs,
-      actionLabel: opts?.actionLabel,
-      onAction: opts?.onAction,
-      secondaryLabel: opts?.secondaryLabel,
-      onSecondary: opts?.onSecondary,
-    };
-    setTickets((prev) => [...prev.slice(-2), nextTicket]);
-  }, []);
+  const notify = useCallback(
+    (msg: string, opts?: NotifyOptions) => {
+      pushTicket({ ...(opts || {}), message: msg });
+    },
+    [pushTicket]
+  );
 
   const buildTodayKey = useCallback(
     (m: DayMode, locks: string[], temp: string, rain: string, epoch: number) =>

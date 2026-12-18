@@ -13,6 +13,7 @@ import {
 import { AdminJobQueuePanel } from "@/components/admin/AdminJobQueuePanel";
 import { LogViewerPanel } from "@/components/admin/LogViewerPanel";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
+import { useCompletionTickets } from "@/hooks/useCompletionTickets";
 import {
   formatLogBackfillJobOutcome,
   formatLogBackfillQueuedNotice,
@@ -123,8 +124,6 @@ export default function AdminPage() {
   const [data, setData] = useState<AdminPayload | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tickets, setTickets] = useState<CompletionTicket[]>([]);
-  const ticketSeqRef = useRef(0);
 
   // Invites & User Governance state
   const [inviteLabel, setInviteLabel] = useState("");
@@ -233,38 +232,10 @@ export default function AdminPage() {
     }
   }, []);
 
-  const dismissTicket = useCallback((id: string) => {
-    setTickets((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const pushTicket = useCallback(
-    (opts: {
-      tone?: CompletionTone;
-      category?: string;
-      message: string;
-      detail?: string;
-      durationMs?: number;
-      actionLabel?: string;
-      onAction?: () => void;
-    }) => {
-      ticketSeqRef.current += 1;
-      const id = `adm_${ticketSeqRef.current}_${Date.now().toString(36)}`;
-      setTickets((prev) => [
-        ...prev.slice(-2),
-        {
-          id,
-          tone: opts.tone ?? "done",
-          category: opts.category ?? "ADMIN",
-          message: opts.message,
-          detail: opts.detail,
-          durationMs: opts.durationMs,
-          actionLabel: opts.actionLabel,
-          onAction: opts.onAction,
-        },
-      ]);
-    },
-    []
-  );
+  const { tickets, dismissTicket, pushTicket } = useCompletionTickets({
+    idPrefix: "adm",
+    defaultCategory: "ADMIN",
+  });
 
   const emitNotice = useCallback(
     (msg: string, category = "ADMIN") => {

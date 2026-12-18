@@ -47,12 +47,9 @@ import {
   updateGarmentFields,
 } from "../db";
 import {
-  analyzeClosetUtilizationAndOrphans,
   buildSemanticKey,
   computeOutfitHash,
   computeTwinKeyFromIds,
-  packTripCapsule,
-  simulatePurchaseUnlock,
 } from "../styling/engine";
 import { buildTwinCanonicalMap } from "../styling/garment-rules";
 import {

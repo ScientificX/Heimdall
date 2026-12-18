@@ -46,14 +46,9 @@ import {
   updateArchivedCombinationReason,
   updateGarmentFields,
 } from "../db";
-import {
-  analyzeClosetUtilizationAndOrphans,
-  buildSemanticKey,
-  computeOutfitHash,
-  computeTwinKeyFromIds,
-  packTripCapsule,
-  simulatePurchaseUnlock,
-} from "../styling/engine";
+import { buildSemanticKey, computeOutfitHash, computeTwinKeyFromIds } from "../styling/engine";
+import { analyzeClosetUtilizationAndOrphans } from "../styling/analytics";
+import { packTripCapsule, simulatePurchaseUnlock } from "../styling/planners";
 import { buildTwinCanonicalMap } from "../styling/garment-rules";
 import {
   buildCalibrationDuels,

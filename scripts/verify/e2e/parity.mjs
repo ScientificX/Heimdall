@@ -218,6 +218,8 @@ function buildEvaluationSnapshot() {
 
     const compileFiles = [
       path.join(REPO_ROOT, "src/lib/styling/engine.ts"),
+      path.join(REPO_ROOT, "src/lib/styling/planners.ts"),
+      path.join(REPO_ROOT, "src/lib/styling/analytics.ts"),
       path.join(REPO_ROOT, "src/lib/db/index.ts"),
       path.join(REPO_ROOT, "src/lib/styling/taste-calibrator.ts"),
       path.join(REPO_ROOT, "src/lib/core/config.ts"),
@@ -234,6 +236,8 @@ function buildEvaluationSnapshot() {
 
     dbMod = require(path.join(libDir, "db/index.js"));
     const engineMod = require(path.join(libDir, "styling/engine.js"));
+    const plannersMod = require(path.join(libDir, "styling/planners.js"));
+    const analyticsMod = require(path.join(libDir, "styling/analytics.js"));
     const calMod = require(path.join(libDir, "styling/taste-calibrator.js"));
     const tenantMod = require(path.join(libDir, "core/tenant-context.js"));
 
@@ -275,7 +279,7 @@ function buildEvaluationSnapshot() {
         { dayLabel: "Day 4", mode: "evening_drinks", tempC: 9, rainRisk: true },
         { dayLabel: "Day 5", mode: "casual_weekend", tempC: 9, rainRisk: true },
       ];
-      const trip = engineMod.packTripCapsule(garments, tripDays, affinity, lookbooks, archivedFilter);
+      const trip = plannersMod.packTripCapsule(garments, tripDays, affinity, lookbooks, archivedFilter);
       const tripCapsule = {
         totalItemsCount: trip.totalItemsCount,
         capsuleIds: trip.capsuleItems.map((g) => g.id).sort(),
@@ -283,7 +287,7 @@ function buildEvaluationSnapshot() {
         dailyScores: trip.dailyOutfits.map((d) => d.outfit.totalScore),
       };
 
-      const analytics = engineMod.analyzeClosetUtilizationAndOrphans(
+      const analytics = analyticsMod.analyzeClosetUtilizationAndOrphans(
         garments,
         WEATHER_PROFILES.mild_dry,
         affinity,

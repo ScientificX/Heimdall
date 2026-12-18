@@ -25,7 +25,8 @@ import {
   getPairwiseAffinityMap,
   getTodayLiveRendersCount,
 } from "@/lib/db";
-import { generateRankedOutfits, resolveFocusedOutfit, solveFiveDayWeek } from "@/lib/styling/engine";
+import { generateRankedOutfits, resolveFocusedOutfit } from "@/lib/styling/engine";
+import { solveFiveDayWeek } from "@/lib/styling/planners";
 import { createTraceId, logEvent, sanitizeTraceId } from "@/lib/observability/logger";
 import { getOpenSearchSinkStats } from "@/lib/observability/opensearch-sink";
 import { getVisionRetagQueue } from "@/lib/enrichment/retag-queue";

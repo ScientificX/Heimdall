@@ -308,6 +308,8 @@ function main() {
   try {
     const compileRoot = compileTs(compileOut, [
       path.join(REPO_ROOT, "src/lib/styling/engine.ts"),
+      path.join(REPO_ROOT, "src/lib/styling/planners.ts"),
+      path.join(REPO_ROOT, "src/lib/styling/analytics.ts"),
       path.join(REPO_ROOT, "src/lib/styling/style-packs.ts"),
       path.join(REPO_ROOT, "src/lib/lookbook/triptych-baker.ts"),
       path.join(REPO_ROOT, "src/lib/db/index.ts"),
@@ -321,6 +323,8 @@ function main() {
     const configMod = req(path.join(libDir, "core/config.js"));
     dbMod = req(path.join(libDir, "db/index.js"));
     const engineMod = req(path.join(libDir, "styling/engine.js"));
+    const plannersMod = req(path.join(libDir, "styling/planners.js"));
+    const analyticsMod = req(path.join(libDir, "styling/analytics.js"));
     const triptychMod = req(path.join(libDir, "lookbook/triptych-baker.js"));
     const tenantCtxMod = req(path.join(libDir, "core/tenant-context.js"));
 
@@ -466,7 +470,7 @@ function main() {
     console.log("[PASS] Warm-weather 1-piece thermal floor & rainy suede footwear shield");
 
     // 4. Trip Capsule anti-repeat on dresses + Womenswear Bridge Archetypes + MMU 4-lane Calibration Seeding
-    const trip = engineMod.packTripCapsule(
+    const trip = plannersMod.packTripCapsule(
       dbMod.getAllGarments(),
       [
         { dayLabel: "Day 1", mode: "sharp_tailoring", tempC: 12, rainRisk: false },
@@ -487,7 +491,7 @@ function main() {
       "Trip capsule must never re-wear the same unwashed dress across days"
     );
 
-    const analytics = engineMod.analyzeClosetUtilizationAndOrphans(
+    const analytics = analyticsMod.analyzeClosetUtilizationAndOrphans(
       dbMod.getAllGarments(),
       makeWeather(11, false),
       new Map(),
@@ -517,7 +521,7 @@ function main() {
         stylePack: "unisex",
       },
     });
-    const unisexAnalytics = engineMod.analyzeClosetUtilizationAndOrphans(
+    const unisexAnalytics = analyticsMod.analyzeClosetUtilizationAndOrphans(
       dbMod.getAllGarments(),
       makeWeather(11, false),
       new Map(),

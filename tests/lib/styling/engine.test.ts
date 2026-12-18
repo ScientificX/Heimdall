@@ -3,18 +3,16 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { DEFAULT_CONFIG, saveConfig } from "@/lib/core/config";
 import type { LookbookEntry } from "@/lib/db";
 import {
-  analyzeClosetUtilizationAndOrphans,
   buildSemanticKey,
   computeOutfitHash,
   filterEligibleGarments,
   generateRankedOutfits,
   isOutfitArchived,
-  packTripCapsule,
   resolveFocusedOutfit,
   scoreOutfitCandidate,
-  simulatePurchaseUnlock,
-  solveFiveDayWeek,
 } from "@/lib/styling/engine";
+import { analyzeClosetUtilizationAndOrphans } from "@/lib/styling/analytics";
+import { packTripCapsule, simulatePurchaseUnlock, solveFiveDayWeek } from "@/lib/styling/planners";
 import { saveLookbookEntry } from "@/lib/db";
 import {
   formatOutfitEditorialTitle,

@@ -24,7 +24,6 @@ import type {
   UserStatus,
 } from "../../types";
 
-export const SESSION_COOKIE_NAME = "heimdall_session";
 const RESERVED_SLUGS = new Set([
   "__legacy__",
   "system",
@@ -141,36 +140,8 @@ export function getUsersDb(): DatabaseSync {
   return db;
 }
 
-const SCRYPT_KEY_BYTES = 64;
-const SCRYPT_SALT_RE = /^[0-9a-f]{16,}$/i;
-const SCRYPT_DIGEST_RE = /^[0-9a-f]{128}$/i;
-
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, SCRYPT_KEY_BYTES).toString("hex");
-  return `scrypt$${salt}$${derived}`;
-}
-
-export function verifyPassword(password: string, storedHash: string): boolean {
-  if (!password) return false;
-  const parts = String(storedHash || "").split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  const [, salt, hexDigest] = parts;
-  if (!salt || !hexDigest) return false;
-  if (!SCRYPT_SALT_RE.test(salt) || !SCRYPT_DIGEST_RE.test(hexDigest)) return false;
-  try {
-    const expected = Buffer.from(hexDigest, "hex");
-    if (expected.length !== SCRYPT_KEY_BYTES) return false;
-    const actual = crypto.scryptSync(password, salt, SCRYPT_KEY_BYTES);
-    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
-  } catch {
-    return false;
-  }
-}
-
-function sha256Hex(raw: string): string {
-  return crypto.createHash("sha256").update(raw).digest("hex");
-}
+import { hashPassword, sha256Hex, verifyPassword } from "./auth-crypto";
+export { hashPassword, sha256Hex, verifyPassword } from "./auth-crypto";
 
 function rowToAuthUser(r: Record<string, unknown>): AuthUser {
   return {
@@ -418,72 +389,22 @@ export function deleteAllSessionsForUser(userId: string): void {
   db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
 }
 
-export function parseCookieHeader(cookieHeader: string | null, name: string): string | null {
-  if (!cookieHeader) return null;
-  for (const part of cookieHeader.split(";")) {
-    const idx = part.indexOf("=");
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    if (k === name) {
-      const v = part.slice(idx + 1).trim();
-      try {
-        return decodeURIComponent(v);
-      } catch {
-        return v;
-      }
-    }
-  }
-  return null;
-}
-
-/** Extracts client IP prioritizing Cloudflare Tunnel's `CF-Connecting-IP` header. */
-export function getClientIp(req: Request): string {
-  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
-  const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first;
-  }
-  return "127.0.0.1";
-}
-
-export function isSecureRequest(req: Request): boolean {
-  if (isMultiUserInitialized() && loadGlobalConfig().auth.forceSecureCookies) return true;
-  if (process.env.FORCE_SECURE_COOKIES === "1") return true;
-  const xfProto = req.headers.get("x-forwarded-proto");
-  if (xfProto) {
-    const first = xfProto.split(",")[0]?.trim().toLowerCase();
-    if (first === "https") return true;
-  }
-  try {
-    return new URL(req.url).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-export function buildSessionCookieHeader(
-  token: string,
-  req: Request,
-  maxAgeSec: number
-): string {
-  const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    `Max-Age=${Math.max(0, Math.round(maxAgeSec))}`,
-  ];
-  if (isSecureRequest(req)) {
-    parts.push("Secure");
-  }
-  return parts.join("; ");
-}
-
-export function buildClearSessionCookieHeader(req: Request): string {
-  return buildSessionCookieHeader("", req, 0);
-}
+import {
+  SESSION_COOKIE_NAME,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  getClientIp,
+  isSecureRequest,
+  parseCookieHeader,
+} from "./auth-http";
+export {
+  SESSION_COOKIE_NAME,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  getClientIp,
+  isSecureRequest,
+  parseCookieHeader,
+} from "./auth-http";
 
 export function checkRateLimit(
   bucket: string,

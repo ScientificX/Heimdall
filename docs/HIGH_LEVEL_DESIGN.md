@@ -11,7 +11,7 @@
 3. **Graceful Degradation by Default**:
    - If **Open-Meteo** is offline or times out (`3.5s`), Heimdall falls back to a deterministic 5-day Dublin temperate rain/chill profile (`buildFallbackForecast`) and caches the result for 15 minutes.
    - If **OpenSearch** is disabled or unreachable, logs continue writing to local daily JSONL files and `stdout`, while an in-memory circuit breaker (`5s -> 15s -> 30s -> 60s`) protects request latency; logs can be idempotently backfilled later via deterministic `_id = eventId`.
-   - If **CLIProxyAPI** / Gemini Direct is unavailable or capped by `dailyAutoRenderCap`, `directImgenMode: "auto"` routes lookbook generation through the zero-cost **Antigravity Bridge** (or queues prompts cleanly in `bake_queue.json`).
+   - If **CLIProxyAPI** / Gemini Direct is unavailable or capped by `dailyAutoRenderCap`, `directImgenMode: "auto"` routes lookbook generation through the zero-cost **Antigravity Bridge** (or queues prompts cleanly in SQLite `wardrobe.db:bake_queue`).
 4. **Deterministic Invalidation & Fast Interactive Re-Querying**: Database mutations increment an in-memory monotonic `dbRevision`, allowing `/api/state?slim=1` to compute or serve cached 75-look rankings cleanly without re-serializing all 133 garments, 5-day forecasts, and analytics on every filter or mode toggle.
 5. **Strict Secret Isolation**: Sensitive credentials never share a file with shareable config (`config.json`) and are recursively scrubbed from all structured logs and HTTP API responses.
 
@@ -27,19 +27,21 @@ flowchart TB
   end
 
   subgraph App["Heimdall Next.js 15 App Server (Port 3000)"]
-    ui["Client App Shell (page.tsx, URL Router, 11 Feature Components)"]
+    ui["Client App Shell (page.tsx, URL Router, 17 Components, useJobsPoller)"]
     apiState["GET /api/state (Slim & Full State + Caches)"]
-    apiActions["POST /api/actions (27 Mutations & Bridge Dispatch)"]
-    apiLogs["GET & POST /api/logs (Dual-Source Search & Ops)"]
-    apiUpload["POST /api/upload (Garment Image Ingestion)"]
-    apiMedia["GET /api/media/* (ETag Static Asset Cache)"]
-    libs["Server Domain Libs (engine, taste-calibrator, db, lookbook-gen, bridge, logger)"]
+    apiActions["POST /api/actions (28+ Mutations & Job/Bridge Dispatch)"]
+    apiJobs["GET /api/jobs & POST /api/jobs/[id] (Unified Queue & Admin Monitor)"]
+    apiLogs["GET & POST /api/logs (Dual-Source Search & Async Backfill/Prune)"]
+    apiUpload["POST /api/upload & /api/enrichment (Disk-Spooled Pipeline + CV Sidecar)"]
+    apiMedia["GET /api/media/* (Private Tenant MediaStream)"]
+    libs["Server Domain Libs (engine, job-queue, job-handlers, enrichment-jobs, retag-queue, bridge, logger)"]
   end
 
   subgraph Storage["Self-Contained Persistence Layer (./data)"]
-    sqlite[("wardrobe.db (SQLite WAL - 7 Tables)")]
+    jobsDb[("system/jobs.db & system/users.db (SQLite WAL Queue + Auth)")]
+    sqlite[("users/<slug>/wardrobe.db (SQLite WAL + Staging Tables)")]
     cfg["config.json & secrets.local.json"]
-    seed["seed_catalog.json, bake_queue.json & antigravity_jobs.json"]
+    seed["seed_catalog.json & cache/{uploads,jobs} Spool"]
     media["garments/{cards,cutouts}, lookbooks & reference/profile_ref.jpg"]
     logsDisk["logs/heimdall-YYYY-MM-DD.jsonl"]
   end
@@ -149,20 +151,17 @@ sequenceDiagram
     Gateway->>Gateway: Call Gemini SDK or CLIProxyAPI (gemini_v1beta / openai_chat)
     Gateway->>Disk: Write live_{hash}.{ext}, upsert lookbooks + seed_catalog.json, remove from bake_queue
     Gateway-->>Actions: { ok: true, filePath, engine: live_gateway }
-  else Route to Antigravity Bridge ($0 Antigravity Direct)
-    Router->>Bridge: dispatchBakeToAntigravity(items, mode, traceId)
-    Bridge->>AG: POST ConversationService/CreateConversation (tags: heimdall, lookbook-bake)
-    Bridge->>Disk: Persist job in antigravity_jobs.json (status: running)
+  else Route to Antigravity Bridge ($0 Antigravity Direct via jobs.db)
+    Router->>Bridge: Enqueue antigravity.bake -> ConversationService/CreateConversation
+    Bridge->>Disk: Transition job to waiting_external in system/jobs.db (external_ref, 5s poll)
     Bridge-->>Actions: { ok: true, job, engine: antigravity_direct }
-    Actions-->>UI: Begin periodic poll_antigravity_jobs
+    Actions-->>UI: Trigger unified useJobsPoller (GET /api/jobs, 2s visibility-aware)
     AG->>AG: Spawn image-generator subagent(s) with garment + profile refs
     AG->>Disk: Atomic save .tmp.bake_{hash}.webp -> mv bake_{hash}.webp
-    UI->>Actions: POST { action: poll_antigravity_jobs }
-    Actions->>Bridge: syncAntigravityJobs(traceId)
-    Bridge->>Disk: Detect bake_{hash}.webp (> 4096 bytes)
+    Bridge->>Disk: Background 5s reconciler detects bake_{hash}.webp (> 4096 bytes)
     Bridge->>Disk: Save lookbooks row, append seed_catalog.json, pop bake_queue, mark completed
     Bridge->>AG: Check GetConversation + ListConversations(parentConversationId) before idle settle
-    Bridge-->>UI: { jobs, activeHashes, lookbooksCount }
+    UI->>Actions: POST { action: poll_antigravity_jobs } (optional explicit refresh)
   end
 ```
 

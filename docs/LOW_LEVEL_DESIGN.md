@@ -483,16 +483,18 @@ stateDiagram-v2
 
 ---
 
-### 3.3 Flat File Contracts Under `./data/`
+### 3.3 Flat File & SQLite Queue Contracts Under `./data/`
+
+- **`./data/system/jobs.db` (`src/lib/job-queue.ts`, SQLite WAL):** Durable multi-tenant execution queue (`jobs` table with partial unique active `idempotency_key` index and `waiting_external` poll index `idx_jobs_external_poll`). Supports bounded per-pool caps (`cv_sidecar` 1/1, `imgen_gateway` 2/1, `vlm_tagger` 2/1, `io_local` 2/1, `antigravity_rpc` 2/2), backpressure (`maxActivePerTenant: 10`, `maxActiveImportsPerTenant: 3`, `maxGlobalDepth: 100`, `maxSpoolMb: 1024`), 60s leases with 20s renewal, 5s server-side `waiting_external` reconciler (`reconcileDueExternalJobsOnce`), and priority tiers (`100` interactive uploads/rotates/slices, `90` live/direct renders, `80` commits/compositing, `50` batch imports/flushes/retags, `40` `retag.batch`, `20` `logs.*`).
+- **`./data/users/<slug>/wardrobe.db` staging tables (`src/lib/db.ts`):** `bake_queue`, `enrichment_batches`, `enrichment_draft_items`, `retag_queue`, and `retag_queue_meta` (migrated one-time to `.migrated` from legacy JSONs). Staging mutations never call `invalidateContextCaches()` / bump `getDbRevision()`.
 
 | File | Writer Module | Reader Module(s) | Retention / Format Specification |
 | :--- | :--- | :--- | :--- |
-| `./data/config.json` | `src/lib/config.ts` | All server & API modules | Validated by Zod `AppConfigSchema`; cached in memory keyed by `mtimeMs`; defaults created automatically if missing. |
-| `./data/secrets.local.json` | `src/lib/config.ts` | `config.ts`, `lookbook-gen.ts`, `opensearch-sink.ts` | JSON map of `{ geminiApiKey, cliProxyApiKey, opensearchPassword, opensearchApiKey }`. Never returned by HTTP GET; only boolean presence flags are exposed. |
-| `./data/seed_catalog.json` | `src/lib/db.ts` (`appendLookbookToSeedCatalog`) | `src/lib/db.ts` | Canonical `{ garments: Garment[], lookbooks: LookbookEntry[] }` snapshot keeping newly generated lookbooks portable across hosts. |
-| `./data/bake_queue.json` | `src/lib/bake-queue.ts` | `bake-queue.ts`, `antigravity-bridge.ts`, `actions/route.ts` | Array of `BakeQueueItem` ordered newest-first; items are auto-removed on `live_lookbook`, `ingest_baked_lookbook`, auto-detect file drop, or `archive_combination`. |
-| `./data/antigravity_jobs.json` | `src/lib/antigravity-bridge.ts` | `antigravity-bridge.ts`, `state/route.ts`, `actions/route.ts` | Capped to the **20 most recent** `AntigravityBakeJob` records; polled on full `/api/state` loads and `poll_antigravity_jobs`. |
-| `./data/logs/heimdall-YYYY-MM-DD.jsonl` | `src/lib/logger.ts` | `logger.ts`, `logs/route.ts` | Line-delimited `StructuredLogEntry` records; max `10 MB` (`MAX_DAILY_LOG_BYTES`) per day; auto-pruned hourly beyond `logging.retentionDays` (`14`). |
+| `./data/system/global_config.json` & `config.json` | `src/lib/config.ts` | All server & API modules | Validated by Zod schemas; cached in memory keyed by `mtimeMs`; defaults created automatically if missing. |
+| `./data/secrets.local.json` & per-user `secrets.local.json` | `src/lib/config.ts` | `config.ts`, `lookbook-gen.ts`, `opensearch-sink.ts` | JSON map of `{ geminiApiKey, cliProxyApiKey, opensearchPassword, opensearchApiKey }`. Never returned by HTTP GET or persisted inside `jobs.db`. |
+| `./data/users/<slug>/seed_catalog.json` | `src/lib/db.ts` (`commitEnrichmentGarmentsAtomically`, `commitLookbooksAndDequeueBatch`) | `src/lib/db.ts` | Canonical `{ garments: Garment[], lookbooks: LookbookEntry[] }` snapshot written atomically via temp file + rename. |
+| `./data/cache/{uploads,jobs}/<jobId>/` | `upload`, `enrichment`, `retag-queue`, `triptych-baker` | `job-handlers.ts`, `job-queue.ts` | Disk-spooled multipart uploads and intermediate contact sheets bounded by `maxSpoolMb` (`1024 MB`); pruned immediately on stage handoff/terminal cleanup. |
+| `./data/logs/heimdall-YYYY-MM-DD.jsonl` | `src/lib/logger.ts` | `logger.ts`, `logs/route.ts` | Line-delimited `StructuredLogEntry` records; `traceId` clamped to `/^[a-zA-Z0-9_-]{4,64}$/`; max `10 MB` (`MAX_DAILY_LOG_BYTES`) per day; auto-pruned beyond `logging.retentionDays` (`14`). |
 
 ---
 
@@ -629,7 +631,8 @@ All defaults are elided from the URL (`?` is omitted on default Today view) and 
 | `pin` | Comma-separated `garmentId`s | `tab=today` | Required locked garments (`lockedIds`). |
 | `vibe` | `all` or look vibe filter | `view=deck` | Sub-filter inside Spotlight Deck Cycler. |
 | `photos` | `1` | `view=deck` | Shows verified 1:1 full-body photos only. |
-| `look` | `number >= 1` | `view=deck` | Active 1-based deck card index. |
+| `outfit` | 6–64 char `signatureHash` (`[a-zA-Z0-9_-]`) | `tab=today` (`view=deck`) | Canonical outfit combo deep link (infers `view=deck` when `view` is omitted; overrides and elides `look` when set). |
+| `look` | `number >= 1` | `view=deck` | Legacy 1-based deck card index fallback (upgraded to `outfit` on load). |
 | `compare` | `1` | `view=deck` | Opens side-by-side comparison tray. |
 | `panel` | `orphans` \| `cpw` \| `workhorses` | `tab=closet` | Active Closet Analytics sub-panel. |
 | `cat` | `all` or `GarmentCategory` | `tab=closet` | Category filter in garment grid. |
@@ -668,8 +671,9 @@ Retrieves scored outfit recommendations and full application state. Sets `X-Heim
   - `tempOverride`: Optional numeric `°C` simulation override
   - `rainOverride`: `"true" | "false"` rain commute simulation toggle
   - `includeWeek`: `"0"` skips `solveFiveDayWeek()` (`cachedWeekPlan` used when `"1"` / omitted)
-  - `slim`: `"1"` returns fast path `{ todayWeather, todayOutfits, lookbooksCount }` without querying Antigravity Bridge or rebuilding analytics/week plan
-- **Full Response (`slim !== "1"`)**: `{ config, hasGeminiKey, hasCliProxyKey, hasOpenSearchSecret, openSearchSinkStats, antigravityBridge, antigravityJobs, activeBakingHashes, todayLiveRendersCount, bakeQueue, archivedCombinations, formalityAudit, calibrationOverview, todayWeather, forecasts, garments, lookbooksCount, todayOutfits, weekPlan, wearLogs, topPairs }`.
+  - `slim`: `"1"` returns fast path `{ todayWeather, todayOutfits, lookbooksCount, focusedOutfit? }` without querying Antigravity Bridge or rebuilding analytics/week plan
+  - `outfit`: Optional `signatureHash` (`^[a-zA-Z0-9_-]{6,64}$`; HTTP `400` if malformed). Resolves off-board or unavailable deep links (`focusedOutfit` returned on both `slim=1` and full responses with status `in_board` | `outside_top_limit` | `diversity_skipped` | `archived` | `in_laundry` | `inactive_scope` | `mode_or_weather_veto` | `pin_mismatch` | `not_found`).
+- **Full Response (`slim !== "1"`)**: `{ config, hasGeminiKey, hasCliProxyKey, hasOpenSearchSecret, openSearchSinkStats, antigravityBridge, antigravityJobs, activeBakingHashes, todayLiveRendersCount, bakeQueue, archivedCombinations, formalityAudit, calibrationOverview, todayWeather, forecasts, garments, lookbooksCount, todayOutfits, focusedOutfit?, weekPlan, wearLogs, topPairs }`.
 
 ### 5.2 `POST /api/actions`
 Executes all **27** mutating and computational wardrobe/calibration/imaging operations, keyed by `body.action` and returning `{ ..., traceId }` with `X-Heimdall-Trace-Id`.
@@ -686,19 +690,19 @@ Executes all **27** mutating and computational wardrobe/calibration/imaging oper
 | `update_config` | `configPatch` (`Partial<AppConfig>`) | Zod-merges patch into `./data/config.json` (preserving `tasteProfile.lanes`); returns `{ ok, config }`. |
 | `save_api_key` | `keyType` (`"gemini" \| "cli_proxy"`), `apiKey` | Saves or clears key in `./data/secrets.local.json`. |
 | `probe_image_gateway` | `override?` (`{ provider, baseUrl, protocol }`) | Queries `/v1beta/models` or `/v1/models`; returns `{ ok, provider, endpoint, latencyMs, models, imageModels, warning?, error? }`. |
-| `queue_bake_lookbook` | `slotIds`, `dayMode?` | Deduplicates by `signatureHash`, appends to `bake_queue.json`; returns `{ ok, item, alreadyQueued, bakeQueue }`. |
-| `remove_bake_queue_item` | `signatureHash?`, `clearAll?` | Removes single item or clears `bake_queue.json`; returns `{ ok, bakeQueue }`. |
-| `archive_combination` | `slotIds` OR (`signatureHash`, `garmentIds[]`, `title?`), `dayMode?`, `lookbookImage?`, `reason?` | Inserts into `archived_combinations` (max 140-char reason), pops from `bake_queue.json`; returns `{ ok, archived, archivedCombinations, bakeQueue }`. |
+| `queue_bake_lookbook` | `slotIds`, `dayMode?` | Deduplicates by `signatureHash`, inserts into `wardrobe.db:bake_queue`; returns `{ ok, item, alreadyQueued, bakeQueue }`. |
+| `remove_bake_queue_item` | `signatureHash?`, `clearAll?` | Removes single item or clears `wardrobe.db:bake_queue`; returns `{ ok, bakeQueue }`. |
+| `archive_combination` | `slotIds` OR (`signatureHash`, `garmentIds[]`, `title?`), `dayMode?`, `lookbookImage?`, `reason?` | Inserts into `archived_combinations` (max 140-char reason), pops from `wardrobe.db:bake_queue`; returns `{ ok, archived, archivedCombinations, bakeQueue }`. |
 | `restore_archived_combination` | `signatureHash?`, `clearAll?` | Restores one or all archived combinations; returns `{ ok, archivedCombinations }`. |
 | `update_archived_reason` | `signatureHash`, `reason` | Edits archive note (`max 140` chars); returns `{ ok, archivedCombinations }`. |
 | `pack_trip` | `days[]` (`TripDayRequest[]`) | Solves optimal carry-on capsule; returns `{ ok, plan }`. *(Note: omits `traceId` wrapper).* |
 | `closet_analytics` | *(none)* | Returns cached or freshly computed `ClosetAnalyticsReport` keyed by `dbRevision \| includeIncomingOrders`. |
 | `simulate_purchase` | `candidate` (`Garment`) | Evaluates hypothetical garment across all 5 modes; returns `{ ok, simulation }`. |
-| `generate_live_lookbook` | `slotIds` | Calls `generateLiveLookbookIfEnabled()`; enforces `features.liveLookbookGeneration` & `dailyAutoRenderCap`. |
-| `flush_bake_queue_to_antigravity` | `signatureHashes?[]` | Dispatches up to `10` queued items to Antigravity `ConversationService`; returns `{ ok, job, bakeQueue, antigravityJobs }`. |
-| `direct_render_outfit` | `slotIds`, `dayMode?`, `engineOverride?` | Routes `"auto" | "live_gateway" | "antigravity_direct"` to live gateway or immediate single-item Antigravity job. |
-| `ingest_baked_lookbook` | `signatureHash`, `fileName`, `semanticKey?`, `title?`, `garmentIds?[]` | Validates filename (`^[a-zA-Z0-9_-]+\.(webp\|png\|jpg\|jpeg)$`) exists in `./data/lookbooks/`, saves DB + seed entry, marks job hash complete. |
-| `poll_antigravity_jobs` | *(none)* | Runs `syncAntigravityJobs()`; returns `{ ok, jobs, activeHashes, bakeQueue, lookbooksCount }`. |
+| `generate_live_lookbook` | `slotIds` | Enqueues `lookbook.render` (priority `90`) via `jobs.db`; enforces `features.liveLookbookGeneration` & atomic CAS render quotas. |
+| `flush_bake_queue_to_antigravity` | `signatureHashes?[]`, `async?` | Enqueues `antigravity.bake` (`priority: 50`, `waiting_external`); returns dispatched `200` (sync wait for dispatch) or `202` when `async: true`. |
+| `direct_render_outfit` | `slotIds`, `dayMode?`, `engineOverride?`, `regenerate?`, `async?` | Routes `"auto" \| "live_gateway" \| "antigravity_direct"` via `lookbook.render` (`priority: 90`) or `antigravity.bake` (`priority: 90`). |
+| `ingest_baked_lookbook` | `signatureHash`, `fileName`, `semanticKey?`, `title?`, `garmentIds?[]` | Validates filename (`^[a-zA-Z0-9_-]+\.(webp\|png\|jpg\|jpeg)$`) exists in `lookbooks/`, saves DB + seed entry, updates `antigravity.bake` progress/completion in `jobs.db`. |
+| `poll_antigravity_jobs` | *(none)* | Reconciles active `antigravity.bake` jobs (sharing the server `reconciling` mutex with the 5s background sweep); returns `{ ok, jobs, activeHashes, bakeQueue, lookbooksCount }`. |
 | `start_taste_calibration` | `lane?`, `bucketFilter?`, `rounds?` | Builds lane-filtered A/B duels avoiding recent DB pairs; returns `{ ok, sessionId, lane, laneCounts, duels, audit }`. |
 | `submit_taste_calibration` | `sessionId`, `lane`, `decisions[]`, `candidates` | Processes archives, logs swipe affinity deltas (`+0.16`/`-0.06` or `-0.35`), solves lane or cohesion weights, saves config & DB session; returns `{ ok, lane, tasteProfile, archetype, summary, newlyArchivedCount, archivedCombinations, audit, calibrationOverview }`. |
 | `reset_taste_calibration` | `lane?` | Resets single style lane (reversing its tracked deltas), `high_low_audit` cohesion only, or full reset across all tables/config. |
@@ -713,15 +717,18 @@ Executes all **27** mutating and computational wardrobe/calibration/imaging oper
   - `probe_opensearch`: Tests connection (`override?`) and optionally calls `ensureOpenSearchTemplate()` when `initTemplate=true`.
   - `init_opensearch_template`: Creates/updates `{indexPrefix}-template` (`number_of_replicas: 0`).
   - `flush_opensearch`: Forces immediate `flushOpenSearchBuffer(true)`.
-  - `backfill_opensearch`: Ensures template then upserts local JSONL entries for `date?` (or latest) idempotently (`_id = eventId`). Returns `502` if template init fails.
-  - `save_opensearch_secret`: Stores `basic` password or `api_key` in `./data/secrets.local.json`.
-  - `prune_logs`: Triggers `pruneOldLogs(retentionDays?)` and returns remaining dates.
+  - `backfill_opensearch`: Enqueues `logs.backfill` (`pool: "io_local"`, `priority: 20`, `maxAttempts: 3`) after rejecting any secret-bearing `override` keys (`400`, allowlisting only `{ url, indexPrefix, authType, username, allowInsecureTls }` while reading saved credentials at runtime). Returns `202` asynchronously by default (`{ ok: true, async: true, deduplicated, queueJob, sinkStats, traceId }`), or `200`/`409`/`500`/`502` synchronously when `sync: true` (matching `retag.batch` / `enrichment.retag`).
+  - `save_opensearch_secret`: Stores `basic` password or `api_key` in `system/secrets.local.json`.
+  - `prune_logs`: Enqueues `logs.prune` (`pool: "io_local"`, `priority: 20`) and returns `200` (`{ ok, removed, dates }`) or `202` when `async: true`.
 
-### 5.4 `POST /api/upload`
-Accepts `multipart/form-data` (`file`, `name`, `category`, `subcategory`, `colorFamily`, `primaryColor`, `pattern`, `formality`, `warmth`, `careLevel`, `fitSilhouette`, `costEur?`), writes image buffer to both `./data/garments/cards/custom_<ts>.<ext>` and `./data/garments/cutouts/custom_<ts>.<ext>`, maps fallback hex/L by `colorFamily`, inserts owned `garment` row (`segmented = 0`), invalidates DB cache, and logs `garment.uploaded`. Returns `{ ok: true, id, traceId }`.
+### 5.4 `POST /api/upload`, `GET/POST /api/enrichment`, and `GET/POST /api/jobs`
+- **`POST /api/upload`**: Rate-limited (`30/min` per `userId:ip`), validates `15 MB` + magic bytes, checks `assertSpoolBudget()`, spools raw photo under `data/cache/uploads/<jobId>/`, and enqueues `upload.single` (`priority: 100`, `tag` -> `segment` with graceful worker-down fallback). Returns `200` (`{ ok, id, garment, segmented, traceId }`) synchronously or `202` when `async=1`/`true`.
+- **`GET/POST /api/enrichment`**: `GET` returns batches, `retagQueue`, and sanitized `workerHealth` (stripping internal `workerUrl` for non-admins). Multipart `POST` is rate-limited (`10/min` per `userId:ip`), enforces `maxZipMb` (`95 MB`), `60` files × `15 MB`, `300 MB` aggregate file cap (`413`), and `assertSpoolBudget()` (`429`), then disk-spools inputs and enqueues `enrichment.import` (`normalize` -> `tag` -> `segment` processing 1–2 items/claim; returns `202`, or `200` when `sync=1`). Actions dispatch `enrichment.retag` (`202` / `sync`), `enrichment.transform_item` (`priority: 100`, `200` / `async`), `enrichment.commit` (`priority: 80`, atomic `awaiting_review -> committing`, `200` / `async`), `resume_job`, and `retag.batch` (`run_retag_queue`, 9 items/tick `prep` -> `tag` with `preserveOrder: true` on worker `/normalize-batch` + `01_`..`09_` prefix matching and targeted garment column updates).
+- **`GET /api/jobs` & `POST /api/jobs/[id]`**: Lists tenant jobs and pool stats (`?scope=all` restricted to `admin` `403`, consumed by unified `useJobsPoller` and `/admin?tab=jobs`), and supports `cancel` | `retry` | `resume` (cross-tenant `404` for non-admins, invalid transitions `409`).
 
 ### 5.5 `GET /api/media/[...slug]`
-Serves binary assets strictly under `path.resolve(getDataDir())`:
-- Blocks directory traversal with HTTP `403` (`media.forbidden`), missing paths with HTTP `404`.
-- Generates weak `ETag: W/"<sizeHex>-<mtimeHex>"` with HTTP `304` negotiation and `Cache-Control: public, max-age=604800, stale-while-revalidate=2592000`.
-- Maintains an in-memory FIFO buffer (`MEDIA_CACHE`, max `360` files), invalidated per file when `mtimeMs` changes.
+Serves tenant-scoped binary assets via `getMediaStore()` (`R2MediaStore` or `LocalDiskMediaStore`):
+- Enforces session auth (`401`), prefix/extension allowlist (`garments/cards/`, `garments/cutouts/`, `garments/staging/`, `lookbooks/`, `reference/` with `.webp`/`.jpg`/`.jpeg`/`.png`) & traversal guard (`403` `media.forbidden`), and missing paths (`404`). Rejects mismatched `?u=<slug>` query params with `404` and `Cache-Control: no-store`.
+- Generates tenant-scoped weak `ETag: W/"<slug>-<sizeHex>-<mtimeHex>"` with HTTP `304` `If-None-Match` negotiation, `Vary: Cookie`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: sandbox`.
+- Serves `reference/*` with `Cache-Control: private, no-cache` (cached locally in browser and revalidated via `ETag`) and other allowlisted media with `Cache-Control: private, max-age=604800, stale-while-revalidate=2592000`, backed by a `128 MB` byte-capped RAM LRU + disk cache tier.
+- `profileRefUrl` returned by `POST /api/profile/photo` and `GET /api/state` uses `/api/media/reference/profile_ref.<ext>?u=<slug>&v=<etagToken>` (while `userProfile.referencePhotoPath` stays bare), and successful `POST /api/auth/login`, `POST /api/auth/logout`, and `POST /api/auth/redeem-invite` responses emit `Clear-Site-Data: "cache"`.

@@ -1,9 +1,10 @@
 # Lookbook Regeneration, Provenance & Bake Queue Triptych Packing — Implementation Plan
 
-**Status:** Proposed — Ready for Execution (Part 1 first; Part 2 `2K` + `direct_cards` gate verified live on `2026-12-17`)  
+**Status:** Implemented (committed across `9459d56`..`adfded6`)  
 **Date:** `2026-12-17`  
 **Repo Baseline:** `HEAD` `658cd9d` (`Docs: refresh README with dark-primary Graphic Realism UI and boot loader`) **plus** the uncommitted working tree currently on disk (`37` modified files). **Do not revert or discard the uncommitted working tree** — Part 1 builds directly on it.  
 **Backlog IDs:** `HD-013` (Part 1, `P1`), `HD-030` (Part 2, `P2`); relates to `HD-025` & `HD-031`.  
+**Related Follow-Up:** [plans/2026-12-18-outfit-ranking-stability-and-deep-linking.md](plans/2026-12-18-outfit-ranking-stability-and-deep-linking.md) (`HD-034` — deterministic tie-breaking and `signatureHash` deep linking so `[REGEN]` never jumps the active card).  
 **Execution Order:** Complete and verify **Part 1** (`HD-013`) first so safe replacement, provenance metadata, and `[REGEN]` / delete controls are in place, then execute **Part 2** (`HD-030`) immediately afterward (`CLIProxyAPI` `2K` + `direct_cards` fidelity is already verified live).
 
 ---

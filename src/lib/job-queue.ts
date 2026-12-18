@@ -8,12 +8,13 @@ import {
   getRootDataDir,
   getSystemDir,
   getUploadSpoolRootDir,
+  isMultiUserInitialized,
   loadGlobalConfig,
   validateUserSlug,
 } from "./config";
 import { registerDefaultJobHandlers } from "./job-handlers";
 import { logDebug, logError, logInfo, logWarn, sanitizeTraceId } from "./logger";
-import { runWithTenant } from "./tenant-context";
+import { getCurrentTenant, runWithTenant } from "./tenant-context";
 import type {
   AuthUser,
   JobPoolName,
@@ -63,6 +64,7 @@ const LEASE_DURATION_MS = 60_000;
 const LEASE_RENEW_INTERVAL_MS = 20_000;
 const FALLBACK_TICK_MS = 1000;
 const LEASE_SWEEP_INTERVAL_MS = 10_000;
+const EXTERNAL_SWEEP_INTERVAL_MS = 5_000;
 const RETENTION_SWEEP_INTERVAL_MS = 10 * 60_000;
 const ORPHAN_SPOOL_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_WAIT_TIMEOUT_MS = 180_000;
@@ -200,6 +202,7 @@ export interface JobHandlerContext {
 export type JobHandler = (ctx: JobHandlerContext) => Promise<JobStageOutcome>;
 
 export interface EnqueueJobSpec {
+  id?: string;
   user: Pick<AuthUser, "id" | "slug">;
   type: string;
   pool: JobPoolName;
@@ -215,11 +218,77 @@ export interface EnqueueJobSpec {
   traceId?: string | null;
 }
 
+export function generateJobId(): string {
+  return `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+}
+
 interface InFlightSlot {
   pool: JobPoolName;
   userSlug: string;
   promise: Promise<void>;
   leaseTimer: ReturnType<typeof setInterval> | null;
+}
+
+export type ExternalJobReconcilerOutcome =
+  | {
+      outcome: "waiting_external";
+      externalRef?: string | null;
+      nextPollAtMs: number;
+      stage?: string;
+      checkpoint?: Record<string, unknown>;
+      result?: Record<string, unknown> | null;
+      progressDone?: number;
+      progressTotal?: number;
+      progressLabel?: string;
+    }
+  | {
+      outcome: "requeue";
+      stage: string;
+      pool?: JobPoolName;
+      priority?: number;
+      maxAttempts?: number;
+      runAfterMs?: number;
+      externalRef?: string | null;
+      checkpoint?: Record<string, unknown>;
+      result?: Record<string, unknown> | null;
+      progressDone?: number;
+      progressTotal?: number;
+      progressLabel?: string;
+      resetAttempts?: boolean;
+    }
+  | {
+      outcome: "completed";
+      result?: Record<string, unknown> | null;
+      checkpoint?: Record<string, unknown>;
+      progressDone?: number;
+      progressTotal?: number;
+      progressLabel?: string;
+    }
+  | {
+      outcome: "cancelled";
+      errorCode?: string;
+      errorMessage?: string;
+      checkpoint?: Record<string, unknown>;
+      result?: Record<string, unknown> | null;
+      progressDone?: number;
+      progressTotal?: number;
+      progressLabel?: string;
+    };
+
+export interface ExternalJobReconcilerContext {
+  job: JobRecord;
+  user: AuthUser;
+  spoolDir: string;
+  isCancelRequested: () => boolean;
+}
+
+export type ExternalJobReconciler = (
+  ctx: ExternalJobReconcilerContext
+) => Promise<ExternalJobReconcilerOutcome>;
+
+interface WaiterEntry {
+  cb: (job: JobRecord) => void;
+  stopOnWaitingExternal?: boolean;
 }
 
 interface JobQueueSingletonState {
@@ -234,11 +303,14 @@ interface JobQueueSingletonState {
   tickTimer: ReturnType<typeof setInterval> | null;
   wakeScheduled: boolean;
   lastLeaseSweepMs: number;
+  lastExternalSweepMs: number;
   lastRetentionSweepMs: number;
   inFlight: Map<string, InFlightSlot>;
   lastStartedByPoolTenant: Map<string, number>;
   handlers: Map<string, JobHandler>;
-  waiters: Map<string, Set<(job: JobRecord) => void>>;
+  reconcilers: Map<string, ExternalJobReconciler>;
+  reconciling: Map<string, Promise<void>>;
+  waiters: Map<string, Set<WaiterEntry>>;
 }
 
 function makeBootId(): string {
@@ -260,12 +332,24 @@ function getQueueState(): JobQueueSingletonState {
       tickTimer: null,
       wakeScheduled: false,
       lastLeaseSweepMs: 0,
+      lastExternalSweepMs: 0,
       lastRetentionSweepMs: 0,
       inFlight: new Map(),
       lastStartedByPoolTenant: new Map(),
       handlers: new Map(),
+      reconcilers: new Map(),
+      reconciling: new Map(),
       waiters: new Map(),
     };
+  }
+  if (!g[JOB_QUEUE_GLOBAL]!.reconcilers) {
+    g[JOB_QUEUE_GLOBAL]!.reconcilers = new Map();
+  }
+  if (!g[JOB_QUEUE_GLOBAL]!.reconciling) {
+    g[JOB_QUEUE_GLOBAL]!.reconciling = new Map();
+  }
+  if (typeof g[JOB_QUEUE_GLOBAL]!.lastExternalSweepMs !== "number") {
+    g[JOB_QUEUE_GLOBAL]!.lastExternalSweepMs = 0;
   }
   return g[JOB_QUEUE_GLOBAL]!;
 }
@@ -478,6 +562,7 @@ export function closeJobQueue(): void {
   }
   state.inFlight.clear();
   state.lastStartedByPoolTenant.clear();
+  state.reconciling.clear();
   state.waiters.clear();
   if (state.db) {
     try {
@@ -494,6 +579,7 @@ export function closeJobQueue(): void {
   state.recoveredBootDbPath = null;
   state.wakeScheduled = false;
   state.lastLeaseSweepMs = 0;
+  state.lastExternalSweepMs = 0;
   state.lastRetentionSweepMs = 0;
   state.bootId = makeBootId();
 }
@@ -730,15 +816,42 @@ export function hasJobHandler(type: string): boolean {
   return getQueueState().handlers.has(type);
 }
 
+export function registerExternalJobReconciler(
+  type: string,
+  reconciler: ExternalJobReconciler
+): void {
+  const clean = String(type || "").trim();
+  if (!clean) throw new Error("Job type is required for external reconciler registration");
+  getQueueState().reconcilers.set(clean, reconciler);
+}
+
+export function unregisterExternalJobReconciler(type: string): void {
+  getQueueState().reconcilers.delete(type);
+}
+
+export function hasExternalJobReconciler(type: string): boolean {
+  return getQueueState().reconcilers.has(type);
+}
+
 function notifyWaiters(job: JobRecord): void {
-  if (!WAIT_DONE_STATUSES.has(job.status)) return;
+  const isTerminalOrPaused = WAIT_DONE_STATUSES.has(job.status);
+  if (!isTerminalOrPaused && job.status !== "waiting_external") return;
   const waiters = getQueueState().waiters;
   const set = waiters.get(job.id);
   if (!set || set.size === 0) return;
-  waiters.delete(job.id);
-  for (const cb of set) {
+  const toFire: WaiterEntry[] = [];
+  for (const entry of set) {
+    if (isTerminalOrPaused || entry.stopOnWaitingExternal) {
+      toFire.push(entry);
+      set.delete(entry);
+    }
+  }
+  if (set.size === 0) {
+    waiters.delete(job.id);
+  }
+  for (const entry of toFire) {
     try {
-      cb(structuredClone(job));
+      entry.cb(structuredClone(job));
     } catch {
       // ignore waiter callback failure
     }
@@ -822,6 +935,17 @@ function onFallbackTick(): void {
       });
     }
   }
+  if (now - state.lastExternalSweepMs >= EXTERNAL_SWEEP_INTERVAL_MS) {
+    state.lastExternalSweepMs = now;
+    void reconcileDueExternalJobsOnce(now).catch((err) => {
+      logError({
+        category: "jobs",
+        event: "job.external_sweep_failed",
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
   if (now - state.lastRetentionSweepMs >= RETENTION_SWEEP_INTERVAL_MS) {
     state.lastRetentionSweepMs = now;
     try {
@@ -850,10 +974,13 @@ export async function shutdownJobScheduler(timeoutMs = 10_000): Promise<void> {
   }
 
   state.shutdownPromise = (async () => {
-    const runningPromises = [...state.inFlight.values()].map((s) => s.promise);
-    if (runningPromises.length > 0) {
+    const activePromises: Promise<unknown>[] = [
+      ...[...state.inFlight.values()].map((s) => s.promise),
+      ...state.reconciling.values(),
+    ];
+    if (activePromises.length > 0) {
       await Promise.race([
-        Promise.allSettled(runningPromises),
+        Promise.allSettled(activePromises),
         new Promise<void>((resolve) => {
           const t = setTimeout(resolve, Math.max(0, timeoutMs));
           t.unref?.();
@@ -889,7 +1016,15 @@ export function enqueueJob(spec: EnqueueJobSpec): { job: JobRecord; deduplicated
 
   const db = getJobsDb();
   const now = Date.now();
-  const jobId = `job_${now.toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+  let jobId: string;
+  if (spec.id !== undefined) {
+    if (!JOB_ID_RE.test(spec.id)) {
+      throw new Error(`Invalid job ID '${spec.id}'`);
+    }
+    jobId = spec.id;
+  } else {
+    jobId = generateJobId();
+  }
   const priority = Number.isFinite(spec.priority) ? Math.round(spec.priority!) : 50;
   const maxAttempts = Number.isFinite(spec.maxAttempts)
     ? Math.max(1, Math.min(20, Math.round(spec.maxAttempts!)))
@@ -1046,18 +1181,20 @@ export function enqueueJob(spec: EnqueueJobSpec): { job: JobRecord; deduplicated
 
 export function waitForJob(
   jobId: string,
-  opts?: { timeoutMs?: number }
+  opts?: { timeoutMs?: number; stopOnWaitingExternal?: boolean }
 ): Promise<JobRecord> {
   const timeoutMs =
     opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs)
       ? Math.max(100, Math.round(opts.timeoutMs))
       : DEFAULT_WAIT_TIMEOUT_MS;
+  const isReady = (s: JobStatus) =>
+    WAIT_DONE_STATUSES.has(s) || (Boolean(opts?.stopOnWaitingExternal) && s === "waiting_external");
 
   const current = getJob(jobId);
   if (!current) {
     return Promise.reject(new Error(`Job '${jobId}' not found`));
   }
-  if (WAIT_DONE_STATUSES.has(current.status)) {
+  if (isReady(current.status)) {
     return Promise.resolve(current);
   }
 
@@ -1075,7 +1212,7 @@ export function waitForJob(
       settled = true;
       const curSet = waiters.get(jobId);
       if (curSet) {
-        curSet.delete(onDone);
+        curSet.delete(entry);
         if (curSet.size === 0) waiters.delete(jobId);
       }
       reject(new JobWaitTimeoutError(jobId, timeoutMs));
@@ -1087,14 +1224,18 @@ export function waitForJob(
       clearTimeout(timer);
       resolve(finishedJob);
     };
+    const entry: WaiterEntry = {
+      cb: onDone,
+      stopOnWaitingExternal: Boolean(opts?.stopOnWaitingExternal),
+    };
 
-    set.add(onDone);
+    set.add(entry);
 
     const recheck = getJob(jobId);
-    if (recheck && WAIT_DONE_STATUSES.has(recheck.status)) {
+    if (recheck && isReady(recheck.status)) {
       settled = true;
       clearTimeout(timer);
-      set.delete(onDone);
+      set.delete(entry);
       if (set.size === 0) waiters.delete(jobId);
       resolve(recheck);
     }
@@ -1103,7 +1244,7 @@ export function waitForJob(
 
 export async function enqueueAndWait(
   spec: EnqueueJobSpec,
-  opts?: { timeoutMs?: number }
+  opts?: { timeoutMs?: number; stopOnWaitingExternal?: boolean }
 ): Promise<JobRecord> {
   const { job } = enqueueJob(spec);
   return waitForJob(job.id, opts);
@@ -1115,6 +1256,25 @@ export function getJob(jobId: string): JobRecord | null {
   const row = db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId) as
     | Record<string, unknown>
     | undefined;
+  return row ? rowToJob(row) : null;
+}
+
+export function findLatestJobByIdempotencyKey(
+  userSlug: string,
+  idempotencyKey: string
+): JobRecord | null {
+  const cleanSlug = validateUserSlug(userSlug);
+  const cleanKey = String(idempotencyKey || "").trim();
+  if (!cleanKey) return null;
+  const db = getJobsDb();
+  const row = db
+    .prepare(
+      `SELECT * FROM jobs
+       WHERE user_slug = ? AND idempotency_key = ?
+       ORDER BY created_at_ms DESC, id DESC
+       LIMIT 1`
+    )
+    .get(cleanSlug, cleanKey) as Record<string, unknown> | undefined;
   return row ? rowToJob(row) : null;
 }
 
@@ -2336,6 +2496,7 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
         durationMs: stageDurationMs,
         meta: { type: effect.job.type, stage: effect.job.stage },
       });
+      notifyWaiters(effect.job);
       break;
     case "paused":
       logWarn({
@@ -2664,4 +2825,905 @@ export function pruneTerminalJobsAndSpools(): {
   }
 
   return { prunedRows, prunedSpoolDirs };
+}
+
+function resolveExternalJobUser(job: JobRecord): AuthUser | null {
+  if (isMultiUserInitialized()) {
+    const dbUser = getUserById(job.userId);
+    if (!dbUser || dbUser.status !== "active" || dbUser.slug !== job.userSlug) {
+      return null;
+    }
+    return dbUser;
+  }
+  const activeTenant = getCurrentTenant();
+  if (
+    activeTenant &&
+    activeTenant.id === job.userId &&
+    activeTenant.slug === job.userSlug &&
+    activeTenant.status === "active"
+  ) {
+    return activeTenant;
+  }
+  return null;
+}
+
+async function reconcileSingleExternalJobRecord(
+  initialJob: JobRecord,
+  reconciler: ExternalJobReconciler,
+  nowMs = Date.now()
+): Promise<JobRecord | null> {
+  const db = getJobsDb();
+  const state = getQueueState();
+
+  const user = resolveExternalJobUser(initialJob);
+  if (!user) {
+    let cancelledJob: JobRecord | null = null;
+    let refund: ExtractedCredit | null = null;
+    withImmediateTx(db, () => {
+      const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(initialJob.id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!fresh || fresh.status !== "waiting_external") return;
+      const cp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
+      refund = extractAndStripReservedCredit(cp);
+      const updated = db
+        .prepare(
+          `UPDATE jobs
+           SET status = 'cancelled',
+               cancel_requested = 1,
+               error_code = 'USER_INACTIVE',
+               error_message = 'Tenant account is disabled or deleted.',
+               checkpoint_json = ?,
+               next_poll_at_ms = NULL,
+               finished_at_ms = ?,
+               updated_at_ms = ?
+           WHERE id = ? AND status = 'waiting_external'
+           RETURNING *`
+        )
+        .get(
+          JSON.stringify(refund ? refund.cleanedCheckpoint : cp),
+          nowMs,
+          nowMs,
+          initialJob.id
+        ) as Record<string, unknown> | undefined;
+      if (updated) cancelledJob = rowToJob(updated);
+    });
+
+    if (cancelledJob) {
+      const cj = cancelledJob as JobRecord;
+      if (refund) {
+        const rf = refund as ExtractedCredit;
+        maybeRefundReservedCreditAfterCommit({
+          userId: cj.userId,
+          userSlug: cj.userSlug,
+          jobId: cj.id,
+          traceId: cj.traceId,
+          reservedCreditDate: rf.reservedCreditDate,
+          creditSource: rf.creditSource,
+          reason: "user_inactive",
+        });
+      }
+      cleanupSpoolDir(cj.id, "jobs");
+      cleanupSpoolDir(cj.id, "uploads");
+      logWarn({
+        traceId: cj.traceId,
+        jobId: cj.id,
+        category: "jobs",
+        event: "job.external_cancelled_inactive_user",
+        ok: false,
+        meta: { userSlug: cj.userSlug },
+      });
+      notifyWaiters(cj);
+    }
+    return cancelledJob;
+  }
+
+  if (initialJob.cancelRequested) {
+    let cancelledJob: JobRecord | null = null;
+    let refund: ExtractedCredit | null = null;
+    withImmediateTx(db, () => {
+      const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(initialJob.id) as
+        | Record<string, unknown>
+        | undefined;
+      if (!fresh || fresh.status !== "waiting_external") return;
+      const cp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
+      refund = extractAndStripReservedCredit(cp);
+      const updated = db
+        .prepare(
+          `UPDATE jobs
+           SET status = 'cancelled',
+               cancel_requested = 1,
+               error_code = 'CANCELLED',
+               error_message = COALESCE(error_message, 'Cancelled by user'),
+               checkpoint_json = ?,
+               next_poll_at_ms = NULL,
+               finished_at_ms = ?,
+               updated_at_ms = ?
+           WHERE id = ? AND status = 'waiting_external'
+           RETURNING *`
+        )
+        .get(
+          JSON.stringify(refund ? refund.cleanedCheckpoint : cp),
+          nowMs,
+          nowMs,
+          initialJob.id
+        ) as Record<string, unknown> | undefined;
+      if (updated) cancelledJob = rowToJob(updated);
+    });
+    if (cancelledJob) {
+      const cj = cancelledJob as JobRecord;
+      if (refund) {
+        const rf = refund as ExtractedCredit;
+        maybeRefundReservedCreditAfterCommit({
+          userId: cj.userId,
+          userSlug: cj.userSlug,
+          jobId: cj.id,
+          traceId: cj.traceId,
+          reservedCreditDate: rf.reservedCreditDate,
+          creditSource: rf.creditSource,
+          reason: "cancelled_before_external_reconcile",
+        });
+      }
+      cleanupSpoolDir(cj.id, "jobs");
+      cleanupSpoolDir(cj.id, "uploads");
+      notifyWaiters(cj);
+    }
+    return cancelledJob;
+  }
+
+  const ctx: ExternalJobReconcilerContext = {
+    job: structuredClone(initialJob),
+    user,
+    spoolDir: getJobSpoolDir(initialJob.id),
+    isCancelRequested: () => {
+      try {
+        const r = db.prepare("SELECT cancel_requested FROM jobs WHERE id = ?").get(initialJob.id) as
+          | { cancel_requested?: number }
+          | undefined;
+        return Boolean(r?.cancel_requested) || state.shuttingDown;
+      } catch {
+        return state.shuttingDown;
+      }
+    },
+  };
+
+  let reconcilerOutcome: ExternalJobReconcilerOutcome | null = null;
+  let reconcilerError: unknown = null;
+  try {
+    reconcilerOutcome = await runWithTenant(user, () => reconciler(ctx));
+  } catch (err) {
+    reconcilerError = err;
+  }
+
+  const commitNow = Math.max(nowMs, Date.now());
+  type ExternalCommitEffect =
+    | { kind: "noop" }
+    | { kind: "waiting_external"; job: JobRecord }
+    | { kind: "requeued"; job: JobRecord }
+    | { kind: "completed"; job: JobRecord }
+    | { kind: "paused"; job: JobRecord }
+    | { kind: "failed"; job: JobRecord; refund: ExtractedCredit | null; reason: string }
+    | { kind: "cancelled"; job: JobRecord; refund: ExtractedCredit | null; reason: string }
+    | { kind: "transient_error"; job: JobRecord; errorMessage: string };
+
+  const effect: ExternalCommitEffect = withImmediateTx(db, () => {
+    const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(initialJob.id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!fresh || fresh.status !== "waiting_external") {
+      return { kind: "noop" };
+    }
+    const freshCp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
+    const freshResult =
+      fresh.result_json === null || fresh.result_json === undefined
+        ? null
+        : safeJsonParse<Record<string, unknown> | null>(fresh.result_json, null);
+    const cancelRequested = Boolean(fresh.cancel_requested);
+
+    const finalizeCancelled = (
+      baseCp: Record<string, unknown>,
+      reason: string,
+      opts?: { errorCode?: string; errorMessage?: string; result?: Record<string, unknown> | null }
+    ): ExternalCommitEffect => {
+      const credit = extractAndStripReservedCredit(baseCp);
+      const nextCp = credit ? credit.cleanedCheckpoint : baseCp;
+      const nextRes = opts?.result !== undefined ? opts.result : freshResult;
+      const updated = db
+        .prepare(
+          `UPDATE jobs
+           SET status = 'cancelled',
+               cancel_requested = 1,
+               error_code = ?,
+               error_message = ?,
+               checkpoint_json = ?,
+               result_json = ?,
+               next_poll_at_ms = NULL,
+               finished_at_ms = ?,
+               updated_at_ms = ?
+           WHERE id = ? AND status = 'waiting_external'
+           RETURNING *`
+        )
+        .get(
+          opts?.errorCode || "CANCELLED",
+          sanitizeErrorMessage(opts?.errorMessage || "Cancelled by user"),
+          JSON.stringify(nextCp),
+          nextRes === null ? null : JSON.stringify(nextRes),
+          commitNow,
+          commitNow,
+          initialJob.id
+        ) as Record<string, unknown>;
+      return { kind: "cancelled", job: rowToJob(updated), refund: credit, reason };
+    };
+
+    if (reconcilerOutcome) {
+      if (reconcilerOutcome.outcome === "cancelled") {
+        return finalizeCancelled(
+          reconcilerOutcome.checkpoint ?? freshCp,
+          "reconciler_cancelled",
+          {
+            errorCode: reconcilerOutcome.errorCode,
+            errorMessage: reconcilerOutcome.errorMessage,
+            result: reconcilerOutcome.result,
+          }
+        );
+      }
+
+      if (cancelRequested && reconcilerOutcome.outcome !== "completed") {
+        return finalizeCancelled(
+          reconcilerOutcome.checkpoint ?? freshCp,
+          "cancelled_during_external_reconcile"
+        );
+      }
+
+      const nextCp = reconcilerOutcome.checkpoint ?? freshCp;
+      const nextRes =
+        reconcilerOutcome.result !== undefined ? reconcilerOutcome.result : freshResult;
+      const nextDone =
+        reconcilerOutcome.progressDone !== undefined
+          ? Math.max(0, Math.round(reconcilerOutcome.progressDone))
+          : Number(fresh.progress_done ?? 0);
+      const nextTotal =
+        reconcilerOutcome.progressTotal !== undefined
+          ? Math.max(0, Math.round(reconcilerOutcome.progressTotal))
+          : Number(fresh.progress_total ?? 0);
+      const nextLabel =
+        reconcilerOutcome.progressLabel !== undefined
+          ? String(reconcilerOutcome.progressLabel).slice(0, 200)
+          : String(fresh.progress_label ?? "");
+
+      if (reconcilerOutcome.outcome === "completed") {
+        const updated = db
+          .prepare(
+            `UPDATE jobs
+             SET status = 'completed',
+                 checkpoint_json = ?,
+                 result_json = ?,
+                 progress_done = ?,
+                 progress_total = ?,
+                 progress_label = ?,
+                 error_code = NULL,
+                 error_message = NULL,
+                 next_poll_at_ms = NULL,
+                 finished_at_ms = ?,
+                 updated_at_ms = ?
+             WHERE id = ? AND status = 'waiting_external'
+             RETURNING *`
+          )
+          .get(
+            JSON.stringify(nextCp),
+            nextRes === null ? null : JSON.stringify(nextRes),
+            nextDone,
+            nextTotal,
+            nextLabel,
+            commitNow,
+            commitNow,
+            initialJob.id
+          ) as Record<string, unknown>;
+        return { kind: "completed", job: rowToJob(updated) };
+      }
+
+      if (reconcilerOutcome.outcome === "requeue") {
+        const nextPool = reconcilerOutcome.pool ?? (String(fresh.pool) as JobPoolName);
+        if (!isValidPool(nextPool)) {
+          throw new Error(`Invalid target pool '${nextPool}' from external reconciler`);
+        }
+        const stageChanged = reconcilerOutcome.stage !== String(fresh.stage);
+        const nextAttempts =
+          reconcilerOutcome.resetAttempts === false
+            ? Number(fresh.attempts)
+            : stageChanged || reconcilerOutcome.resetAttempts === true
+              ? 0
+              : Number(fresh.attempts);
+        const nextPriority =
+          reconcilerOutcome.priority !== undefined && Number.isFinite(reconcilerOutcome.priority)
+            ? Math.round(reconcilerOutcome.priority)
+            : Number(fresh.priority);
+        const nextMaxAttempts =
+          reconcilerOutcome.maxAttempts !== undefined &&
+          Number.isFinite(reconcilerOutcome.maxAttempts)
+            ? Math.max(1, Math.min(20, Math.round(reconcilerOutcome.maxAttempts)))
+            : Number(fresh.max_attempts);
+        const nextRunAfter =
+          reconcilerOutcome.runAfterMs !== undefined && Number.isFinite(reconcilerOutcome.runAfterMs)
+            ? Math.round(reconcilerOutcome.runAfterMs)
+            : commitNow;
+        const nextExternalRef =
+          reconcilerOutcome.externalRef !== undefined
+            ? reconcilerOutcome.externalRef
+            : fresh.external_ref === null
+              ? null
+              : String(fresh.external_ref);
+
+        const updated = db
+          .prepare(
+            `UPDATE jobs
+             SET status = 'queued',
+                 stage = ?,
+                 pool = ?,
+                 priority = ?,
+                 attempts = ?,
+                 max_attempts = ?,
+                 run_after_ms = ?,
+                 external_ref = ?,
+                 next_poll_at_ms = NULL,
+                 checkpoint_json = ?,
+                 result_json = ?,
+                 progress_done = ?,
+                 progress_total = ?,
+                 progress_label = ?,
+                 error_code = NULL,
+                 error_message = NULL,
+                 updated_at_ms = ?
+             WHERE id = ? AND status = 'waiting_external'
+             RETURNING *`
+          )
+          .get(
+            reconcilerOutcome.stage,
+            nextPool,
+            nextPriority,
+            nextAttempts,
+            nextMaxAttempts,
+            nextRunAfter,
+            nextExternalRef,
+            JSON.stringify(nextCp),
+            nextRes === null ? null : JSON.stringify(nextRes),
+            nextDone,
+            nextTotal,
+            nextLabel,
+            commitNow,
+            initialJob.id
+          ) as Record<string, unknown>;
+        return { kind: "requeued", job: rowToJob(updated) };
+      }
+
+      // staying waiting_external
+      const nextExternalRef =
+        reconcilerOutcome.externalRef !== undefined
+          ? reconcilerOutcome.externalRef
+          : fresh.external_ref === null
+            ? null
+            : String(fresh.external_ref);
+      const updated = db
+        .prepare(
+          `UPDATE jobs
+           SET stage = ?,
+               external_ref = ?,
+               next_poll_at_ms = ?,
+               checkpoint_json = ?,
+               result_json = ?,
+               progress_done = ?,
+               progress_total = ?,
+               progress_label = ?,
+               error_code = NULL,
+               error_message = NULL,
+               updated_at_ms = ?
+           WHERE id = ? AND status = 'waiting_external'
+           RETURNING *`
+        )
+        .get(
+          reconcilerOutcome.stage ?? String(fresh.stage),
+          nextExternalRef,
+          Math.max(commitNow, Math.round(reconcilerOutcome.nextPollAtMs)),
+          JSON.stringify(nextCp),
+          nextRes === null ? null : JSON.stringify(nextRes),
+          nextDone,
+          nextTotal,
+          nextLabel,
+          commitNow,
+          initialJob.id
+        ) as Record<string, unknown>;
+      return { kind: "waiting_external", job: rowToJob(updated) };
+    }
+
+    // Reconciler threw an error
+    if (reconcilerError instanceof PauseJobError) {
+      const nextCp = reconcilerError.checkpoint ?? freshCp;
+      const updated = db
+        .prepare(
+          `UPDATE jobs
+           SET status = 'paused',
+               error_code = ?,
+               error_message = ?,
+               checkpoint_json = ?,
+               next_poll_at_ms = NULL,
+               updated_at_ms = ?
+           WHERE id = ? AND status = 'waiting_external'
+           RETURNING *`
+        )
+        .get(
+          reconcilerError.code,
+          sanitizeErrorMessage(reconcilerError.message),
+          JSON.stringify(nextCp),
+          commitNow,
+          initialJob.id
+        ) as Record<string, unknown>;
+      return { kind: "paused", job: rowToJob(updated) };
+    }
+
+    if (reconcilerError instanceof FatalJobError) {
+      const rawCp = reconcilerError.checkpoint ?? freshCp;
+      const credit = extractAndStripReservedCredit(rawCp);
+      const nextCp = credit ? credit.cleanedCheckpoint : rawCp;
+      const updated = db
+        .prepare(
+          `UPDATE jobs
+           SET status = 'failed',
+               error_code = ?,
+               error_message = ?,
+               checkpoint_json = ?,
+               next_poll_at_ms = NULL,
+               finished_at_ms = ?,
+               updated_at_ms = ?
+           WHERE id = ? AND status = 'waiting_external'
+           RETURNING *`
+        )
+        .get(
+          reconcilerError.code,
+          sanitizeErrorMessage(reconcilerError.message),
+          JSON.stringify(nextCp),
+          commitNow,
+          commitNow,
+          initialJob.id
+        ) as Record<string, unknown>;
+      return {
+        kind: "failed",
+        job: rowToJob(updated),
+        refund: credit,
+        reason: reconcilerError.code,
+      };
+    }
+
+    const errMsg = sanitizeErrorMessage(
+      reconcilerError instanceof Error ? reconcilerError.message : String(reconcilerError || "External poll error")
+    );
+    const updated = db
+      .prepare(
+        `UPDATE jobs
+         SET next_poll_at_ms = ?,
+             error_message = ?,
+             updated_at_ms = ?
+         WHERE id = ? AND status = 'waiting_external'
+         RETURNING *`
+      )
+      .get(commitNow + EXTERNAL_SWEEP_INTERVAL_MS, errMsg, commitNow, initialJob.id) as Record<
+      string,
+      unknown
+    >;
+    return { kind: "transient_error", job: rowToJob(updated), errorMessage: errMsg };
+  });
+
+  switch (effect.kind) {
+    case "noop":
+      return null;
+    case "waiting_external":
+      return effect.job;
+    case "requeued":
+      logInfo({
+        traceId: effect.job.traceId,
+        jobId: effect.job.id,
+        category: "jobs",
+        event: "job.external_requeued",
+        ok: true,
+        meta: { type: effect.job.type, nextStage: effect.job.stage, nextPool: effect.job.pool },
+      });
+      wakeScheduler();
+      return effect.job;
+    case "completed":
+      cleanupSpoolDir(effect.job.id, "jobs");
+      cleanupSpoolDir(effect.job.id, "uploads");
+      logInfo({
+        traceId: effect.job.traceId,
+        jobId: effect.job.id,
+        category: "jobs",
+        event: "job.external_completed",
+        ok: true,
+        meta: { type: effect.job.type },
+      });
+      notifyWaiters(effect.job);
+      return effect.job;
+    case "paused":
+      logWarn({
+        traceId: effect.job.traceId,
+        jobId: effect.job.id,
+        category: "jobs",
+        event: "job.external_paused",
+        ok: false,
+        error: effect.job.errorMessage || undefined,
+      });
+      notifyWaiters(effect.job);
+      return effect.job;
+    case "failed":
+      if (effect.refund) {
+        maybeRefundReservedCreditAfterCommit({
+          userId: effect.job.userId,
+          userSlug: effect.job.userSlug,
+          jobId: effect.job.id,
+          traceId: effect.job.traceId,
+          reservedCreditDate: effect.refund.reservedCreditDate,
+          creditSource: effect.refund.creditSource,
+          reason: effect.reason,
+        });
+      }
+      cleanupSpoolDir(effect.job.id, "jobs");
+      cleanupSpoolDir(effect.job.id, "uploads");
+      logWarn({
+        traceId: effect.job.traceId,
+        jobId: effect.job.id,
+        category: "jobs",
+        event: "job.external_failed",
+        ok: false,
+        error: effect.job.errorMessage || undefined,
+      });
+      notifyWaiters(effect.job);
+      return effect.job;
+    case "cancelled":
+      if (effect.refund) {
+        maybeRefundReservedCreditAfterCommit({
+          userId: effect.job.userId,
+          userSlug: effect.job.userSlug,
+          jobId: effect.job.id,
+          traceId: effect.job.traceId,
+          reservedCreditDate: effect.refund.reservedCreditDate,
+          creditSource: effect.refund.creditSource,
+          reason: effect.reason,
+        });
+      }
+      cleanupSpoolDir(effect.job.id, "jobs");
+      cleanupSpoolDir(effect.job.id, "uploads");
+      logInfo({
+        traceId: effect.job.traceId,
+        jobId: effect.job.id,
+        category: "jobs",
+        event: "job.external_cancelled",
+        ok: true,
+        meta: { reason: effect.reason },
+      });
+      notifyWaiters(effect.job);
+      return effect.job;
+    case "transient_error":
+      logWarn({
+        traceId: effect.job.traceId,
+        jobId: effect.job.id,
+        category: "jobs",
+        event: "job.external_poll_error",
+        ok: false,
+        error: effect.errorMessage,
+        meta: { type: effect.job.type },
+      });
+      return effect.job;
+  }
+}
+
+export async function reconcileExternalJobById(
+  jobId: string,
+  nowMs = Date.now()
+): Promise<JobRecord | null> {
+  if (!JOB_ID_RE.test(jobId)) return null;
+  const state = getQueueState();
+  const inFlightExisting = state.reconciling.get(jobId);
+  if (inFlightExisting) {
+    await inFlightExisting;
+    return getJob(jobId);
+  }
+  const job = getJob(jobId);
+  if (!job || job.status !== "waiting_external") {
+    return job;
+  }
+  const reconciler = state.reconcilers.get(job.type);
+  if (!reconciler) {
+    return job;
+  }
+
+  let updatedJob: JobRecord | null = null;
+  const promise = (async () => {
+    updatedJob = await reconcileSingleExternalJobRecord(job, reconciler, nowMs);
+  })().finally(() => {
+    state.reconciling.delete(jobId);
+  });
+  state.reconciling.set(jobId, promise);
+  await promise;
+  return updatedJob ?? getJob(jobId);
+}
+
+export async function reconcileDueExternalJobsOnce(nowMs = Date.now()): Promise<number> {
+  const state = getQueueState();
+  if (state.shuttingDown) return 0;
+  const db = getJobsDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM jobs
+       WHERE status = 'waiting_external'
+         AND next_poll_at_ms IS NOT NULL
+         AND next_poll_at_ms <= ?
+       ORDER BY next_poll_at_ms ASC, created_at_ms ASC
+       LIMIT 20`
+    )
+    .all(nowMs) as Record<string, unknown>[];
+
+  let processed = 0;
+  for (const r of rows) {
+    if (state.shuttingDown) break;
+    const job = rowToJob(r);
+    if (state.reconciling.has(job.id)) continue;
+    const reconciler = state.reconcilers.get(job.type);
+    if (!reconciler) continue;
+    processed += 1;
+    const p = reconcileSingleExternalJobRecord(job, reconciler, nowMs).finally(() => {
+      state.reconciling.delete(job.id);
+    });
+    state.reconciling.set(job.id, p.then(() => undefined));
+    await p;
+  }
+  return processed;
+}
+
+export function mutateExternalJobRecord(
+  jobId: string,
+  allowedStatuses: readonly JobStatus[],
+  mutator: (job: JobRecord) => {
+    status?: "stay" | "completed" | "failed";
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    checkpoint?: Record<string, unknown>;
+    result?: Record<string, unknown> | null;
+    progressDone?: number;
+    progressTotal?: number;
+    progressLabel?: string;
+  } | null
+): JobRecord | null {
+  if (!JOB_ID_RE.test(jobId) || allowedStatuses.length === 0) return null;
+  const db = getJobsDb();
+  const allowedSet = new Set(allowedStatuses);
+  let terminalJob: JobRecord | null = null;
+  let updatedJob: JobRecord | null = null;
+
+  withImmediateTx(db, () => {
+    const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!fresh) return;
+    const current = rowToJob(fresh);
+    if (!allowedSet.has(current.status)) return;
+    const delta = mutator(current);
+    if (!delta) {
+      updatedJob = current;
+      return;
+    }
+
+    const now = Date.now();
+    const nextCp = delta.checkpoint ?? current.checkpoint;
+    const nextRes = delta.result !== undefined ? delta.result : current.result;
+    const nextDone =
+      delta.progressDone !== undefined
+        ? Math.max(0, Math.round(delta.progressDone))
+        : current.progressDone;
+    const nextTotal =
+      delta.progressTotal !== undefined
+        ? Math.max(0, Math.round(delta.progressTotal))
+        : current.progressTotal;
+    const nextLabel =
+      delta.progressLabel !== undefined
+        ? String(delta.progressLabel).slice(0, 200)
+        : current.progressLabel;
+
+    if (delta.status === "completed") {
+      const row = db
+        .prepare(
+          `UPDATE jobs
+           SET status = 'completed',
+               checkpoint_json = ?,
+               result_json = ?,
+               progress_done = ?,
+               progress_total = ?,
+               progress_label = ?,
+               error_code = NULL,
+               error_message = NULL,
+               next_poll_at_ms = NULL,
+               lease_owner = NULL,
+               lease_expires_at_ms = NULL,
+               finished_at_ms = ?,
+               updated_at_ms = ?
+           WHERE id = ?
+           RETURNING *`
+        )
+        .get(
+          JSON.stringify(nextCp),
+          nextRes === null ? null : JSON.stringify(nextRes),
+          nextDone,
+          nextTotal,
+          nextLabel,
+          now,
+          now,
+          jobId
+        ) as Record<string, unknown>;
+      updatedJob = rowToJob(row);
+      terminalJob = updatedJob;
+      return;
+    }
+
+    if (delta.status === "failed") {
+      const row = db
+        .prepare(
+          `UPDATE jobs
+           SET status = 'failed',
+               checkpoint_json = ?,
+               result_json = ?,
+               progress_done = ?,
+               progress_total = ?,
+               progress_label = ?,
+               error_code = ?,
+               error_message = ?,
+               next_poll_at_ms = NULL,
+               lease_owner = NULL,
+               lease_expires_at_ms = NULL,
+               finished_at_ms = ?,
+               updated_at_ms = ?
+           WHERE id = ?
+           RETURNING *`
+        )
+        .get(
+          JSON.stringify(nextCp),
+          nextRes === null ? null : JSON.stringify(nextRes),
+          nextDone,
+          nextTotal,
+          nextLabel,
+          delta.errorCode ?? "FAILED",
+          delta.errorMessage ? sanitizeErrorMessage(delta.errorMessage) : null,
+          now,
+          now,
+          jobId
+        ) as Record<string, unknown>;
+      updatedJob = rowToJob(row);
+      terminalJob = updatedJob;
+      return;
+    }
+
+    const row = db
+      .prepare(
+        `UPDATE jobs
+         SET checkpoint_json = ?,
+             result_json = ?,
+             progress_done = ?,
+             progress_total = ?,
+             progress_label = ?,
+             updated_at_ms = ?
+         WHERE id = ?
+         RETURNING *`
+      )
+      .get(
+        JSON.stringify(nextCp),
+        nextRes === null ? null : JSON.stringify(nextRes),
+        nextDone,
+        nextTotal,
+        nextLabel,
+        now,
+        jobId
+      ) as Record<string, unknown>;
+    updatedJob = rowToJob(row);
+  });
+
+  if (terminalJob) {
+    const tj = terminalJob as JobRecord;
+    cleanupSpoolDir(tj.id, "jobs");
+    cleanupSpoolDir(tj.id, "uploads");
+    notifyWaiters(tj);
+  }
+  return updatedJob;
+}
+
+export function importLegacyJobRecord(spec: {
+  id: string;
+  user: Pick<AuthUser, "id" | "slug">;
+  type: string;
+  pool: JobPoolName;
+  stage: string;
+  status: JobStatus;
+  priority?: number;
+  idempotencyKey?: string | null;
+  externalRef?: string | null;
+  nextPollAtMs?: number | null;
+  payload?: Record<string, unknown>;
+  checkpoint?: Record<string, unknown>;
+  result?: Record<string, unknown> | null;
+  progressDone?: number;
+  progressTotal?: number;
+  progressLabel?: string;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  traceId?: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+  finishedAtMs?: number | null;
+}): JobRecord {
+  const cleanId = JOB_ID_RE.test(spec.id) ? spec.id : generateJobId();
+  const cleanSlug = validateUserSlug(spec.user.slug);
+  const db = getJobsDb();
+  const isActive = ACTIVE_STATUSES.includes(spec.status);
+  const cleanIdem = isActive && spec.idempotencyKey ? spec.idempotencyKey : null;
+
+  const inserted = withImmediateTx(db, () => {
+    const existing = db.prepare("SELECT * FROM jobs WHERE id = ?").get(cleanId) as
+      | Record<string, unknown>
+      | undefined;
+    if (existing) return rowToJob(existing);
+
+    const row = db
+      .prepare(
+        `INSERT OR IGNORE INTO jobs (
+          id, user_id, user_slug, type, pool, stage, priority, status,
+          idempotency_key, payload_json, checkpoint_json, result_json,
+          progress_done, progress_total, progress_label,
+          attempts, max_attempts, run_after_ms,
+          lease_owner, lease_expires_at_ms, external_ref, next_poll_at_ms,
+          cancel_requested, error_code, error_message, trace_id,
+          created_at_ms, updated_at_ms, started_at_ms, finished_at_ms
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?,
+          0, 1, ?,
+          NULL, NULL, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?
+        )
+        RETURNING *`
+      )
+      .get(
+        cleanId,
+        spec.user.id,
+        cleanSlug,
+        spec.type,
+        spec.pool,
+        spec.stage,
+        Math.round(spec.priority ?? 50),
+        spec.status,
+        cleanIdem,
+        JSON.stringify(spec.payload || {}),
+        JSON.stringify(spec.checkpoint || {}),
+        spec.result ? JSON.stringify(spec.result) : null,
+        Math.max(0, Math.round(spec.progressDone ?? 0)),
+        Math.max(0, Math.round(spec.progressTotal ?? 0)),
+        String(spec.progressLabel ?? "").slice(0, 200),
+        Math.round(spec.createdAtMs),
+        spec.externalRef ?? null,
+        spec.nextPollAtMs ?? null,
+        spec.status === "cancelled" ? 1 : 0,
+        spec.errorCode ?? null,
+        spec.errorMessage ? sanitizeErrorMessage(spec.errorMessage) : null,
+        sanitizeTraceId(spec.traceId) || null,
+        Math.round(spec.createdAtMs),
+        Math.round(spec.updatedAtMs),
+        Math.round(spec.createdAtMs),
+        spec.finishedAtMs ?? null
+      ) as Record<string, unknown> | undefined;
+
+    if (row) return rowToJob(row);
+    const reread = db.prepare("SELECT * FROM jobs WHERE id = ?").get(cleanId) as Record<
+      string,
+      unknown
+    >;
+    return rowToJob(reread);
+  });
+
+  return inserted;
 }

@@ -435,3 +435,65 @@ def test_read_global_enrichment_config_shallow_container_path(monkeypatch: pytes
     monkeypatch.setattr(pipeline, "__file__", "/app/pipeline.py")
     cfg = pipeline._read_global_enrichment_config()
     assert isinstance(cfg, dict)
+
+
+def _make_jpeg_with_exif_datetime(color: tuple[int, int, int], dt_str: str) -> bytes:
+    img = Image.new("RGB", (200, 240), color)
+    exif = Image.Exif()
+    exif[36867] = dt_str  # DateTimeOriginal
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90, exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def test_normalize_batch_preserve_order_ignores_exif_sort(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISABLE_ONNX", "1")
+    client = TestClient(app)
+
+    # First uploaded file has LATER EXIF timestamp than second file
+    f1 = _make_jpeg_with_exif_datetime((20, 40, 80), "2026:12:17 12:00:00")
+    f2 = _make_jpeg_with_exif_datetime((140, 50, 40), "2026:12:10 08:00:00")
+
+    # Default preserve_order=false sorts chronologically -> 02_older comes first
+    default_res = client.post(
+        "/normalize-batch",
+        files=[
+            ("files", ("01_newer.jpg", f1, "image/jpeg")),
+            ("files", ("02_older.jpg", f2, "image/jpeg")),
+        ],
+    )
+    assert default_res.status_code == 200
+    assert [it["originalFilename"] for it in default_res.json()["items"]] == [
+        "02_older.jpg",
+        "01_newer.jpg",
+    ]
+
+    # preserve_order=true keeps exact upload order -> 01_newer comes first
+    preserved_res = client.post(
+        "/normalize-batch",
+        files=[
+            ("files", ("01_newer.jpg", f1, "image/jpeg")),
+            ("files", ("02_older.jpg", f2, "image/jpeg")),
+        ],
+        data={"preserve_order": "true"},
+    )
+    assert preserved_res.status_code == 200
+    assert [it["originalFilename"] for it in preserved_res.json()["items"]] == [
+        "01_newer.jpg",
+        "02_older.jpg",
+    ]
+
+    # camelCase preserveOrder=true alias also honored
+    camel_res = client.post(
+        "/normalize-batch",
+        files=[
+            ("files", ("01_newer.jpg", f1, "image/jpeg")),
+            ("files", ("02_older.jpg", f2, "image/jpeg")),
+        ],
+        data={"preserveOrder": "true"},
+    )
+    assert camel_res.status_code == 200
+    assert [it["originalFilename"] for it in camel_res.json()["items"]] == [
+        "01_newer.jpg",
+        "02_older.jpg",
+    ]

@@ -239,6 +239,7 @@ export async function normalizeBatchWithWorker(opts: {
   files?: Array<{ name: string; buffer: Buffer; mimeType?: string }>;
   maxItems?: number;
   maxEdge?: number;
+  preserveOrder?: boolean;
 }): Promise<WorkerNormalizeBatchResult> {
   const workerUrl = getEnrichmentWorkerUrl();
   const fd = new FormData();
@@ -261,6 +262,7 @@ export async function normalizeBatchWithWorker(opts: {
   }
   if (opts.maxItems) fd.append("max_items", String(opts.maxItems));
   if (opts.maxEdge) fd.append("max_edge", String(opts.maxEdge));
+  if (opts.preserveOrder) fd.append("preserve_order", "true");
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120_000);

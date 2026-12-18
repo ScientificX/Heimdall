@@ -53,6 +53,8 @@ async def normalize_batch(
     files: Optional[list[UploadFile]] = File(default=None),
     max_items: int = Form(default=MAX_BATCH_ITEMS),
     max_edge: int = Form(default=1080),
+    preserve_order: bool = Form(default=False),
+    preserveOrder: Optional[bool] = Form(default=None),
 ) -> JSONResponse:
     if max_items < 1 or max_items > MAX_BATCH_ITEMS:
         raise HTTPException(status_code=400, detail=f"max_items must be 1..{MAX_BATCH_ITEMS}")
@@ -79,6 +81,8 @@ async def normalize_batch(
         else:
             raise HTTPException(status_code=400, detail="Provide zip_file or files[]")
 
+        effective_preserve = preserve_order if preserveOrder is None else preserveOrder
+
         def _run_normalize() -> dict[str, Any]:
             if zip_box:
                 zbytes = zip_box.pop()
@@ -86,7 +90,12 @@ async def normalize_batch(
                 del zbytes
             else:
                 items_in = raw_items
-            return build_contact_sheets(items_in, max_items=max_items, max_edge=max_edge)
+            return build_contact_sheets(
+                items_in,
+                max_items=max_items,
+                max_edge=max_edge,
+                preserve_order=effective_preserve,
+            )
 
         async with _get_compute_semaphore():
             res = await asyncio.to_thread(_run_normalize)

@@ -321,8 +321,9 @@ def build_contact_sheets(
     raw_items: list[tuple[str, bytes]],
     max_items: int = MAX_BATCH_ITEMS,
     max_edge: int = 1080,
+    preserve_order: bool = False,
 ) -> dict[str, Any]:
-    """Normalize input photos, sort chronologically by EXIF capture time, and build 3x3 sheets."""
+    """Normalize input photos, sort chronologically by EXIF (unless preserve_order), and build 3x3 sheets."""
     if not raw_items:
         raise ValueError("No images provided")
     if len(raw_items) > max_items:
@@ -336,14 +337,15 @@ def build_contact_sheets(
         norm["uploadOrder"] = idx
         normalized.append(norm)
 
-    normalized.sort(
-        key=lambda x: (
-            x["capturedTs"] is None,
-            x["capturedTs"] if x["capturedTs"] is not None else 0.0,
-            x["filename"].lower(),
-            x["uploadOrder"],
+    if not preserve_order:
+        normalized.sort(
+            key=lambda x: (
+                x["capturedTs"] is None,
+                x["capturedTs"] if x["capturedTs"] is not None else 0.0,
+                x["filename"].lower(),
+                x["uploadOrder"],
+            )
         )
-    )
 
     items_out: list[dict[str, Any]] = []
     prev_ts: Optional[float] = None

@@ -1,11 +1,12 @@
 # Folder Structure, Runtime Boundaries & Module Decomposition
 
-- **Status:** In Progress — Stage A complete (`6166fe8`); Stage B pending
+- **Status:** Implemented — Stage A (`6166fe8`) + Stage B splits (`82edf92`..`caa9dc0`)
 - **Date:** `2026-12-18` (review drafted `2026-12-17`)
 - **Repo Baseline:** `431a549` (`main`, `HD-032`/`HD-033`/`HD-034` committed)
 - **Backlog IDs:** `HD-037` (this plan); absorbs the file-layout part of `HD-014` (Stage B); coordinates with `HD-009` (`src/lib/db/migrations/`), `HD-018` (`src/lib/actions/`), `HD-035`/`HD-036` (Draft — implement **after** Stage A lands so their file lists are remapped once); `findings.md`: `[C-04]`, `[H-22]`, `[H-34]`, `[H-35]`, `[M-30]`, `[M-34]` (referenced, not fixed here)
 - **Related:** [../ROADMAP_AND_BACKLOG.md](../ROADMAP_AND_BACKLOG.md), [2026-12-17-job-queue-phase-3-and-4.md](2026-12-17-job-queue-phase-3-and-4.md), [2026-12-18-outfit-ranking-stability-and-deep-linking.md](2026-12-18-outfit-ranking-stability-and-deep-linking.md), [2026-12-18-render-credit-ledger-and-crash-recovery.md](2026-12-18-render-credit-ledger-and-crash-recovery.md), [../HIGH_LEVEL_DESIGN.md](../HIGH_LEVEL_DESIGN.md), [../LOW_LEVEL_DESIGN.md](../LOW_LEVEL_DESIGN.md), [../DESIGN_SYSTEM.md](../DESIGN_SYSTEM.md), [../VPS_DEPLOYMENT.md](../VPS_DEPLOYMENT.md)
 - **Execution Order:** Step 0 (persist plan & trackers) → **Stage A** (zero behavior change): Phase 1 foundation (`src/types`, `src/shared`, `src/hooks`, `src/styles`, boundary test) → Phase 2 `src/lib/` domains + cycle breaks → Phase 3 `src/components/` + `tests/` mirror → Phase 4 `scripts/` groups + `deploy/templates` → `infra/templates` → Phase 5 worker package → **Stage B** (`HD-014`, one commit per split): 6A `api/actions` → 6B `engine` → 6C `db` → 6D `jobs` → 6E `config`/`auth`/`triptych-baker` → 6F frontend monoliths
+- **Implementation Note (`2026-12-18`):** Stage A landed in `6166fe8`. Stage B landed in commits `82edf92` (6A api/actions → `src/lib/actions/*`), `d5ce767` (6B engine → `styling/{planners,analytics}`), `b85ef60` (6C db → `context/schema/pool/repositories/migrations`), `4bdb2c3` (6D jobs → errors/spool + handler groups), `144d4d4` (6E config/`config-schemas`, auth crypto/http, triptych planning), and `a70992e`..`caa9dc0` (6F theme/ticket/Today-actions hooks, `ClosetAndSimulator` catalog/uploader/simulator/analytics tab components, simulator presets). The page header JSX/remaining inline views are still in `src/app/page.tsx` for a follow-up presentational pass.
 
 ---
 

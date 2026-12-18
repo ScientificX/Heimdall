@@ -646,4 +646,47 @@ describe("UAT pipeline scripts and safety invariants", () => {
     const rulesetMatches = rulesets.match(/var\.env_name == "prod"/g) || [];
     assert.equal(rulesetMatches.length, 2);
   });
+  it("R2 ops scripts resolve the Heimdall root from both repo scripts/ops and flat deployed scripts layouts", () => {
+    const tmp = makeTempDir("heimdall-flat-scripts-");
+    tempDirs.push(tmp);
+    const binDir = path.join(tmp, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    installSqlite3ShimIfMissing(binDir);
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH || "/usr/bin:/bin"}` };
+
+    // Ansible deploys scripts/ops/*.sh flat to <root>/scripts/*.sh.
+    const deployedRoot = path.join(tmp, "deployed");
+    const deployedScript = path.join(deployedRoot, "scripts", "sync-state-to-r2.sh");
+    fs.mkdirSync(path.dirname(deployedScript), { recursive: true });
+    fs.copyFileSync(SYNC_SCRIPT, deployedScript);
+    writeText(path.join(deployedRoot, "docker-compose.yml"), "services: {}\n");
+    const deployed = spawnSync("bash", [deployedScript, "--stage-only"], {
+      cwd: tmp,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(deployed.status, 1);
+    assert.ok(
+      deployed.stderr.includes(`'${path.join(deployedRoot, "data", "system", "users.db")}'`),
+      deployed.stderr
+    );
+
+    // The source checkout keeps scripts/ops/*.sh two levels below the repo root.
+    const repoRoot = path.join(tmp, "checkout");
+    const repoScript = path.join(repoRoot, "scripts", "ops", "sync-state-to-r2.sh");
+    fs.mkdirSync(path.dirname(repoScript), { recursive: true });
+    fs.copyFileSync(SYNC_SCRIPT, repoScript);
+    writeText(path.join(repoRoot, "package.json"), '{"name":"heimdall-test"}\n');
+    const checkout = spawnSync("bash", [repoScript, "--stage-only"], {
+      cwd: tmp,
+      encoding: "utf8",
+      env,
+    });
+    assert.equal(checkout.status, 1);
+    assert.ok(
+      checkout.stderr.includes(`'${path.join(repoRoot, "data", "system", "users.db")}'`),
+      checkout.stderr
+    );
+  });
+
 });

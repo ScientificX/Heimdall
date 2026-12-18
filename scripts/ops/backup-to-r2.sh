@@ -3,7 +3,18 @@ set -euo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# Repo layout: <root>/scripts/ops/*.sh. Ansible deploys these flat to
+# <root>/scripts/*.sh on the VPS, so resolve the Heimdall root from both layouts.
+REPO_ROOT=""
+for candidate in "${SCRIPT_DIR}/.." "${SCRIPT_DIR}/../.."; do
+  if [[ -f "${candidate}/docker-compose.yml" || -f "${candidate}/package.json" || -d "${candidate}/data" ]]; then
+    REPO_ROOT="$(cd "${candidate}" && pwd)"
+    break
+  fi
+done
+if [[ -z "$REPO_ROOT" ]]; then
+  REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+fi
 
 REMOTE="${HEIMDALL_R2_REMOTE:-r2:heimdall}"
 DATA_DIR="${REPO_ROOT}/data"

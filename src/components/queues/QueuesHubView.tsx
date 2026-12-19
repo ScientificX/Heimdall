@@ -21,6 +21,7 @@ import type {
 import { ArchivedQueuePanel } from "@/components/queues/ArchivedQueuePanel";
 import { CalibrationQueuePanel } from "@/components/queues/CalibrationQueuePanel";
 import { StarterTriptychPanel } from "@/components/queues/StarterTriptychPanel";
+import { resolveFoldViewKey } from "@/shared/foldability";
 
 export type QueueHubSection = "all" | "archived" | "bake" | "calibration" | "retag";
 
@@ -228,6 +229,7 @@ export function QueuesHubView({
   const packingEligible = resolvedEngine === "live_gateway" && liveGatewayReady && canPackBakeQueue;
   const willPack = packingEligible && packedTriplets > 0;
   const hasExpiringJobs = antigravityJobs.some((j) => j.status !== "running");
+  const triptychViewKey = resolveFoldViewKey({ tab: "queues", queueView });
 
   useEffect(() => {
     if (!hasExpiringJobs) return;
@@ -552,6 +554,7 @@ export function QueuesHubView({
           {/* 3-Up Visual-Recipe Triptych Baker & Queue Batch Accelerator */}
           <StarterTriptychPanel
             mode="queue_hub"
+            viewKey={triptychViewKey}
             bakeQueueCount={bakeQueue.length}
             onLookbooksGenerated={onLookbooksGenerated}
             onOpenCalibrator={onOpenCalibrator}

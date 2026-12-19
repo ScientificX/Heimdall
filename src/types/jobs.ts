@@ -113,6 +113,18 @@ export type RenderJobType =
   | "triptych.run"
   | "antigravity.bake";
 
+/** Optional group provenance stored with rendered references (internal job JSON). */
+export interface RenderGroupRef {
+  id: string;
+  kind: "triptych";
+  expectedCount: number;
+}
+
+export interface RenderBatchGroup extends RenderGroupRef {
+  /** 1-based group order among groups that actually have rendered items. */
+  ordinal: number;
+}
+
 export interface RenderBatchItem {
   signatureHash: string;
   lookbookId: string | null;
@@ -121,6 +133,8 @@ export interface RenderBatchItem {
   createdAt: string | null;
   renderMeta: LookbookRenderMeta | null;
   unavailable: boolean;
+  /** Present only when the item belongs to a server-declared render group. */
+  groupId?: string;
 }
 
 export interface RenderBatch {
@@ -131,4 +145,6 @@ export interface RenderBatch {
   requestedCount: number;
   renderedCount: number;
   items: RenderBatchItem[];
+  /** Present only when at least one item has usable group provenance. */
+  groups?: RenderBatchGroup[];
 }

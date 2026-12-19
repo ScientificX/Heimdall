@@ -1059,6 +1059,7 @@ export function OnboardingEnrichmentView({
       {/* Step 2: Automated 3-Up Starter Triptych Baker & Taste Calibration Seeder */}
       <StarterTriptychPanel
         mode="onboarding"
+        viewKey="closet.onboarding"
         refreshVersion={triptychRefreshVersion}
         onLookbooksGenerated={onCommitted}
         onOpenCalibrator={onOpenCalibrator}

@@ -83,4 +83,18 @@ describe("design-system and API tenancy static invariants", () => {
       }
     }
   });
+
+  it("keeps the FoldRegion disclosure semantics, mounted body and accessible toggle explicit", () => {
+    const source = fs.readFileSync(
+      path.join(REPO_ROOT, "src/components/ui/FoldRegion.tsx"),
+      "utf8"
+    );
+    assert.equal(source.includes("aria-expanded={open}"), true);
+    assert.equal(source.includes("aria-controls={bodyId}"), true);
+    assert.equal(source.includes("aria-label={label}"), true);
+    assert.equal(source.includes("hidden={!open}"), true);
+    assert.equal(source.includes("inert={!open ? true : undefined}"), true);
+    assert.equal(source.includes("useState(defaultOpen)"), true);
+    assert.equal(/\btransition-(all|colors|transform|opacity)\b/.test(source), false);
+  });
 });

@@ -271,5 +271,54 @@ describe("GET /api/jobs/[id]/rendered", () => {
       ]
     );
     assert.equal(body.batch.requestedCount, 3);
+    assert.deepEqual(body.batch.groups, [
+      { id: "triptych:0", kind: "triptych", expectedCount: 3, ordinal: 1 },
+    ]);
+    assert.deepEqual(
+      body.batch.items.map((item: { groupId?: string }) => item.groupId),
+      ["triptych:0", "triptych:0", "triptych:0"]
+    );
+  });
+
+  it("returns recorded triptych group provenance for a packed flush", async () => {
+    seedLookbook(alice, H1, "Left panel");
+    seedLookbook(alice, H2, "Center panel");
+    seedLookbook(alice, H3, "Right panel");
+    const group = { id: "triptych:0", kind: "triptych", expectedCount: 3 };
+    const job = enqueueJob({
+      user: alice,
+      type: "bake_queue.flush",
+      pool: "imgen_gateway",
+      payload: { signatureHashes: [H1, H2, H3] },
+      progressTotal: 3,
+    }).job;
+    completeJobRow(job.id, {
+      result: {
+        requestedCount: 3,
+        renderedCount: 3,
+        failedCount: 0,
+        rendered: [
+          { signatureHash: H1, group },
+          { signatureHash: H2, group },
+          { signatureHash: H3, group },
+        ],
+      },
+      progressDone: 3,
+      progressTotal: 3,
+    });
+
+    const res = await renderedGET(
+      makeRequest(`/api/jobs/${job.id}/rendered`, { cookie: aliceCookie }),
+      paramsFor(job.id)
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.batch.groups, [
+      { id: "triptych:0", kind: "triptych", expectedCount: 3, ordinal: 1 },
+    ]);
+    assert.deepEqual(
+      body.batch.items.map((item: { groupId?: string }) => item.groupId),
+      ["triptych:0", "triptych:0", "triptych:0"]
+    );
   });
 });

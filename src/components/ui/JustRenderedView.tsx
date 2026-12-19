@@ -3,9 +3,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { HeimdallModuleLoader } from "@/components/ui/HeimdallLoader";
 import { DialogSurface } from "@/components/ui/DialogSurface";
+import { FoldRegion } from "@/components/ui/FoldRegion";
 import { useImageLightbox } from "@/components/ui/ImageLightbox";
 import { useDialogSurface } from "@/hooks/useDialogSurface";
 import { appendMediaVersion, getDegradedBadgeInfo, toMediaVersion } from "@/shared/media-url";
+import {
+  buildRenderBatchBlocks,
+  formatRenderGroupCount,
+  formatRenderGroupLabel,
+} from "@/shared/render-groups";
 import type { RenderBatch, RenderBatchItem } from "@/types";
 
 interface JustRenderedViewProps {
@@ -25,6 +31,9 @@ const JOB_TYPE_LABELS: Record<RenderBatch["jobType"], string> = {
   "triptych.run": "3-UP TRIPTYCH",
   "antigravity.bake": "ANTIGRAVITY BAKE",
 };
+
+const RENDER_GRID_CLASS =
+  "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-chassis)]";
 
 function RenderedItemCard({
   item,
@@ -171,6 +180,8 @@ export function JustRenderedView({ jobId, onClose }: JustRenderedViewProps) {
   }
 
   const renderedCount = batch?.renderedCount ?? 0;
+  const blocks = batch ? buildRenderBatchBlocks(batch) : [];
+  const isGrouped = blocks.some((block) => block.kind === "group");
 
   return (
     <DialogSurface>
@@ -281,16 +292,69 @@ export function JustRenderedView({ jobId, onClose }: JustRenderedViewProps) {
                     : ""}
                 </span>
               </div>
-              <ol className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-[1px] bg-[var(--border-grid)] border border-[var(--border-chassis)]">
-                {batch.items.map((item, index) => (
-                  <RenderedItemCard
-                    key={item.signatureHash}
-                    item={item}
-                    ordinal={index + 1}
-                    onOpen={handleInspect}
-                  />
-                ))}
-              </ol>
+              {isGrouped ? (
+                <div className="flex flex-col gap-3">
+                  {blocks.map((block) =>
+                    block.kind === "group" ? (
+                      <FoldRegion
+                        key={`group-${block.group.id}`}
+                        unitId={`render-group:${block.group.id}`}
+                        label={`${formatRenderGroupLabel(block.group)} — ${formatRenderGroupCount(
+                          block.group,
+                          block.items.length
+                        )}`}
+                        title={`SYS.RESULT // ${formatRenderGroupLabel(block.group)}`}
+                        meta={
+                          <span className="dymo-punch tabular-nums">
+                            {formatRenderGroupCount(block.group, block.items.length)}
+                          </span>
+                        }
+                        defaultOpen
+                        className="min-w-0"
+                        bodyClassName="mt-2"
+                      >
+                        <ol className={RENDER_GRID_CLASS}>
+                          {block.items.map(({ item, ordinal }) => (
+                            <RenderedItemCard
+                              key={item.signatureHash}
+                              item={item}
+                              ordinal={ordinal}
+                              onOpen={handleInspect}
+                            />
+                          ))}
+                        </ol>
+                      </FoldRegion>
+                    ) : (
+                      <ol
+                        key={`singles-${block.items[0]?.item.signatureHash ?? "empty"}`}
+                        className={RENDER_GRID_CLASS}
+                      >
+                        {block.items.map(({ item, ordinal }) => (
+                          <RenderedItemCard
+                            key={item.signatureHash}
+                            item={item}
+                            ordinal={ordinal}
+                            onOpen={handleInspect}
+                          />
+                        ))}
+                      </ol>
+                    )
+                  )}
+                </div>
+              ) : (
+                <ol className={RENDER_GRID_CLASS}>
+                  {blocks
+                    .flatMap((block) => block.items)
+                    .map(({ item, ordinal }) => (
+                      <RenderedItemCard
+                        key={item.signatureHash}
+                        item={item}
+                        ordinal={ordinal}
+                        onOpen={handleInspect}
+                      />
+                    ))}
+                </ol>
+              )}
             </>
           )}
         </div>

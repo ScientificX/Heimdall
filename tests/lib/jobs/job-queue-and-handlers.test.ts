@@ -909,7 +909,22 @@ describe("job-queue, job-handlers, and bake-queue", () => {
 
         const r1 = await handleBakeQueueFlushJob(makeRunner(flushJob));
         assert.equal(r1.outcome, "requeue");
-        if (r1.outcome === "requeue") flushJob.checkpoint = r1.checkpoint!;
+        if (r1.outcome === "requeue") {
+          flushJob.checkpoint = r1.checkpoint!;
+          const renderedAfterTriplet = (
+            (r1.checkpoint ?? {}) as {
+              rendered?: Array<{ group?: unknown }>;
+            }
+          ).rendered ?? [];
+          assert.equal(renderedAfterTriplet.length, 3);
+          for (const entry of renderedAfterTriplet) {
+            assert.deepEqual(entry.group, {
+              id: `triptych:${packed5.triplets[0].tripletIndex}`,
+              kind: "triptych",
+              expectedCount: packed5.triplets[0].panels.length,
+            });
+          }
+        }
         assert.equal(geminiCalls, 1);
         assert.equal(getTodayRenderUsage(alice.id).sharedCount, 1, "one triptych consumes one credit");
         assert.equal(

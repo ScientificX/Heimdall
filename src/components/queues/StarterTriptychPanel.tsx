@@ -2,8 +2,14 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/ui/HeimdallLoader";
+import { FoldRegion } from "@/components/ui/FoldRegion";
 import { useImageLightbox } from "@/components/ui/ImageLightbox";
 import { useSharedJobsPoller } from "@/hooks/useJobsPoller";
+import {
+  TRIPTYCH_BAKER_UNIT,
+  resolveFoldDisposition,
+  type FoldViewKey,
+} from "@/shared/foldability";
 import type {
   CalibrationLaneId,
   EnrichmentWorkerHealth,
@@ -24,6 +30,8 @@ interface TriptychQuotaPayload {
 
 interface StarterTriptychPanelProps {
   mode?: "onboarding" | "queue_hub";
+  /** Placement view key; the host decides presence and the initial disclosure state. */
+  viewKey: FoldViewKey;
   bakeQueueCount?: number;
   refreshVersion?: number;
   onLookbooksGenerated?: () => Promise<void>;
@@ -41,6 +49,7 @@ const LANE_SHORT_LABELS: Record<StyleLaneId, string> = {
 
 export function StarterTriptychPanel({
   mode = "onboarding",
+  viewKey,
   bakeQueueCount = 0,
   refreshVersion = 0,
   onLookbooksGenerated,
@@ -66,6 +75,18 @@ export function StarterTriptychPanel({
   const activeJob = jobs[0] || null;
   const isRunning =
     activeJob?.status === "queued" || activeJob?.status === "running";
+  const foldDisposition = resolveFoldDisposition(viewKey, TRIPTYCH_BAKER_UNIT);
+  const foldJobBadge = activeJob
+    ? activeJob.status === "running"
+      ? `JOB RUNNING ${Math.min(activeJob.completedTriplets + 1, activeJob.totalTriplets)}/${activeJob.totalTriplets}`
+      : activeJob.status === "queued"
+        ? "JOB QUEUED"
+        : activeJob.status === "completed"
+          ? "JOB COMPLETE"
+          : activeJob.status === "quota_paused"
+            ? "JOB PAUSED"
+            : "JOB FAILED"
+    : "JOB IDLE";
   const stateReqSeqRef = useRef(0);
   const packEligibilityCbRef = useRef(onPackEligibilityChange);
   packEligibilityCbRef.current = onPackEligibilityChange;
@@ -297,25 +318,60 @@ export function StarterTriptychPanel({
       ? activeJob.triplets
       : preview?.triplets || [];
 
+  if (foldDisposition.presence === "absent") return null;
+
+  const foldTitle =
+    mode === "onboarding"
+      ? "STEP 02 // 3-UP VISUAL-RECIPE TRIPTYCH BAKER & CALIBRATION SEEDER"
+      : "SYS.TRIPTYCH // 3-UP BATCH LOOKBOOK BAKER (1 CREDIT = 3 PORTRAITS)";
+  const foldLabel =
+    mode === "onboarding"
+      ? "Starter triptych baker and calibration seeder"
+      : "3-Up Triptych Lookbook Accelerator";
+  const foldQuotaLabel =
+    quota?.keySource === "byok"
+      ? "BYOK unlimited"
+      : quota
+        ? `${quota.remainingShared} of ${quota.effectiveCap} shared credits left`
+        : "credits loading";
+  const foldAccessibleLabel = `${foldLabel}. ${
+    workerHealth?.ok ? "CV slicer online" : "CV slicer offline"
+  }. ${foldJobBadge.toLowerCase()}. ${foldQuotaLabel}.`;
+
   return (
     <section className="swiss-grid">
-      <div className="swiss-cell swiss-cell--panel p-0 min-w-0">
-        <div className="chrome-cap-strip">
-          <span className="dymo-punch">
-            {mode === "onboarding"
-              ? "STEP 02 // 3-UP VISUAL-RECIPE TRIPTYCH BAKER & CALIBRATION SEEDER"
-              : "SYS.TRIPTYCH // 3-UP BATCH LOOKBOOK BAKER (1 CREDIT = 3 PORTRAITS)"}
-          </span>
-          <span className="dymo-punch tabular-nums">
-            {quota?.keySource === "byok"
-              ? "[BYOK UNLIMITED]"
-              : quota
-                ? `[${quota.remainingShared}/${quota.effectiveCap} CREDITS LEFT]`
-                : <HeimdallActionBusy label="SYNC" tone="cyan" />}
-          </span>
-        </div>
-
-        <div className="p-4 sm:p-5 space-y-4">
+      <FoldRegion
+        key={viewKey}
+        unitId={TRIPTYCH_BAKER_UNIT}
+        label={foldAccessibleLabel}
+        title={foldTitle}
+        defaultOpen={foldDisposition.defaultOpen}
+        className="swiss-cell swiss-cell--panel p-0 min-w-0"
+        bodyClassName="p-4 sm:p-5 space-y-4"
+        meta={
+          <>
+            <span
+              className={`whitespace-nowrap border px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase tracking-[0.08em] ${
+                workerHealth?.ok
+                  ? "border-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)] text-[var(--signal-primary-ink)]"
+                  : "border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] text-[var(--signal-orange)]"
+              }`}
+            >
+              {workerHealth?.ok ? "CV SLICER ONLINE" : "CV SLICER OFFLINE"}
+            </span>
+            <span className="dymo-punch tabular-nums">
+              {quota?.keySource === "byok"
+                ? "[BYOK UNLIMITED]"
+                : quota
+                  ? `[${quota.remainingShared}/${quota.effectiveCap} CREDITS LEFT]`
+                  : <HeimdallActionBusy label="SYNC" tone="cyan" />}
+            </span>
+            <span className="whitespace-nowrap border border-[var(--border-chassis)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase tracking-[0.08em] text-[var(--ink-secondary)]">
+              {foldJobBadge}
+            </span>
+          </>
+        }
+      >
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[0.6875rem] uppercase tracking-[0.12em] text-[var(--ink-secondary)]">
@@ -333,17 +389,8 @@ export function StarterTriptychPanel({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <span
-                className={`px-2.5 py-1 text-[0.625rem] font-semibold uppercase tracking-[0.08em] border ${
-                  workerHealth?.ok
-                    ? "border-[var(--signal-primary-ink)] text-[var(--signal-primary-ink)] bg-[var(--signal-primary-tint)]"
-                    : "border-[var(--signal-orange)] text-[var(--signal-orange)] bg-[var(--signal-orange-tint)]"
-                }`}
-              >
-                {workerHealth?.ok ? "CV SLICER ONLINE" : "CV SLICER OFFLINE"}
-              </span>
-              {onViewWardrobe && (
+            {onViewWardrobe && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={onViewWardrobe}
@@ -351,8 +398,8 @@ export function StarterTriptychPanel({
                 >
                   VIEW WARDROBE -&gt;
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Likeness Reference Gate & Controls */}
@@ -672,8 +719,7 @@ export function StarterTriptychPanel({
               ))}
             </div>
           )}
-        </div>
-      </div>
+      </FoldRegion>
     </section>
   );
 }

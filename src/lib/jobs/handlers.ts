@@ -64,6 +64,7 @@ import type {
   OpenSearchAuthType,
   OutfitSlots,
   PatternType,
+  RenderGroupRef,
   TriptychTripletRecord,
 } from "../../types";
 
@@ -105,6 +106,7 @@ interface BakeFlushCheckpoint {
     filePath?: string;
     provider?: string;
     model?: string;
+    group?: RenderGroupRef;
   }>;
   failed: Array<{
     signatureHash: string;
@@ -303,8 +305,13 @@ export async function handleBakeQueueFlushJob(
     });
 
     if (tripletRes.ok) {
+      const group: RenderGroupRef = {
+        id: `triptych:${activeTriplet.tripletIndex}`,
+        kind: "triptych",
+        expectedCount: activeTriplet.panels.length,
+      };
       for (const entry of tripletRes.rendered) {
-        rendered.push(entry);
+        rendered.push({ ...entry, group });
       }
       usedBackdropIds = tripletRes.usedBackdropIds;
     } else if (tripletRes.quotaPaused) {

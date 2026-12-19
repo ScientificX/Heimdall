@@ -382,3 +382,8 @@ existing TTL; scheduler-push tickets; and surfacing an un-rendered/failed item l
   avoid duplicate tickets.
 - Verification: `npm run typecheck`, `npm test` (148 pass), `npm run test:verify` and
   `DOCKER_BUILD=1 npm run build` all pass.
+
+- **HD-042 follow-up (2026-12-19):** the existing render-batch response now carries optional
+  triptych provenance (`groups[]` + `item.groupId`) and `JustRenderedView` renders foldable group blocks
+  when grouping adds information. No new route, table or job type; legacy batches stay flat. See
+  [2026-12-19-view-scoped-foldability.md](2026-12-19-view-scoped-foldability.md).

@@ -1,8 +1,8 @@
 # HD-042 — Foldability: View-Scoped Presence and Foldable Regions
 
-- **Status:** Draft
+- **Status:** Implemented (2026-12-19)
 - **Date:** `2026-12-19`
-- **Repo Baseline:** `5cbee6f` (`main`) plus the uncommitted `HD-035`/`HD-038`/`HD-039`/`HD-040`/`HD-041` working tree — do not reset or overwrite unrelated files
+- **Repo Baseline:** `3e339cf` (`main`) — includes `HD-040` (`7159b24`) and the HD-041/HD-042 plan records
 - **Backlog IDs:** `HD-042`
 - **Related / Supersedes:** [../ROADMAP_AND_BACKLOG.md](../ROADMAP_AND_BACKLOG.md), [2026-12-19-just-rendered-view.md](2026-12-19-just-rendered-view.md) (the `rendered=<jobId>` view and flat render manifest), [2026-12-19-mobile-experience-hardening.md](2026-12-19-mobile-experience-hardening.md) (touch targets and `DialogSurface`), [2026-12-19-paint-first-today.md](2026-12-19-paint-first-today.md) (view mounting and bundle boundaries), [../DESIGN_SYSTEM.md](../DESIGN_SYSTEM.md)
 - **Execution Order:** policy + fold contract → `FoldRegion` primitive → triptych authoring pilot → Just-Rendered triptych result groups (optional group provenance) → mobile/keyboard pass → docs and full verification. Phases 1–2 are independently shippable; Phase 3 is the only part that needs a new (additive) render-reference field.
@@ -59,6 +59,18 @@ HD-040 is establishing the shared overlay and touch-target rules; HD-041 is chan
 non-Today views mount and load. A tiny, explicit fold contract is cheaper to add before those
 surfaces are copied into more views. This is not a general redesign of the information
 architecture and not a licence to turn every section into an accordion.
+
+### Visual preview — before/after concept boards
+
+These concept boards were produced before implementation and remain a design reference. They are
+DOM-level mockups, not screenshots of the shipped UI; see §4 for the implemented contract and §9
+for the verification that landed.
+
+![01 — Queues → All before/after: the 679-line triptych baker always expanded versus the foldable chrome header with the dispatch queue moved up](../assets/foldability-hd042/01-queues-triptych-before-after.png)
+
+![02 — Just Rendered before/after: six flat cards versus provenance-backed triptych groups, with Group 02 folded to its header](../assets/foldability-hd042/02-just-rendered-triptych-groups-before-after.png)
+
+![03 — Animated interaction replay: fold Group 01 to its header, reopen it, with Group 02 left folded](../assets/foldability-hd042/03-just-rendered-fold-loop.gif)
 
 ---
 
@@ -368,6 +380,7 @@ triptych sets and to make a set a foldable block when grouping adds information.
 | File | Purpose |
 | :--- | :--- |
 | `src/shared/foldability.ts` *(new)* | View keys, fold units, policy table, pure resolver/reducer for tests. No React/server imports. |
+| `src/shared/render-groups.ts` *(new)* | Pure Just Rendered block planner: flat/single-triptych handling, ordered groups + singles, unknown-id fallback, label/count formatting. |
 | `src/components/ui/FoldRegion.tsx` *(new)* | Accessible, mounted-body fold chrome; no app-domain knowledge. |
 | `src/components/queues/StarterTriptychPanel.tsx` | Reuse its existing chrome as the fold header; body becomes the hidden/inert sibling. Preserve every hook and callback. |
 | `src/components/queues/QueuesHubView.tsx` | Pass the `queues.all` / `queues.bake` placement defaults; do not make the panel infer them. |
@@ -520,18 +533,22 @@ HD-041's bundle boundaries intact.
 
 ## 8. Open Questions
 
-1. **Confirm the target of "render view".** This draft assumes the Just Rendered overlay
-   (`?rendered=<jobId>`, HD-039). If the request means another view (for example a future
-   "Render" page or the bake-queue view), swap only that view's policy row; the presence /
-   disclosure / provenance design is unchanged.
-2. **Result-group default.** This draft keeps triptych result groups **open** by default
-   because Just Rendered exists to show the outcome; they are foldable on demand. Should
-   multiple groups instead start closed (or only the first group open) to shorten the first
-   screen? That is a one-line policy/default change, not a new mechanism.
-3. **Fold memory.** Ephemeral per-view state is the v1 recommendation (predictable defaults,
-   no new preferences surface). If users expect a folded baker to stay folded between
-   visits, the follow-up is a namespaced local preference, not server state; decide after
-   the pilot.
-4. **Scope split.** Confirm whether Phase 2 (authoring baker) should ship ahead of Phase 3
-   (result groups), or both together. The authoring pilot has no data-contract change; the
-   result grouping requires the optional metadata described in §4.3.
+The implementation adopts the draft defaults: "render view" is the Just Rendered overlay
+(`?rendered=<jobId>`); triptych result groups start open and fold on demand; fold state is
+ephemeral per placement; and both pilots (authoring baker and result groups) ship together.
+The former questions are retained here as the decision record only.
+
+---
+
+## 9. Implementation Note (2026-12-19)
+
+Landed: `src/shared/foldability.ts`, `src/components/ui/FoldRegion.tsx`,
+`src/shared/render-groups.ts`, the `StarterTriptychPanel` / `QueuesHubView` /
+`OnboardingEnrichmentView` placement pilot, optional group provenance in
+`src/types/jobs.ts` / `src/lib/jobs/handlers.ts` / `src/lib/lookbook/render-batch.ts`, and
+the grouped `JustRenderedView` rendering. New coverage:
+`tests/shared/foldability.test.ts` and `tests/shared/render-groups.test.ts`; updated render
+batch/handler tests. `npm run typecheck`, `npm test` (197 pass), `npm run test:all`, and
+`DOCKER_BUILD=1 npm run build` pass. No fold URL/config/DB
+state, no new API route, and no render pipeline logic change were added. The HD-041
+boot path remains independent and untouched.

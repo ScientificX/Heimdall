@@ -160,13 +160,86 @@ describe("render-batch manifest extraction", () => {
     });
     assert.deepEqual(extractRenderRefs(job), {
       refs: [
-        { signatureHash: H1, title: "Left" },
-        { signatureHash: H2, title: "Center" },
-        { signatureHash: H3, title: "Right" },
-        { signatureHash: H4, title: "Second left" },
-        { signatureHash: H5, title: "Second center" },
+        { signatureHash: H1, title: "Left", groupId: "triptych:0" },
+        { signatureHash: H2, title: "Center", groupId: "triptych:0" },
+        { signatureHash: H3, title: "Right", groupId: "triptych:0" },
+        { signatureHash: H4, title: "Second left", groupId: "triptych:1" },
+        { signatureHash: H5, title: "Second center", groupId: "triptych:1" },
       ],
       requestedCount: 9,
+      groups: [
+        { id: "triptych:0", kind: "triptych", expectedCount: 3, ordinal: 1 },
+        { id: "triptych:1", kind: "triptych", expectedCount: 3, ordinal: 2 },
+      ],
+    });
+  });
+
+  it("preserves explicit triptych group provenance from a packed flush and leaves singles ungrouped", () => {
+    const group = { id: "triptych:0", kind: "triptych" as const, expectedCount: 3 };
+    const job = makeJob("bake_queue.flush", {
+      result: {
+        requestedCount: 4,
+        renderedCount: 4,
+        rendered: [
+          { signatureHash: H1, group },
+          { signatureHash: H2, group },
+          { signatureHash: H3, group },
+          { signatureHash: H4 },
+        ],
+      },
+    });
+    assert.deepEqual(extractRenderRefs(job), {
+      refs: [
+        { signatureHash: H1, groupId: "triptych:0" },
+        { signatureHash: H2, groupId: "triptych:0" },
+        { signatureHash: H3, groupId: "triptych:0" },
+        { signatureHash: H4 },
+      ],
+      requestedCount: 4,
+      groups: [
+        { id: "triptych:0", kind: "triptych", expectedCount: 3, ordinal: 1 },
+      ],
+    });
+  });
+
+  it("ignores malformed group metadata without dropping the rendered reference", () => {
+    const job = makeJob("bake_queue.flush", {
+      result: {
+        rendered: [
+          {
+            signatureHash: H1,
+            group: { id: "../bad", kind: "triptych", expectedCount: 3 },
+          },
+          {
+            signatureHash: H2,
+            group: { id: "triptych:0", kind: "triptych", expectedCount: 0 },
+          },
+        ],
+      },
+    });
+    assert.deepEqual(extractRenderRefs(job).refs, [
+      { signatureHash: H1 },
+      { signatureHash: H2 },
+    ]);
+    assert.equal(extractRenderRefs(job).groups, undefined);
+  });
+
+  it("preserves a partial triptych group from a paused flush checkpoint", () => {
+    const group = { id: "triptych:0", kind: "triptych" as const, expectedCount: 3 };
+    const job = makeJob("bake_queue.flush", {
+      status: "paused",
+      result: null,
+      checkpoint: {
+        requestedTotal: 3,
+        rendered: [{ signatureHash: H1, group }],
+      },
+    });
+    assert.deepEqual(extractRenderRefs(job), {
+      refs: [{ signatureHash: H1, groupId: "triptych:0" }],
+      requestedCount: 3,
+      groups: [
+        { id: "triptych:0", kind: "triptych", expectedCount: 3, ordinal: 1 },
+      ],
     });
   });
 
@@ -254,5 +327,41 @@ describe("render-batch manifest extraction", () => {
       refs: [],
       requestedCount: 0,
     });
+  });
+
+  it("keeps group metadata after current lookbooks are resolved and an item is unavailable", () => {
+    const group = { id: "triptych:0", kind: "triptych" as const, expectedCount: 3 };
+    const job = makeJob("bake_queue.flush", {
+      result: {
+        requestedCount: 3,
+        renderedCount: 3,
+        rendered: [
+          { signatureHash: H1, group },
+          { signatureHash: H2, group },
+          { signatureHash: H3, group },
+        ],
+      },
+    });
+    const batch = buildRenderedBatch(job, [
+      makeLookbook(H1),
+      makeLookbook(H2),
+      // H3 is deliberately unresolved (deleted or replaced).
+    ]);
+    assert.ok(batch);
+    assert.deepEqual(batch.groups, [
+      { id: "triptych:0", kind: "triptych", expectedCount: 3, ordinal: 1 },
+    ]);
+    assert.deepEqual(
+      batch.items.map(({ signatureHash, groupId, unavailable }) => ({
+        signatureHash,
+        groupId,
+        unavailable,
+      })),
+      [
+        { signatureHash: H1, groupId: "triptych:0", unavailable: false },
+        { signatureHash: H2, groupId: "triptych:0", unavailable: false },
+        { signatureHash: H3, groupId: "triptych:0", unavailable: true },
+      ]
+    );
   });
 });

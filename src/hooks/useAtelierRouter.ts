@@ -12,6 +12,7 @@ import {
 
 export function useAtelierRouter() {
   const [route, setRoute] = useState<AtelierRouteState>(DEFAULT_ROUTE_STATE);
+  const [routeReady, setRouteReady] = useState(false);
   const routeRef = useRef<AtelierRouteState>(DEFAULT_ROUTE_STATE);
   const explicitFlagsRef = useRef<{ hasExplicitView: boolean; hasExplicitPhotos: boolean }>({
     hasExplicitView: false,
@@ -99,6 +100,7 @@ export function useAtelierRouter() {
     };
 
     window.addEventListener("popstate", onPopState);
+    setRouteReady(true);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
@@ -123,5 +125,5 @@ export function useAtelierRouter() {
     [navigate]
   );
 
-  return { route, routeRef, navigate, applyConfigDefaults };
+  return { route, routeRef, navigate, applyConfigDefaults, routeReady, explicitFlagsRef };
 }

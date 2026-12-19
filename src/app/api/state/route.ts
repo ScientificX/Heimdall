@@ -42,52 +42,77 @@ import type {
   FocusedOutfitResolution,
   ScoredOutfit,
 } from "@/types";
+import {
+  TODAY_HEAD_LIMIT,
+  type BootViewPayload,
+  type StateView,
+  type TodayViewPayload,
+  type WeekPlanDay,
+  type WeekViewPayload,
+} from "@/shared/workspace-read-model";
 import { getFiveDayCommuteForecast } from "@/lib/styling/weather";
 import {
   ensureNightlySchedulerStarted,
   getNightlySchedulerStatus,
 } from "@/lib/scheduler";
+import {
+  getGlobalMap,
+  getOrComputeCached,
+  TODAY_SOLVE_CACHE_KEY,
+  TODAY_SOLVE_CACHE_MAX,
+  TODAY_SOLVE_INFLIGHT_KEY,
+  WEEK_PLAN_CACHE_KEY,
+  WEEK_PLAN_CACHE_MAX,
+  WEEK_PLAN_INFLIGHT_KEY,
+  type CacheReadStats,
+  type TodaySolve,
+  type WeekSolve,
+} from "@/lib/styling/solve-cache";
+import { buildSnapshotKey, isStateView } from "@/lib/styling/state-views";
+import { computeClosetSummary } from "@/shared/closet-summary";
 
-type WeekPlanDay = { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null };
-
-// Keep cross-request caches on globalThis (cleared by tests/helpers/env.ts) and share an
-// in-flight promise per cache key so concurrent first requests do not each run the expensive
-// combinatorial solve. Keys include tenant id, DB revision, config/taste and weather inputs.
-const TODAY_SOLVE_CACHE_KEY = "__heimdallTodaySolveCache";
-const TODAY_SOLVE_INFLIGHT_KEY = "__heimdallTodaySolveInflight";
-const WEEK_PLAN_CACHE_KEY = "__heimdallWeekPlanCache";
-const WEEK_PLAN_INFLIGHT_KEY = "__heimdallWeekPlanInflight";
-
-function getGlobalMap<T>(key: string): Map<string, T> {
-  const g = globalThis as unknown as Record<string, Map<string, T> | undefined>;
-  if (!g[key]) g[key] = new Map<string, T>();
-  return g[key]!;
+function buildTasteKey(config: ReturnType<typeof loadConfig>): string {
+  const tp = config.tasteProfile;
+  const lanesKey = STYLE_LANE_IDS.map((k) => {
+    const l = tp.lanes?.[k];
+    return l
+      ? `${k}:${l.calibrated ? 1 : 0}:${l.formalityBias}:${l.colorBoldness}:${l.contrastPreference}:${l.patternAppetite}`
+      : `${k}:0`;
+  }).join("|");
+  const tasteKey = `${tp.calibrated ? 1 : 0}:${tp.cohesionCalibrated ? 1 : 0}:${tp.includeArchiveSignals ? 1 : 0}:${tp.formalityBias}:${tp.formalityCohesion}:${tp.colorBoldness}:${tp.contrastPreference}:${tp.patternAppetite}:${lanesKey}`;
+  return `${config.userProfile.stylePack}:${config.features.includeIncomingOrders ? 1 : 0}:${config.features.wishlistPreview ? 1 : 0}:${config.features.liveLookbookGeneration ? 1 : 0}:${config.location.thermalOffsetC}:${config.location.officeTempC}:${tasteKey}`;
 }
 
-async function getOrComputeCached<T>(
-  cache: Map<string, T>,
-  inflight: Map<string, Promise<T>>,
-  key: string,
-  maxEntries: number,
-  compute: () => T
-): Promise<T> {
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-  const pending = inflight.get(key);
-  if (pending) return pending;
-  const promise = Promise.resolve().then(compute);
-  inflight.set(key, promise);
-  try {
-    const value = await promise;
-    if (cache.size >= maxEntries) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    cache.set(key, value);
-    return value;
-  } finally {
-    inflight.delete(key);
-  }
+function buildClientConfig(
+  config: ReturnType<typeof loadConfig>,
+  isAdmin: boolean
+): ReturnType<typeof loadConfig> {
+  return isAdmin
+    ? config
+    : {
+        ...config,
+        integrations: {
+          ...config.integrations,
+          imageGen: {
+            ...config.integrations.imageGen,
+            baseUrl: "",
+          },
+        },
+        logging: {
+          ...config.logging,
+          opensearch: {
+            ...config.logging.opensearch,
+            url: "",
+          },
+        },
+      };
+}
+
+function invalidViewResponse(traceId: string) {
+  return NextResponse.json(
+    { ok: false, error: "Invalid view. Expected boot, today, board, week or full.", traceId },
+    { status: 400, headers: { "X-Heimdall-Trace-Id": traceId } }
+  );
 }
 
 export async function GET(req: NextRequest) {
@@ -99,6 +124,13 @@ export async function GET(req: NextRequest) {
     const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id")) || createTraceId();
     ensureNightlySchedulerStarted();
     const url = new URL(req.url);
+    const rawView = url.searchParams.get("view");
+    const viewParam = rawView === null ? null : rawView.trim();
+    if (viewParam !== null && !isStateView(viewParam)) {
+      return invalidViewResponse(traceId);
+    }
+    const view: StateView = viewParam ?? "full";
+    const slimPayload = viewParam === null && url.searchParams.get("slim") === "1";
     const mode = (url.searchParams.get("mode") || "office_smart") as DayMode;
     const lockedParam = url.searchParams.get("locked") || "";
     const lockedIds = lockedParam
@@ -108,7 +140,6 @@ export async function GET(req: NextRequest) {
     const tempOverrideStr = url.searchParams.get("tempOverride");
     const rainOverrideStr = url.searchParams.get("rainOverride");
     const includeWeek = url.searchParams.get("includeWeek") !== "0";
-    const slimPayload = url.searchParams.get("slim") === "1";
     const rawOutfitParam = url.searchParams.get("outfit");
     const focusHash = rawOutfitParam !== null ? rawOutfitParam.trim() : "";
     if (focusHash && !isValidSignatureHash(focusHash)) {
@@ -118,14 +149,58 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const timings: Record<string, number> = {};
+    const todayStats: CacheReadStats = {};
+    const weekStats: CacheReadStats = {};
     const isAdmin = auth.user.role === "admin";
     const config = loadConfig();
+    const cfgBase = buildTasteKey(config);
+    const rev = getDbRevision();
+    const clientConfig = buildClientConfig(config, isAdmin);
+    timings.authConfig = Date.now() - started;
+
+    if (view === "boot") {
+      const bootPayload: BootViewPayload = {
+        snapshotKey: buildSnapshotKey(`${auth.user.id}|${rev}|${cfgBase}`),
+        currentUser: buildCurrentUserPayload(auth.user),
+        instancePolicy: buildInstancePolicySummary(),
+        config: clientConfig,
+        hasGeminiKey: Boolean(getEffectiveGeminiApiKey(auth.user.slug).key),
+        hasCliProxyKey: Boolean(getEffectiveCliProxyApiKey(auth.user.slug).key),
+        liveGatewayReady: canUseLiveGateway().ready,
+        adminDirectImgenMode: isAdmin
+          ? loadGlobalConfig().integrations.directImgenMode
+          : undefined,
+        todayLiveRendersCount: getTodayLiveRendersCount(),
+        nightlyScheduler: getNightlySchedulerStatus(config),
+      };
+      const response = NextResponse.json(bootPayload, {
+        headers: { "X-Heimdall-Trace-Id": traceId },
+      });
+      timings.serialize = Date.now() - started - timings.authConfig;
+      const durationMs = Date.now() - started;
+      logEvent({
+        level: durationMs > 250 ? "warn" : "debug",
+        traceId,
+        category: "http.api",
+        event: "state.served",
+        ok: true,
+        durationMs,
+        meta: { view: "boot", mode, timingsMs: timings },
+      });
+      return response;
+    }
+
+    const weatherStart = Date.now();
     const [forecasts, antigravityBridge] = await Promise.all([
       getFiveDayCommuteForecast(),
-      slimPayload || !isAdmin ? Promise.resolve(null) : getAntigravityBridgeStatus(traceId),
+      slimPayload || view !== "full" || !isAdmin
+        ? Promise.resolve(null)
+        : getAntigravityBridgeStatus(traceId),
     ]);
+    timings.weather = Date.now() - weatherStart;
     const syncedJobs =
-      slimPayload || !isAdmin
+      slimPayload || view !== "full" || !isAdmin
         ? null
         : (() => {
             const jobs = loadAntigravityJobs();
@@ -138,11 +213,13 @@ export async function GET(req: NextRequest) {
             );
             return { jobs, activeHashes };
           })();
+
+    const garmentsStart = Date.now();
     const garments = getAllGarments();
     const lookbooks = getAllLookbooks();
     const affinityMap = getPairwiseAffinityMap();
     const archivedFilter = getArchivedCombinationFilter();
-    const rev = getDbRevision();
+    timings.garments = Date.now() - garmentsStart;
 
     const todayWeather = { ...forecasts[0] };
     if (tempOverrideStr !== null && tempOverrideStr !== "") {
@@ -163,30 +240,74 @@ export async function GET(req: NextRequest) {
       };
     }
 
-    const tp = config.tasteProfile;
-    const lanesKey = STYLE_LANE_IDS.map((k) => {
-      const l = tp.lanes?.[k];
-      return l
-        ? `${k}:${l.calibrated ? 1 : 0}:${l.formalityBias}:${l.colorBoldness}:${l.contrastPreference}:${l.patternAppetite}`
-        : `${k}:0`;
-    }).join("|");
-    const tasteKey = `${tp.calibrated ? 1 : 0}:${tp.cohesionCalibrated ? 1 : 0}:${tp.includeArchiveSignals ? 1 : 0}:${tp.formalityBias}:${tp.formalityCohesion}:${tp.colorBoldness}:${tp.contrastPreference}:${tp.patternAppetite}:${lanesKey}`;
-    const cfgKey = `${config.userProfile.stylePack}:${config.features.includeIncomingOrders ? 1 : 0}:${config.features.wishlistPreview ? 1 : 0}:${config.features.liveLookbookGeneration ? 1 : 0}:${config.location.thermalOffsetC}:${config.location.officeTempC}:${tasteKey}:${archivedFilter.hashes.size}`;
+    const cfgKey = `${cfgBase}:${archivedFilter.hashes.size}`;
     const todayCacheKey = `${auth.user.id}|${rev}|${cfgKey}|${mode}|${lockedIds.slice().sort().join(",")}|${todayWeather.effectiveTempC}|${todayWeather.commuteRainRisk ? 1 : 0}`;
+    const snapshotKey = buildSnapshotKey(todayCacheKey);
 
-    const todayOutfits = await getOrComputeCached(
-      getGlobalMap<ScoredOutfit[]>(TODAY_SOLVE_CACHE_KEY),
-      getGlobalMap<Promise<ScoredOutfit[]>>(TODAY_SOLVE_INFLIGHT_KEY),
+    const weekForecastSig = forecasts
+      .map((f) => `${f.date}:${f.effectiveTempC}:${f.commuteRainRisk ? 1 : 0}`)
+      .join(",");
+    const weekKey = `${auth.user.id}|${rev}|${cfgKey}|${weekForecastSig}`;
+
+    if (view === "week") {
+      const weekStart = Date.now();
+      const weekPlan = await getOrComputeCached<WeekSolve>(
+        getGlobalMap<WeekSolve>(WEEK_PLAN_CACHE_KEY),
+        getGlobalMap<Promise<WeekSolve>>(WEEK_PLAN_INFLIGHT_KEY),
+        weekKey,
+        WEEK_PLAN_CACHE_MAX,
+        () =>
+          solveFiveDayWeek(garments, forecasts, affinityMap, lookbooks, undefined, archivedFilter),
+        weekStats
+      );
+      timings.week = Date.now() - weekStart;
+      const payload: WeekViewPayload = {
+        snapshotKey: buildSnapshotKey(weekKey),
+        weekPlan,
+        forecasts,
+      };
+      const serializeStart = Date.now();
+      const response = NextResponse.json(payload, {
+        headers: { "X-Heimdall-Trace-Id": traceId },
+      });
+      timings.serialize = Date.now() - serializeStart;
+      const durationMs = Date.now() - started;
+      logEvent({
+        level: durationMs > 250 ? "warn" : "debug",
+        traceId,
+        category: "http.api",
+        event: "state.served",
+        ok: true,
+        durationMs,
+        meta: {
+          view: "week",
+          mode,
+          weekDays: weekPlan.length,
+          cache: { week: weekStats.outcome },
+          timingsMs: timings,
+        },
+      });
+      return response;
+    }
+
+    const todayStart = Date.now();
+    const todaySolve = await getOrComputeCached<TodaySolve>(
+      getGlobalMap<TodaySolve>(TODAY_SOLVE_CACHE_KEY),
+      getGlobalMap<Promise<TodaySolve>>(TODAY_SOLVE_INFLIGHT_KEY),
       todayCacheKey,
-      96,
-      () =>
-        generateRankedOutfits(garments, mode, todayWeather, affinityMap, lookbooks, {
+      TODAY_SOLVE_CACHE_MAX,
+      () => ({
+        outfits: generateRankedOutfits(garments, mode, todayWeather, affinityMap, lookbooks, {
           limit: 75,
           lockedIds,
           archivedFilter,
           allowPinFallback: lockedIds.length > 0,
-        })
+        }),
+      }),
+      todayStats
     );
+    timings.today = Date.now() - todayStart;
+    const todayOutfits = todaySolve.outfits;
 
     let cachedBakeQueue: ReturnType<typeof getBakeQueue> | null = null;
     let cachedArchived: ReturnType<typeof getAllArchivedCombinations> | null = null;
@@ -222,8 +343,27 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Fast slim response when user switches modes / pins / weather sliders on Today tab
+    const closetSummary = computeClosetSummary(
+      garments,
+      config.features.includeIncomingOrders
+    );
+
+    // Fast slim response kept for older callers during migration
     if (slimPayload) {
+      const payload = {
+        snapshotKey,
+        todayWeather,
+        todayOutfits,
+        todayOutfitsTotal: todayOutfits.length,
+        lookbooksCount: lookbooks.length,
+        closetSummary,
+        ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
+      };
+      const serializeStart = Date.now();
+      const response = NextResponse.json(payload, {
+        headers: { "X-Heimdall-Trace-Id": traceId },
+      });
+      timings.serialize = Date.now() - serializeStart;
       const durationMs = Date.now() - started;
       logEvent({
         level: durationMs > 250 ? "warn" : "debug",
@@ -232,34 +372,71 @@ export async function GET(req: NextRequest) {
         event: "state.served",
         ok: true,
         durationMs,
-        meta: { slim: true, mode, outfits: todayOutfits.length },
-      });
-      return NextResponse.json(
-        {
-          todayWeather,
-          todayOutfits,
-          lookbooksCount: lookbooks.length,
-          ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
+        meta: {
+          slim: true,
+          mode,
+          outfits: todayOutfits.length,
+          cache: { today: todayStats.outcome },
+          timingsMs: timings,
         },
-        { headers: { "X-Heimdall-Trace-Id": traceId } }
-      );
+      });
+      return response;
     }
 
+    if (view === "today" || view === "board") {
+      const payload: TodayViewPayload = {
+        snapshotKey,
+        todayWeather,
+        todayOutfits:
+          view === "today"
+            ? todayOutfits.slice(0, TODAY_HEAD_LIMIT)
+            : todayOutfits,
+        todayOutfitsTotal: todayOutfits.length,
+        lookbooksCount: lookbooks.length,
+        closetSummary,
+        ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
+      };
+      const serializeStart = Date.now();
+      const response = NextResponse.json(payload, {
+        headers: { "X-Heimdall-Trace-Id": traceId },
+      });
+      timings.serialize = Date.now() - serializeStart;
+      const durationMs = Date.now() - started;
+      logEvent({
+        level: durationMs > 250 ? "warn" : "debug",
+        traceId,
+        category: "http.api",
+        event: "state.served",
+        ok: true,
+        durationMs,
+        meta: {
+          view,
+          mode,
+          outfits: payload.todayOutfits.length,
+          todayTotal: todayOutfits.length,
+          cache: { today: todayStats.outcome },
+          timingsMs: timings,
+        },
+      });
+      return response;
+    }
+
+    // view === "full"
+    const weekStart = Date.now();
     let weekPlan: WeekPlanDay[] = [];
     if (includeWeek) {
-      const weekForecastSig = forecasts
-        .map((f) => `${f.date}:${f.effectiveTempC}:${f.commuteRainRisk ? 1 : 0}`)
-        .join(",");
-      const weekKey = `${auth.user.id}|${rev}|${cfgKey}|${weekForecastSig}`;
-      weekPlan = await getOrComputeCached(
-        getGlobalMap<WeekPlanDay[]>(WEEK_PLAN_CACHE_KEY),
-        getGlobalMap<Promise<WeekPlanDay[]>>(WEEK_PLAN_INFLIGHT_KEY),
+      weekPlan = await getOrComputeCached<WeekSolve>(
+        getGlobalMap<WeekSolve>(WEEK_PLAN_CACHE_KEY),
+        getGlobalMap<Promise<WeekSolve>>(WEEK_PLAN_INFLIGHT_KEY),
         weekKey,
-        32,
-        () => solveFiveDayWeek(garments, forecasts, affinityMap, lookbooks, undefined, archivedFilter)
+        WEEK_PLAN_CACHE_MAX,
+        () => solveFiveDayWeek(garments, forecasts, affinityMap, lookbooks, undefined, archivedFilter),
+        weekStats
       );
     }
+    timings.week = Date.now() - weekStart;
 
+    const extrasStart = Date.now();
     const db = getDb();
     const wearLogs = db.prepare("SELECT * FROM wear_logs ORDER BY id DESC LIMIT 15").all();
     const topPairs = db
@@ -300,27 +477,51 @@ export async function GET(req: NextRequest) {
     } catch {
       profileRefUrl = null;
     }
+    timings.extras = Date.now() - extrasStart;
 
-    const clientConfig = isAdmin
-      ? config
-      : {
-          ...config,
-          integrations: {
-            ...config.integrations,
-            imageGen: {
-              ...config.integrations.imageGen,
-              baseUrl: "",
-            },
-          },
-          logging: {
-            ...config.logging,
-            opensearch: {
-              ...config.logging.opensearch,
-              url: "",
-            },
-          },
-        };
+    const payload = {
+      snapshotKey,
+      weekSnapshotKey: includeWeek ? buildSnapshotKey(weekKey) : undefined,
+      currentUser: buildCurrentUserPayload(auth.user),
+      instancePolicy,
+      profileRefUrl,
+      config: clientConfig,
+      hasGeminiKey: Boolean(getEffectiveGeminiApiKey(auth.user.slug).key),
+      hasCliProxyKey: Boolean(getEffectiveCliProxyApiKey(auth.user.slug).key),
+      liveGatewayReady: canUseLiveGateway().ready,
+      adminDirectImgenMode: isAdmin
+        ? loadGlobalConfig().integrations.directImgenMode
+        : undefined,
+      hasOpenSearchSecret: isAdmin ? hasOpenSearchSecret() : false,
+      openSearchSinkStats: isAdmin ? getOpenSearchSinkStats() : undefined,
+      antigravityBridge: antigravityBridge ?? { connected: false },
+      antigravityJobs: isAdmin ? (syncedJobs?.jobs ?? []) : [],
+      activeBakingHashes: isAdmin ? (syncedJobs?.activeHashes ?? []) : [],
+      todayLiveRendersCount: getTodayLiveRendersCount(),
+      bakeQueue,
+      retagQueue: getVisionRetagQueue(auth.user.slug),
+      archivedCombinations,
+      formalityAudit,
+      calibrationOverview,
+      todayWeather,
+      forecasts,
+      nightlyScheduler: getNightlySchedulerStatus(config),
+      garments,
+      lookbooksCount: lookbooks.length,
+      todayOutfits,
+      todayOutfitsTotal: todayOutfits.length,
+      closetSummary,
+      ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
+      weekPlan,
+      wearLogs,
+      topPairs,
+    };
 
+    const serializeStart = Date.now();
+    const response = NextResponse.json(payload, {
+      headers: { "X-Heimdall-Trace-Id": traceId },
+    });
+    timings.serialize = Date.now() - serializeStart;
     const durationMs = Date.now() - started;
     logEvent({
       level: durationMs > 250 ? "warn" : "debug",
@@ -329,44 +530,17 @@ export async function GET(req: NextRequest) {
       event: "state.served",
       ok: true,
       durationMs,
-      meta: { slim: false, mode, includeWeek, garments: garments.length, lookbooks: lookbooks.length },
-    });
-
-    return NextResponse.json(
-      {
-        currentUser: buildCurrentUserPayload(auth.user),
-        instancePolicy,
-        profileRefUrl,
-        config: clientConfig,
-        hasGeminiKey: Boolean(getEffectiveGeminiApiKey(auth.user.slug).key),
-        hasCliProxyKey: Boolean(getEffectiveCliProxyApiKey(auth.user.slug).key),
-        liveGatewayReady: canUseLiveGateway().ready,
-        adminDirectImgenMode: isAdmin
-          ? loadGlobalConfig().integrations.directImgenMode
-          : undefined,
-        hasOpenSearchSecret: isAdmin ? hasOpenSearchSecret() : false,
-        openSearchSinkStats: isAdmin ? getOpenSearchSinkStats() : undefined,
-        antigravityBridge: antigravityBridge ?? { connected: false },
-        antigravityJobs: isAdmin ? (syncedJobs?.jobs ?? []) : [],
-        activeBakingHashes: isAdmin ? (syncedJobs?.activeHashes ?? []) : [],
-        todayLiveRendersCount: getTodayLiveRendersCount(),
-        bakeQueue,
-        retagQueue: getVisionRetagQueue(auth.user.slug),
-        archivedCombinations,
-        formalityAudit,
-        calibrationOverview,
-        todayWeather,
-        forecasts,
-        nightlyScheduler: getNightlySchedulerStatus(config),
-        garments,
-        lookbooksCount: lookbooks.length,
-        todayOutfits,
-        ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
-        weekPlan,
-        wearLogs,
-        topPairs,
+      meta: {
+        view: "full",
+        slim: false,
+        mode,
+        includeWeek,
+        garments: garments.length,
+        lookbooks: lookbooks.length,
+        cache: { today: todayStats.outcome, week: includeWeek ? weekStats.outcome : undefined },
+        timingsMs: timings,
       },
-      { headers: { "X-Heimdall-Trace-Id": traceId } }
-    );
+    });
+    return response;
   });
 }

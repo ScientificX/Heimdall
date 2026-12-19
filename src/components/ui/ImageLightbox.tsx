@@ -1,33 +1,17 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { DialogSurface } from "@/components/ui/DialogSurface";
 import { useDialogSurface } from "@/hooks/useDialogSurface";
 
-export interface LightboxImage {
-  src: string;
-  alt: string;
-  title?: string;
-  subtitle?: string;
-  badge?: string;
-  surface?: "dark" | "light";
-}
+import {
+  ImageLightboxContext,
+  useImageLightbox,
+  type LightboxImage,
+} from "@/components/ui/image-lightbox-context";
 
-interface ImageLightboxContextValue {
-  openLightbox: (img: LightboxImage) => void;
-  closeLightbox: () => void;
-  isOpen: boolean;
-}
-
-const ImageLightboxContext = createContext<ImageLightboxContextValue>({
-  openLightbox: () => {},
-  closeLightbox: () => {},
-  isOpen: false,
-});
-
-export function useImageLightbox(): ImageLightboxContextValue {
-  return useContext(ImageLightboxContext);
-}
+export { useImageLightbox };
+export type { LightboxImage };
 
 export function ImageLightboxProvider({ children }: { children: React.ReactNode }) {
   const [active, setActive] = useState<LightboxImage | null>(null);

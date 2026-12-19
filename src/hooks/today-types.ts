@@ -1,4 +1,5 @@
 import type { CompletionTone } from "@/components/ui/HeimdallLoader";
+import type { ClosetSummary } from "@/shared/workspace-read-model";
 import type {
   AntigravityBakeJob,
   AntigravityBridgeStatus,
@@ -37,13 +38,17 @@ export interface AppStatePayload {
   archivedCombinations: ArchivedCombination[];
   formalityAudit?: FormalityCombinationAudit;
   calibrationOverview?: CalibrationOverviewPayload;
-  todayWeather: DailyForecastSummary;
+  todayWeather: DailyForecastSummary | null;
   forecasts: DailyForecastSummary[];
   nightlyScheduler?: NightlySchedulerStatus;
   garments: Garment[];
   lookbooksCount: number;
   todayOutfits: ScoredOutfit[];
+  todayOutfitsTotal?: number;
+  closetSummary?: ClosetSummary;
   focusedOutfit?: FocusedOutfitResolution | null;
+  snapshotKey?: string;
+  weekSnapshotKey?: string;
   weekPlan: { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null }[];
 }
 

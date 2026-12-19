@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { HeimdallActionBusy, HeimdallFrameScanner } from "@/components/ui/HeimdallLoader";
-import { useImageLightbox } from "@/components/ui/ImageLightbox";
+import { useImageLightbox } from "@/components/ui/image-lightbox-context";
 import { OutfitRenderActions } from "@/components/today/OutfitRenderActions";
 import { appendMediaVersion, getDegradedBadgeInfo } from "@/shared/media-url";
 import type { Garment, ScoredOutfit } from "@/types";

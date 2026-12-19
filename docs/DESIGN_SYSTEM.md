@@ -12,7 +12,7 @@ Treat every view as **printed archival stock clamped into a machined hardware fr
 2. **Zero Soft SaaS Polish:** No `backdrop-filter`, `backdrop-blur`, soft ambient `box-shadow`, neon outer glows, radial hero washes, or smooth opacity/scale transitions (`transition: none` / `0ms` snaps only).
 3. **Zero Sci-Fi Clichés:** No 45° chamfered `clip-path` octagons and no novelty sci-fi display fonts (`Orbitron`, `Rajdhani`). Keep geometry strictly orthogonal (`90deg`).
 4. **Offline-Safe Font Loading:** Fonts load exclusively via `<link>` in `src/app/layout.tsx` (`Instrument Serif`, `Barlow Condensed`, `IBM Plex Mono`, `Space Grotesk`). Do not add `@import url('https://fonts.googleapis.com/...')` in CSS or `next/font/google` in TS.
-5. **Heimdall Loader Contract:** Use the 4-tier architecture in `src/components/ui/HeimdallLoader.tsx` (`HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallSyncBadge`, `HeimdallModuleLoader`, `HeimdallActionBusy`, `HeimdallFrameScanner`, and `CompletionTicket`) rather than ad-hoc spinners or toast libraries.
+5. **Heimdall Loader Contract:** Use the 4-tier architecture (`HeimdallSyncRail`, `HeimdallSyncBadge`, `HeimdallModuleLoader`, `HeimdallActionBusy`, `HeimdallFrameScanner`, `CompletionTicket` in `src/components/ui/HeimdallLoader.tsx`; the full-screen `HeimdallBootChassis` lives in `src/components/ui/HeimdallBootChassis.tsx`) rather than ad-hoc spinners or toast libraries. **HD-041 in-frame Today boot:** initial paint renders the real chrome + Today control matrix and a `TodayBootSkeleton` inside the Today card (four-stage rail: `FRAME & CHROME [LIVE]`, `TODAY HEAD [RANKING]`, `DECK BOARD [ON DEMAND]`, `5-DAY PLAN [ON DEMAND]`, plus the in-card scanner). The full-screen `HeimdallBootChassis` is only for route transitions/lazy boundaries (`loading.tsx`), never the initial page gate; the skeleton hosts no minimum dwell time and errors retry locally inside Today.
 
 ---
 
@@ -328,7 +328,7 @@ To resolve `[H-22]` in `findings.md` without breaking Tailwind v4 utility overri
 - [ ] Module header bars use `.chrome-cap-strip` + `.dymo-punch` rather than stacked full-width Acid Volt fills.
 - [ ] Every Light-Mode Acid Volt badge/button includes a `1px solid #090A0D` border.
 - [ ] Garment cutouts inside `.stock-tyvek` use `var(--bg-tyvek)` thumb backgrounds + `object-fit: contain` + `multiply` blending without cropping footwear silhouettes.
-- [ ] Loading states use `HeimdallLoader.tsx` primitives and mobile layouts hold cleanly at `320px` width with `.pb-safe-nav`.
+- [ ] Loading states use `HeimdallLoader.tsx` primitives (or the HD-041 `TodayBootSkeleton` inside a live Today frame) and mobile layouts hold cleanly at `320px` width with `.pb-safe-nav`.
 - [ ] Mobile shell follows [plans/2026-12-19-mobile-experience-hardening.md](plans/2026-12-19-mobile-experience-hardening.md) *(Implemented — HD-040)*: safe-area primitives, 44/36px touch targets, 16px coarse-pointer inputs, compact `<640px` header + MENU sheet, fully visible 5-cell occasion grid, and the shared overlay/focus contract.
 
 > **Implemented note (2026-12-19, HD-040):** the 320×568 / 390×844 audit defects are fixed in the working tree: the header utility cluster moved into a `<640px` MENU sheet, safe-area tokens cover the shell and every overlay, and `DialogSurface` now owns focus, scroll lock, inert shell and Back-to-close. Use the checklist items and §6 below; see [plans/2026-12-19-mobile-experience-hardening.md](plans/2026-12-19-mobile-experience-hardening.md) for the mockups and acceptance criteria.

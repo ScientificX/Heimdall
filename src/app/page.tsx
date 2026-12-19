@@ -1,32 +1,27 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { ArchivedQueuePanel } from "@/components/queues/ArchivedQueuePanel";
-import { ClosetAndSimulator } from "@/components/closet/ClosetAndSimulator";
-import { ControlPlaneView } from "@/components/settings/ControlPlaneView";
 import {
-  HeimdallBootChassis,
   HeimdallCompletionDock,
+  HeimdallModuleLoader,
   HeimdallSyncBadge,
   HeimdallSyncRail,
   type CompletionTicket,
   type CompletionTone,
 } from "@/components/ui/HeimdallLoader";
-import { JustRenderedView } from "@/components/ui/JustRenderedView";
-import { MobileMenuSheet } from "@/components/ui/MobileMenuSheet";
-import { LaundryHub } from "@/components/laundry/LaundryHub";
-import { LookDeckCycler } from "@/components/today/LookDeckCycler";
 import { OutfitCard } from "@/components/today/OutfitCard";
 import { MobileOutfitActionDock } from "@/components/today/MobileOutfitActionDock";
-import { QueuesHubView } from "@/components/queues/QueuesHubView";
-import { TasteCalibratorModal } from "@/components/taste/TasteCalibratorModal";
-import { WeekAndTripView } from "@/components/planner/WeekAndTripView";
+import { TodayBootSkeleton } from "@/components/today/TodayBootSkeleton";
+import { WorkspaceBootFrame } from "@/components/today/WorkspaceBootFrame";
+import type { WorkspacePanelContext } from "@/components/workspace/workspace-panel-context";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
 import { useAtelierRouter } from "@/hooks/useAtelierRouter";
 import { useCompletionTickets } from "@/hooks/useCompletionTickets";
 import { useHeimdallTheme } from "@/hooks/useHeimdallTheme";
 import { useTodayActions } from "@/hooks/useTodayActions";
+import { useWorkspaceData } from "@/hooks/useWorkspaceData";
 import type { AppStatePayload, NotifyOptions } from "@/hooks/today-types";
 import { resolveMobileCarouselIndex, resolveMobileSlideIndex } from "@/shared/deck-selection";
 import { describeJobTransitionNotice } from "@/shared/job-status";
@@ -35,9 +30,11 @@ import {
   getRenderCompletionSummary,
 } from "@/shared/render-completion";
 import {
-  type ActiveTab,
-  parseRouteFromSearch,
-} from "@/shared/url-router";
+  shouldAutoRelaxToCasualWeekend,
+  shouldResolveEmptyTodayFallback,
+  type ClosetSummary,
+} from "@/shared/workspace-read-model";
+import type { ActiveTab } from "@/shared/url-router";
 import {
   CALIBRATION_LANE_META,
   isAnyTasteCalibrated,
@@ -65,6 +62,80 @@ import type {
   VisionRetagQueueState,
 } from "@/types";
 
+/* HD-041 — non-Today panels, the Deck board and large overlays load on demand. */
+const WeekTabPanel = dynamic(
+  () => import("@/components/workspace/WeekTabPanel").then((m) => m.WeekTabPanel),
+  { loading: () => <HeimdallModuleLoader compact label="LOADING 5-DAY PLAN" detail="DEFERRED VIEW CHUNK" /> }
+);
+const ClosetTabPanel = dynamic(
+  () => import("@/components/workspace/ClosetTabPanel").then((m) => m.ClosetTabPanel),
+  { loading: () => <HeimdallModuleLoader compact label="LOADING DIGITAL CLOSET" detail="DEFERRED VIEW CHUNK" /> }
+);
+const QueuesTabPanel = dynamic(
+  () => import("@/components/workspace/QueuesTabPanel").then((m) => m.QueuesTabPanel),
+  { loading: () => <HeimdallModuleLoader compact label="LOADING QUEUES" detail="DEFERRED VIEW CHUNK" /> }
+);
+const ConfigTabPanel = dynamic(
+  () => import("@/components/workspace/ConfigTabPanel").then((m) => m.ConfigTabPanel),
+  { loading: () => <HeimdallModuleLoader compact label="LOADING SETTINGS" detail="DEFERRED VIEW CHUNK" /> }
+);
+const LaundryTabPanel = dynamic(
+  () => import("@/components/workspace/LaundryTabPanel").then((m) => m.LaundryTabPanel),
+  { loading: () => <HeimdallModuleLoader compact label="LOADING LAUNDRY HUB" detail="DEFERRED VIEW CHUNK" /> }
+);
+const LookDeckCycler = dynamic(
+  () => import("@/components/today/LookDeckCycler").then((m) => m.LookDeckCycler),
+  { loading: () => <HeimdallModuleLoader compact label="LOADING LOOK BOARD" detail="DEFERRED DECK CHUNK" /> }
+);
+const ArchivedQueuePanel = dynamic(
+  () => import("@/components/queues/ArchivedQueuePanel").then((m) => m.ArchivedQueuePanel)
+);
+const TasteCalibratorModal = dynamic(
+  () => import("@/components/taste/TasteCalibratorModal").then((m) => m.TasteCalibratorModal)
+);
+const JustRenderedView = dynamic(
+  () => import("@/components/ui/JustRenderedView").then((m) => m.JustRenderedView)
+);
+const MobileMenuSheet = dynamic(
+  () => import("@/components/ui/MobileMenuSheet").then((m) => m.MobileMenuSheet)
+);
+
+function SliceFrameLoader({
+  label,
+  error,
+  onRetry,
+}: {
+  label: string;
+  error?: string | null;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <HeimdallModuleLoader
+        compact
+        label={label}
+        detail={error ? "// SLICE FAILED — CHROME REMAINS LIVE" : "// LOADING IN-FRAME SLICE"}
+      />
+      {error && (
+        <div className="border border-[var(--signal-crimson)] bg-[var(--signal-crimson-tint)] p-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[0.6875rem] font-semibold uppercase text-[var(--signal-crimson)] break-words">
+            ERR // {error}
+          </span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="action-cell action-cell--volt px-3 py-1.5 text-[0.6875rem] font-bold"
+            >
+              RETRY SLICE -&gt;
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string; sub: string }[] = [
   { id: "office_smart", code: "01", label: "Office Smart", shortLabel: "Office", sub: "Everyday workwear" },
   { id: "zero_iron_rush", code: "02", label: "Zero-Iron", shortLabel: "No-Iron", sub: "Strictly non-iron & knits" },
@@ -74,13 +145,12 @@ const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string;
 ];
 
 export default function HomePage() {
-  const { route, routeRef, navigate, applyConfigDefaults } = useAtelierRouter();
+  const { route, routeRef, navigate, applyConfigDefaults, routeReady, explicitFlagsRef } =
+    useAtelierRouter();
   const { tab, mode, view: todayView, locked: lockedIds, renderedJob } = route;
-  const requestedOutfitHash = tab === "today" && todayView === "deck" ? route.outfit : null;
   const [tempOverride, setTempOverride] = useState<string>("");
   const [rainOverride, setRainOverride] = useState<"" | "true" | "false">("");
 
-  const [revalidating, setRevalidating] = useState(false);
   const [flushingProgress, setFlushingProgress] = useState<{
     done: number;
     total: number;
@@ -89,10 +159,6 @@ export default function HomePage() {
   const [activeFlushJobId, setActiveFlushJobId] = useState<string | null>(null);
   const flushLastRenderedRef = useRef<number>(0);
   const flushStartedAtRef = useRef<number>(0);
-  const [state, setState] = useState<AppStatePayload | null>(null);
-  const [bootError, setBootError] = useState<string | null>(null);
-  const bootErrorRef = useRef<string | null>(null);
-  const bootStartRef = useRef<number | null>(null);
   const [calibratorState, setCalibratorState] = useState<{
     open: boolean;
     initialLane?: CalibrationLaneId;
@@ -104,12 +170,38 @@ export default function HomePage() {
     defaultCategory: "SYS",
   });
 
+  const notify = useCallback(
+    (msg: string, opts?: NotifyOptions) => {
+      pushTicket({ ...(opts || {}), message: msg });
+    },
+    [pushTicket]
+  );
+
+  const workspace = useWorkspaceData({
+    routeReady,
+    tab,
+    mode,
+    lockedIds,
+    tempOverride,
+    rainOverride,
+    todayView,
+    outfit: route.outfit,
+    notify,
+    onUnauthorized: () => {
+      if (typeof window !== "undefined") window.location.assign("/login");
+    },
+  });
+  const state = workspace.state;
+  const todayOutfits = state?.todayOutfits ?? workspace.todayOutfits;
+  const todayWeather = state?.todayWeather ?? workspace.todayWeather;
+  const todayOutfitsTotal = state?.todayOutfitsTotal ?? workspace.todayOutfitsTotal;
+  const revalidating = workspace.busy;
+
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSlideIdx, setMobileSlideIdx] = useState(0);
   const [mobileSlideHash, setMobileSlideHash] = useState<string | null>(null);
-  const [resolvingOutfitHash, setResolvingOutfitHash] = useState<string | null>(null);
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const filtersRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
@@ -160,259 +252,155 @@ export default function HomePage() {
     };
   }, [filtersOpen]);
 
-  const clientCacheRef = useRef<
-    Map<string, { todayWeather: DailyForecastSummary; todayOutfits: ScoredOutfit[]; lookbooksCount: number }>
-  >(new Map());
-  const focusedOutfitCacheRef = useRef<Map<string, FocusedOutfitResolution | null>>(new Map());
   const pendingDesktopScrollRef = useRef<{
     hash: string;
     prevIdx: number;
     baselineOutfits: ScoredOutfit[] | null;
   } | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const hydratedRef = useRef(false);
-  const mutationEpochRef = useRef(0);
 
-  const clearTodayCaches = useCallback(() => {
-    clientCacheRef.current.clear();
-    focusedOutfitCacheRef.current.clear();
-  }, []);
-
-  const notify = useCallback(
-    (msg: string, opts?: NotifyOptions) => {
-      pushTicket({ ...(opts || {}), message: msg });
-    },
-    [pushTicket]
-  );
-
-  const buildTodayKey = useCallback(
-    (m: DayMode, locks: string[], temp: string, rain: string, epoch: number) =>
-      `${epoch}|${m}|${locks.slice().sort().join(",")}|${temp}|${rain}`,
-    []
-  );
-
-  const fetchFullState = useCallback(
-    async (opts?: {
-      m?: DayMode;
-      locks?: string[];
-      temp?: string;
-      rain?: string;
-      outfit?: string | null;
-    }) => {
-      const m = opts?.m ?? mode;
-      const locks = opts?.locks ?? lockedIds;
-      const temp = opts?.temp ?? tempOverride;
-      const rain = opts?.rain ?? rainOverride;
-      const curRoute = routeRef.current;
-      const outfit =
-        opts?.outfit !== undefined
-          ? opts.outfit
-          : curRoute.tab === "today" && curRoute.view === "deck"
-            ? curRoute.outfit
-            : null;
-
-      const wasHydrated = hydratedRef.current;
-      const hadBootError = Boolean(bootErrorRef.current);
-      const startedAt = Date.now();
-      if (!wasHydrated && (bootStartRef.current === null || hadBootError)) {
-        bootStartRef.current = startedAt;
-      }
-
-      abortRef.current?.abort();
-      bootErrorRef.current = null;
-      setBootError(null);
-      setRevalidating(true);
-      try {
-        const params = new URLSearchParams({ mode: m, includeWeek: "1" });
-        if (locks.length) params.set("locked", locks.join(","));
-        if (temp !== "") params.set("tempOverride", temp);
-        if (rain !== "") params.set("rainOverride", rain);
-        if (outfit) params.set("outfit", outfit);
-        const res = await fetch(`/api/state?${params.toString()}`, { cache: "no-store" });
-        if (res.status === 401) {
-          if (typeof window !== "undefined") window.location.assign("/login");
-          return;
-        }
-        if (!res.ok) {
-          let errText = `HTTP ${res.status}`;
-          try {
-            const errJson = await res.json();
-            if (errJson?.error) errText = String(errJson.error);
-          } catch {
-            // ignore non-JSON body
-          }
-          throw new Error(errText);
-        }
-        const data: AppStatePayload = await res.json();
-        if (!wasHydrated && data?.config?.features) {
-          const linkedOutfit = outfit
-            ? data.todayOutfits.find((o) => o.signatureHash === outfit) ||
-              (data.focusedOutfit?.signatureHash === outfit ? data.focusedOutfit.outfit : null)
-            : null;
-          applyConfigDefaults({
-            defaultView: data.config.features.deckCyclerDefault ? "deck" : "top5",
-            defaultPhotosOnly:
-              Boolean(data.config.features.lookbookOnlyInDeck) &&
-              (!linkedOutfit || Boolean(linkedOutfit.lookbookImage)),
-          });
-        }
-        const normalizedFocused =
-          data.focusedOutfit?.status === "in_board" ? null : (data.focusedOutfit ?? null);
-        setState({ ...data, focusedOutfit: normalizedFocused });
-        hydratedRef.current = true;
-
-        const key = buildTodayKey(m, locks, temp, rain, mutationEpochRef.current);
-        clientCacheRef.current.set(key, {
-          todayWeather: data.todayWeather,
-          todayOutfits: data.todayOutfits,
-          lookbooksCount: data.lookbooksCount,
-        });
-        if (outfit && normalizedFocused) {
-          focusedOutfitCacheRef.current.set(`${key}|${outfit}`, normalizedFocused);
-        }
-
-        if (!wasHydrated) {
-          const elapsed = Date.now() - (bootStartRef.current ?? startedAt);
-          if (elapsed >= 2500 || hadBootError) {
-            notify(`Workspace telemetry synchronized (${data.garments.length} pcs)`, {
-              tone: "done",
-              category: "BOOT",
-              durationMs: elapsed,
-            });
-          }
-        }
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : "Failed to load telemetry";
-        if (!hydratedRef.current) {
-          bootErrorRef.current = errMsg;
-          setBootError(errMsg);
-        } else {
-          notify(errMsg, { tone: "fault", category: "SYNC" });
-        }
-      } finally {
-        setRevalidating(false);
-        setResolvingOutfitHash((cur) => (cur === outfit ? null : cur));
-      }
-    },
-    [mode, lockedIds, tempOverride, rainOverride, routeRef, buildTodayKey, applyConfigDefaults, notify]
-  );
-
+  // HD-041 config defaults: apply once boot config arrives. Deep links wait
+  // for the linked outfit resolution so lookbook-only defaults preserve their
+  // old "only when the linked look has a lookbook" rule.
+  const configDefaultsAppliedRef = useRef(false);
   useEffect(() => {
-    const historyBase =
-      typeof window !== "undefined"
-        ? (window.history.state as { atelierRoute?: { mode?: DayMode; locked?: string[] } } | null)
-            ?.atelierRoute
-        : undefined;
-    const init = parseRouteFromSearch(
-      typeof window !== "undefined" ? window.location.search : "",
-      historyBase
-    );
-    fetchFullState({
-      m: init.route.mode,
-      locks: init.route.locked,
-      outfit: init.route.tab === "today" && init.route.view === "deck" ? init.route.outfit : null,
+    if (!workspace.boot || configDefaultsAppliedRef.current) return;
+    if (route.outfit && !workspace.boardReady && !workspace.boardError) return;
+    const linkedOutfit = route.outfit
+      ? todayOutfits.find((o) => o.signatureHash === route.outfit) ||
+        (workspace.focusedOutfit?.signatureHash === route.outfit
+          ? workspace.focusedOutfit.outfit
+          : null)
+      : null;
+    configDefaultsAppliedRef.current = true;
+    applyConfigDefaults({
+      defaultView: workspace.boot.config.features.deckCyclerDefault ? "deck" : "top5",
+      defaultPhotosOnly:
+        Boolean(workspace.boot.config.features.lookbookOnlyInDeck) &&
+        (!linkedOutfit || Boolean(linkedOutfit.lookbookImage)),
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    workspace.boot,
+    workspace.boardReady,
+    workspace.boardError,
+    workspace.focusedOutfit,
+    route.outfit,
+    todayOutfits,
+    applyConfigDefaults,
+  ]);
+
+  // Lazy Week consumer: only an empty office_smart Today with no pin/deep link
+  // asks for the five-day plan to decide whether to auto-relax.
+  const hasExplicitMode = useCallback(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).has("mode");
   }, []);
+  const closetSummary: ClosetSummary | null = state?.closetSummary ?? workspace.closetSummary ?? null;
+  const garmentsCountForFallback = closetSummary?.garmentsCount ?? (state?.garments.length ?? 0);
+  const autoRelaxedCasualRef = useRef(false);
+  useEffect(() => {
+    if (!workspace.headReady) return;
+    if (
+      !shouldResolveEmptyTodayFallback({
+        headReady: workspace.headReady,
+        todayOutfitsCount: todayOutfits.length,
+        mode,
+        lockedCount: lockedIds.length,
+        outfit: route.outfit,
+        hasExplicitMode: hasExplicitMode(),
+        garmentsCount: garmentsCountForFallback,
+        weekLoaded: workspace.weekReady,
+        alreadyRelaxed: autoRelaxedCasualRef.current,
+      })
+    )
+      return;
+    workspace.ensureWeek();
+  }, [
+    workspace.headReady,
+    workspace.weekReady,
+    workspace.ensureWeek,
+    todayOutfits.length,
+    mode,
+    lockedIds.length,
+    route.outfit,
+    garmentsCountForFallback,
+    hasExplicitMode,
+  ]);
 
   useEffect(() => {
-    if (!hydratedRef.current) return;
-
-    const key = buildTodayKey(mode, lockedIds, tempOverride, rainOverride, mutationEpochRef.current);
-    const cached = clientCacheRef.current.get(key);
-    const inCachedBoard =
-      Boolean(cached && requestedOutfitHash) &&
-      cached!.todayOutfits.some((o) => o.signatureHash === requestedOutfitHash);
-    const focusedCacheKey = requestedOutfitHash ? `${key}|${requestedOutfitHash}` : null;
-    const hasFocusedCache = Boolean(
-      focusedCacheKey && focusedOutfitCacheRef.current.has(focusedCacheKey)
-    );
-
-    if (cached && (!requestedOutfitHash || inCachedBoard || hasFocusedCache)) {
-      const nextFocused =
-        !requestedOutfitHash || inCachedBoard
-          ? null
-          : (focusedOutfitCacheRef.current.get(focusedCacheKey!) ?? null);
-      setState((prev) => {
-        if (!prev) return prev;
-        if (
-          prev.todayWeather === cached.todayWeather &&
-          prev.todayOutfits === cached.todayOutfits &&
-          prev.lookbooksCount === cached.lookbooksCount &&
-          (prev.focusedOutfit ?? null) === nextFocused
-        ) {
-          return prev;
-        }
-        return {
-          ...prev,
-          todayWeather: cached.todayWeather,
-          todayOutfits: cached.todayOutfits,
-          lookbooksCount: cached.lookbooksCount,
-          focusedOutfit: nextFocused,
-        };
-      });
-      setResolvingOutfitHash(null);
-      setRevalidating(false);
+    if (
+      !shouldAutoRelaxToCasualWeekend({
+        weekReady: workspace.weekReady,
+        weekPlan: workspace.week?.weekPlan ?? [],
+        mode,
+        lockedCount: lockedIds.length,
+        outfit: route.outfit,
+        hasExplicitMode: hasExplicitMode(),
+        alreadyRelaxed: autoRelaxedCasualRef.current,
+      })
+    )
       return;
+    autoRelaxedCasualRef.current = true;
+    navigate({ mode: "casual_weekend" }, { replace: true });
+  }, [
+    workspace.weekReady,
+    workspace.week,
+    mode,
+    lockedIds.length,
+    route.outfit,
+    navigate,
+    hasExplicitMode,
+  ]);
+
+  useEffect(() => {
+    if (!state) return;
+    if (tab !== "today") return;
+    if (!route.archivedOpen && !filtersOpen) return;
+    if (workspace.fullReady || workspace.fullStatus !== "idle") return;
+    workspace.retryFull();
+  }, [
+    state,
+    tab,
+    route.archivedOpen,
+    filtersOpen,
+    workspace.fullReady,
+    workspace.fullStatus,
+    workspace.retryFull,
+  ]);
+
+  // HD-041 first-paint marks (opt-in harness reads these via Performance API).
+  const perfMarksRef = useRef({ head: false, board: false, week: false, full: false, shell: false });
+  useEffect(() => {
+    if (typeof performance === "undefined") return;
+    const mark = (name: string) => {
+      try {
+        performance.mark(name);
+      } catch {
+        // ignore unsupported Performance.mark
+      }
+    };
+    if (!perfMarksRef.current.shell) {
+      perfMarksRef.current.shell = true;
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => mark("heimdall:shell-painted"));
+      }
     }
-
-    abortRef.current?.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-
-    setRevalidating(true);
-    setResolvingOutfitHash(requestedOutfitHash);
-    const params = new URLSearchParams({ mode, slim: "1", includeWeek: "0" });
-    if (lockedIds.length) params.set("locked", lockedIds.join(","));
-    if (tempOverride !== "") params.set("tempOverride", tempOverride);
-    if (rainOverride !== "") params.set("rainOverride", rainOverride);
-    if (requestedOutfitHash) params.set("outfit", requestedOutfitHash);
-
-    fetch(`/api/state?${params.toString()}`, { cache: "no-store", signal: ctrl.signal })
-      .then((r) => {
-        if (r.status === 401) {
-          if (typeof window !== "undefined") window.location.assign("/login");
-          return null;
-        }
-        if (!r.ok) return null;
-        return r.json();
-      })
-      .then((slim) => {
-        if (ctrl.signal.aborted || !slim) return;
-        clientCacheRef.current.set(key, {
-          todayWeather: slim.todayWeather,
-          todayOutfits: slim.todayOutfits,
-          lookbooksCount: slim.lookbooksCount,
-        });
-        const nextFocused =
-          slim.focusedOutfit?.status === "in_board" ? null : (slim.focusedOutfit ?? null);
-        if (focusedCacheKey && slim.focusedOutfit !== undefined) {
-          focusedOutfitCacheRef.current.set(focusedCacheKey, nextFocused);
-        }
-        setState((prev) =>
-          prev
-            ? {
-                ...prev,
-                todayWeather: slim.todayWeather,
-                todayOutfits: slim.todayOutfits,
-                lookbooksCount: slim.lookbooksCount ?? prev.lookbooksCount,
-                focusedOutfit: nextFocused,
-              }
-            : prev
-        );
-      })
-      .catch(() => {
-        // Ignore aborted requests
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) {
-          setRevalidating(false);
-          setResolvingOutfitHash((cur) => (cur === requestedOutfitHash ? null : cur));
-        }
-      });
-
-    return () => ctrl.abort();
-  }, [mode, lockedIds, tempOverride, rainOverride, requestedOutfitHash, buildTodayKey]);
+    if (workspace.headReady && !perfMarksRef.current.head) {
+      perfMarksRef.current.head = true;
+      mark("heimdall:today-head-ready");
+    }
+    if (workspace.boardReady && !perfMarksRef.current.board) {
+      perfMarksRef.current.board = true;
+      mark("heimdall:today-board-ready");
+    }
+    if (workspace.weekReady && !perfMarksRef.current.week) {
+      perfMarksRef.current.week = true;
+      mark("heimdall:week-ready");
+    }
+    if (workspace.fullReady && !perfMarksRef.current.full) {
+      perfMarksRef.current.full = true;
+      mark("heimdall:full-ready");
+    }
+  }, [workspace.headReady, workspace.boardReady, workspace.weekReady, workspace.fullReady]);
 
   const toggleLock = useCallback(
     (id: string) => {
@@ -434,11 +422,9 @@ export default function HomePage() {
     optimisticUpdater?: (prev: AppStatePayload) => AppStatePayload,
     meta?: { category?: string; tone?: CompletionTone; handleErrorLocally?: boolean }
   ) {
-    mutationEpochRef.current += 1;
-    clearTodayCaches();
-
+    workspace.invalidate();
     if (optimisticUpdater) {
-      setState((prev) => (prev ? optimisticUpdater(prev) : prev));
+      workspace.applyOptimistic(optimisticUpdater);
     }
     if (successMsg) {
       notify(successMsg, {
@@ -488,7 +474,7 @@ export default function HomePage() {
         });
       }
 
-      await fetchFullState();
+      await workspace.fetchFullState();
       return { ...data, traceId: effectiveTraceId };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : "Network error";
@@ -532,9 +518,7 @@ export default function HomePage() {
         const notice = describeJobTransitionNotice(job, prevPhase);
         if (notice) {
           notify(notice.message, { tone: notice.tone, category: notice.category });
-          mutationEpochRef.current += 1;
-          clearTodayCaches();
-          void fetchFullState();
+          void workspace.refreshFull();
         }
         return;
       }
@@ -547,9 +531,7 @@ export default function HomePage() {
       if (job.type === "bake_queue.flush") {
         setActiveFlushJobId((cur) => (cur === job.id ? null : cur));
         setFlushingProgress(null);
-        mutationEpochRef.current += 1;
-        clearTodayCaches();
-        void fetchFullState();
+        void workspace.refreshFull();
 
         const resObj = (job.result || {}) as {
           requestedCount?: number;
@@ -629,9 +611,7 @@ export default function HomePage() {
 
       if (job.type === "antigravity.bake") {
         lastAgDoneRef.current.delete(job.id);
-        mutationEpochRef.current += 1;
-        clearTodayCaches();
-        void fetchFullState();
+        void workspace.refreshFull();
         const summary = getRenderCompletionSummary(job);
         const renderedCount = summary?.renderedCount ?? 0;
         const actionLabel = formatRenderCompletionAction(renderedCount);
@@ -689,9 +669,7 @@ export default function HomePage() {
         job.type === "upload.single" ||
         job.type === "lookbook.render"
       ) {
-        mutationEpochRef.current += 1;
-        clearTodayCaches();
-        void fetchFullState();
+        void workspace.refreshFull();
       }
 
       if (job.type === "triptych.run") {
@@ -749,7 +727,7 @@ export default function HomePage() {
         });
       }
     },
-    [clearTodayCaches, fetchFullState, isAdminUser, navigate, notify]
+    [workspace.refreshFull, isAdminUser, navigate, notify]
   );
 
   const jobsPoller = useJobsPoller({
@@ -788,9 +766,7 @@ export default function HomePage() {
       const renderedCount = Number(resObj.renderedCount || 0);
       if (renderedCount > flushLastRenderedRef.current) {
         flushLastRenderedRef.current = renderedCount;
-        mutationEpochRef.current += 1;
-        clearTodayCaches();
-        void fetchFullState();
+        void workspace.refreshFull();
       }
     } else {
       setActiveFlushJobId((prev) => (prev === null ? prev : null));
@@ -802,49 +778,26 @@ export default function HomePage() {
       if (j.status === "waiting_external" || j.status === "running") {
         const prevDone = lastAgDoneRef.current.get(j.id);
         if (prevDone !== undefined && j.progressDone > prevDone) {
-          mutationEpochRef.current += 1;
-          clearTodayCaches();
-          void fetchFullState();
+          void workspace.refreshFull();
         }
         lastAgDoneRef.current.set(j.id, j.progressDone);
       } else {
         lastAgDoneRef.current.delete(j.id);
       }
     }
-  }, [activeFlushJobId, clearTodayCaches, fetchFullState, jobsPoller.jobs]);
-
-  const autoRelaxedCasualRef = useRef(false);
-  useEffect(() => {
-    if (!state || autoRelaxedCasualRef.current) return;
-    if (
-      !route.outfit &&
-      state.garments.length > 0 &&
-      state.todayOutfits.length === 0 &&
-      mode === "office_smart" &&
-      lockedIds.length === 0 &&
-      state.weekPlan.some((d) => d.outfit !== null)
-    ) {
-      const hasExplicitMode =
-        typeof window !== "undefined" &&
-        new URLSearchParams(window.location.search).has("mode");
-      if (!hasExplicitMode) {
-        autoRelaxedCasualRef.current = true;
-        navigate({ mode: "casual_weekend" }, { replace: true });
-      }
-    }
-  }, [state, mode, route.outfit, lockedIds.length, navigate]);
+  }, [activeFlushJobId, workspace.refreshFull, jobsPoller.jobs]);
 
   useEffect(() => {
     pendingDesktopScrollRef.current = null;
   }, [mode, lockSignature, tab, todayView]);
 
   const topFiveHashes = useMemo(
-    () => (state?.todayOutfits || []).slice(0, 5).map((o) => o.signatureHash),
-    [state?.todayOutfits]
+    () => todayOutfits.slice(0, 5).map((o) => o.signatureHash),
+    [todayOutfits]
   );
 
   useEffect(() => {
-    if (!state) return;
+    if (!workspace.headReady) return;
     const resolvedIdx = resolveMobileSlideIndex(topFiveHashes, mobileSlideHash, mobileSlideIdx);
     if (resolvedIdx !== mobileSlideIdx) {
       setMobileSlideIdx(resolvedIdx);
@@ -852,7 +805,7 @@ export default function HomePage() {
     }
 
     const pending = pendingDesktopScrollRef.current;
-    if (pending && state.todayOutfits !== pending.baselineOutfits) {
+    if (pending && todayOutfits !== pending.baselineOutfits) {
       pendingDesktopScrollRef.current = null;
       if (
         todayView === "top5" &&
@@ -867,7 +820,7 @@ export default function HomePage() {
         }
       }
     }
-  }, [state, topFiveHashes, todayView, mobileSlideHash, mobileSlideIdx, scrollCarouselToSlide]);
+  }, [workspace.headReady, todayOutfits, topFiveHashes, todayView, mobileSlideHash, mobileSlideIdx, scrollCarouselToSlide]);
 
   const byId = useMemo(
     () => new Map((state?.garments || []).map((g) => [g.id, g])),
@@ -886,19 +839,19 @@ export default function HomePage() {
 
   if (!state) {
     return (
-      <HeimdallBootChassis
-        variant="workspace"
-        activeTab={tab}
-        activeMode={mode}
+      <WorkspaceBootFrame
+        route={route}
+        navigate={navigate}
         theme={theme}
         onToggleTheme={toggleTheme}
-        error={bootError}
-        onRetry={() => void fetchFullState()}
+        error={workspace.bootError}
+        onRetry={workspace.retryBoot}
+        routeReady={routeReady}
       />
     );
   }
 
-  const { config, todayWeather, garments, todayOutfits, weekPlan } = state;
+  const { config, garments, weekPlan } = state;
   const activeModeMeta = DAY_MODES.find((m) => m.id === mode) || DAY_MODES[0];
   const archivedCombinations = state.archivedCombinations || [];
   const retagQueueCount = state.retagQueue?.items?.length || 0;
@@ -937,25 +890,32 @@ export default function HomePage() {
   const ownedFootwearCount = activeWearableGarments.filter(
     (g) => g.category === "footwear"
   ).length;
-  const missingCoreSlots: string[] = [];
-  if (ownedFootwearCount === 0) missingCoreSlots.push("Footwear");
+  const derivedMissingCoreSlots: string[] = [];
+  if (ownedFootwearCount === 0) derivedMissingCoreSlots.push("Footwear");
   if (ownedOnePieceCount === 0 && ownedBottomsCount === 0) {
-    missingCoreSlots.push("Trousers / Skirt / One-Piece");
+    derivedMissingCoreSlots.push("Trousers / Skirt / One-Piece");
   }
   if (ownedOnePieceCount === 0 && ownedTopsCount === 0) {
-    missingCoreSlots.push("Top / Knitwear");
+    derivedMissingCoreSlots.push("Top / Knitwear");
   }
+  // The Today head ships a small server-computed closet summary; the empty
+  // state must not need the deferred garment catalogue to explain itself.
+  const missingCoreSlots =
+    workspace.closetSummary?.missingCoreSlots ?? derivedMissingCoreSlots;
+  const garmentsCount = workspace.closetSummary?.garmentsCount ?? garments.length;
   const hasCasualFallbackOutfits =
     mode !== "casual_weekend" && weekPlan.some((d) => d.outfit !== null);
-  const hasFallbackTaggedInCloset = garments.some(
-    (g) =>
-      g.notes === "Cataloged via Heimdall enrichment pipeline" ||
-      g.notes.startsWith("Fallback metadata")
-  );
+  const hasFallbackTaggedInCloset =
+    workspace.closetSummary?.hasFallbackTaggedInCloset ??
+    garments.some(
+      (g) =>
+        g.notes === "Cataloged via Heimdall enrichment pipeline" ||
+        g.notes.startsWith("Fallback metadata")
+    );
 
-  const { anchorActiveOutfit, handleWearOutfit, handleFeedback, handleRestoreArchived, handleRestoreAllArchived, handleResetTasteCalibration, handleUpdateArchivedReason, handleArchiveOutfit, handleArchiveBakeQueueItem, handleRenderBakeQueueItemLive, handleRegenerateOutfit, handleDeleteLookbook, handleGenerateLiveLookbook, handleFlushBakeQueue, handleQueueForBake } = useTodayActions({
+  const todayActions = useTodayActions({
     byId,
-    fetchFullState,
+    fetchFullState: workspace.fetchFullState,
     flushLastRenderedRef,
     flushStartedAtRef,
     isAdmin,
@@ -970,17 +930,62 @@ export default function HomePage() {
     setFlushingProgress,
     setMobileSlideHash,
     setMobileSlideIdx,
-    setState,
+    setState: workspace.setState,
     state,
     tab,
     todayOutfits,
     todayView,
   });
+  const {
+    anchorActiveOutfit,
+    handleWearOutfit,
+    handleFeedback,
+    handleRestoreArchived,
+    handleRestoreAllArchived,
+    handleResetTasteCalibration,
+    handleUpdateArchivedReason,
+    handleArchiveOutfit,
+    handleArchiveBakeQueueItem,
+    handleRenderBakeQueueItemLive,
+    handleRegenerateOutfit,
+    handleDeleteLookbook,
+    handleGenerateLiveLookbook,
+    handleFlushBakeQueue,
+    handleQueueForBake,
+  } = todayActions;
+
+  const panelContext: WorkspacePanelContext = {
+    state,
+    route,
+    mode,
+    theme,
+    toggleTheme,
+    navigate,
+    notify,
+    postAction,
+    workspace,
+    actions: todayActions,
+    setCalibratorState,
+    flushingProgress,
+  };
+
+  // A default-Deck workspace must never show the Top-5 card for a frame while
+  // the config-default effect switches the route to Deck.
+  const awaitingConfigDefault = Boolean(
+    workspace.boot &&
+      !configDefaultsAppliedRef.current &&
+      !route.outfit &&
+      !explicitFlagsRef.current.hasExplicitView &&
+      workspace.boot.config.features.deckCyclerDefault &&
+      todayView === "top5"
+  );
 
   const cityShort = (config.location.city || "Local").split(",")[0].trim() || "Local";
-  const weatherSpineLabel = `${Math.round(todayWeather.effectiveTempC)}°C // ${
-    todayWeather.commuteRainRisk ? "RAIN" : "DRY"
-  } · INDOOR ${config.location.officeTempC}°C`;
+  const weatherSpineLabel = todayWeather
+    ? `${Math.round(todayWeather.effectiveTempC)}°C // ${
+        todayWeather.commuteRainRisk ? "RAIN" : "DRY"
+      } · INDOOR ${config.location.officeTempC}°C`
+    : "";
   const navTabs: { id: ActiveTab; code: string; label: string; badge: number }[] = [
     { id: "today", code: "01", label: "TODAY", badge: 0 },
     { id: "week", code: "02", label: "5-DAY", badge: 0 },
@@ -1124,7 +1129,7 @@ export default function HomePage() {
 
           {/* Right Utility Cells: Weather · Scope · Theme · Admin · Config · Sign Out */}
           <div className="ml-auto pl-2 hidden sm:flex items-center gap-1 sm:gap-1.5 shrink-0">
-            {tab === "today" && (
+            {tab === "today" && todayWeather && (
               <button
                 type="button"
                 onClick={() => setWeatherOpen((v) => !v)}
@@ -1171,7 +1176,7 @@ export default function HomePage() {
                   <div className="chrome-cap-strip">
                     <span className="dymo-punch">SYS.SCOPE // INVENTORY</span>
                     <span className="dymo-punch tabular-nums">
-                      {garments.length} PCS · {state.lookbooksCount} LB
+                      {garmentsCount} PCS · {state.lookbooksCount} LB
                     </span>
                   </div>
                   <div className="swiss-grid grid-cols-1 border-0">
@@ -1312,7 +1317,7 @@ export default function HomePage() {
 
           {/* HD-040 compact header: brand + weather + 44px MENU below sm */}
           <div className="ml-auto flex sm:hidden items-center gap-1">
-            {tab === "today" && (
+            {tab === "today" && todayWeather && (
               <button
                 type="button"
                 onClick={() => setWeatherOpen((v) => !v)}
@@ -1417,7 +1422,7 @@ export default function HomePage() {
                         }
                         className="tab-secondary px-2.5 py-1 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] border-l border-[var(--border-strong)] whitespace-nowrap"
                       >
-                        CYCLE [{todayOutfits.length}]
+                        CYCLE [{todayOutfitsTotal || todayOutfits.length}]
                       </button>
                     </div>
                   </div>
@@ -1490,7 +1495,7 @@ export default function HomePage() {
             )}
 
             {/* Collapsible 3-Slice Commute Weather & Thermal Telemetry Matrix */}
-            {weatherOpen && (
+            {weatherOpen && todayWeather && (
               <section className="swiss-grid">
                 <div className="swiss-cell swiss-cell--panel p-0 overflow-hidden">
                   <div className="chrome-cap-strip">
@@ -1629,17 +1634,25 @@ export default function HomePage() {
 
             {/* Inline Archived Queue Drawer on Today */}
             {route.archivedOpen && (
-              <ArchivedQueuePanel
-                items={archivedCombinations}
-                garmentsById={byId}
-                studioCutoutDefault={config.features.studioCutoutView}
-                variant="drawer"
-                onClose={() => navigate({ archivedOpen: false })}
-                onOpenFullHub={() => navigate({ tab: "queues", queueView: "archived" }, { scrollTop: true })}
-                onRestore={handleRestoreArchived}
-                onRestoreAll={handleRestoreAllArchived}
-                onUpdateReason={handleUpdateArchivedReason}
-              />
+              workspace.fullReady ? (
+                <ArchivedQueuePanel
+                  items={archivedCombinations}
+                  garmentsById={byId}
+                  studioCutoutDefault={config.features.studioCutoutView}
+                  variant="drawer"
+                  onClose={() => navigate({ archivedOpen: false })}
+                  onOpenFullHub={() => navigate({ tab: "queues", queueView: "archived" }, { scrollTop: true })}
+                  onRestore={handleRestoreArchived}
+                  onRestoreAll={handleRestoreAllArchived}
+                  onUpdateReason={handleUpdateArchivedReason}
+                />
+              ) : (
+                <SliceFrameLoader
+                  label="LOADING ARCHIVED QUEUE"
+                  error={workspace.fullError}
+                  onRetry={workspace.retryFull}
+                />
+              )
             )}
 
             {/* Active Locked Pieces Strip */}
@@ -1676,8 +1689,9 @@ export default function HomePage() {
             )}
 
             {todayView === "deck" ? (
-              <section>
-                <LookDeckCycler
+              workspace.boardReady ? (
+                <section>
+                  <LookDeckCycler
                   mode={mode}
                   modeLabel={activeModeMeta.label}
                   weatherSpineLabel={weatherSpineLabel}
@@ -1689,7 +1703,7 @@ export default function HomePage() {
                   lookIndex={Math.max(0, route.look - 1)}
                   outfitHash={route.outfit}
                   focusedOutfit={state.focusedOutfit ?? null}
-                  isResolvingFocused={Boolean(route.outfit && resolvingOutfitHash === route.outfit)}
+                  isResolvingFocused={Boolean(route.outfit && !workspace.boardReady && !workspace.boardError)}
                   canRestoreFocusedArchive={Boolean(
                     route.outfit &&
                       archivedCombinations.some((a) => a.signatureHash === route.outfit)
@@ -1728,13 +1742,22 @@ export default function HomePage() {
                   onDeleteLookbook={handleDeleteLookbook}
                   onQueueForBake={handleQueueForBake}
                 />
-              </section>
-            ) : (
+                </section>
+              ) : (
+                <TodayBootSkeleton
+                  mode={mode}
+                  modeLabel={activeModeMeta.label}
+                  phase="board"
+                  error={workspace.boardError}
+                  onRetry={workspace.retryBoard}
+                />
+              )
+            ) : workspace.headReady && !awaitingConfigDefault ? (
               <section className="space-y-4 sm:space-y-5">
                 {todayOutfits.length === 0 ? (
                   <div className="swiss-cell chamber-halftone reg-mark text-center space-y-3 p-6">
                     <p className="text-xs text-[var(--ink-secondary)] uppercase tracking-[0.06em]">
-                      {garments.length === 0
+                      {garmentsCount === 0
                         ? "YOUR CLOSET IS EMPTY — IMPORT A GARMENT ZIP OR PHOTOS TO GENERATE DAILY OUTFITS."
                         : missingCoreSlots.length > 0
                           ? `MISSING REQUIRED OUTFIT SLOTS IN CLOSET: ${missingCoreSlots.join(" + ").toUpperCase()}.`
@@ -1748,7 +1771,7 @@ export default function HomePage() {
                       </p>
                     )}
                     <div className="flex flex-wrap justify-center gap-2">
-                      {garments.length === 0 && (
+                      {garmentsCount === 0 && (
                         <button
                           type="button"
                           onClick={() => navigate({ tab: "closet" }, { scrollTop: true })}
@@ -1768,7 +1791,7 @@ export default function HomePage() {
                           OPEN VISION RE-TAG QUEUE -&gt;
                         </button>
                       )}
-                      {missingCoreSlots.length > 0 && garments.length > 0 && (
+                      {missingCoreSlots.length > 0 && garmentsCount > 0 && (
                         <button
                           type="button"
                           onClick={() => navigate({ tab: "closet" }, { scrollTop: true })}
@@ -2000,11 +2023,11 @@ export default function HomePage() {
                       ))}
                     </div>
 
-                    {todayOutfits.length > 5 && (
+                    {todayOutfitsTotal > 5 && (
                       <div className="swiss-grid grid-cols-1 md:grid-cols-[1fr_auto]">
                         <div className="swiss-cell swiss-cell--panel p-4 reg-mark">
                           <div className="font-display text-lg font-bold text-[var(--ink-primary)]">
-                            FULL {activeModeMeta.label} ARCHIVE // {todayOutfits.length} COMBINATIONS
+                            FULL {activeModeMeta.label} ARCHIVE // {todayOutfitsTotal} COMBINATIONS
                           </div>
                           <p className="text-xs text-[var(--ink-secondary)] mt-1">
                             Cycle sequentially, filter sub-vibes, swap single pieces, or compare shortlisted looks side by side.
@@ -2017,302 +2040,83 @@ export default function HomePage() {
                           }
                           className="swiss-cell action-cell action-cell--volt chrome-frame justify-center px-6 py-4 text-xs"
                         >
-                          CYCLE ALL {todayOutfits.length} LOOKS -&gt;
+                          CYCLE ALL {todayOutfitsTotal} LOOKS -&gt;
                         </button>
                       </div>
                     )}
                   </>
                 )}
               </section>
+            ) : (
+              <TodayBootSkeleton
+                mode={mode}
+                modeLabel={activeModeMeta.label}
+                phase="head"
+                error={workspace.headError}
+                onRetry={workspace.retryHead}
+              />
             )}
           </>
         )}
 
         {tab === "week" && (
-          <WeekAndTripView
-            weekPlan={weekPlan}
-            studioCutoutDefault={config.features.studioCutoutView}
-            liveGenEnabled={config.features.liveLookbookGeneration}
-            canDirectRender={canDirectRender}
-            bakeQueueHashes={bakeQueueHashes}
-            activeBakingHashes={activeBakingHashes}
-            onArchiveOutfit={handleArchiveOutfit}
-            onGenerateLiveLookbook={handleGenerateLiveLookbook}
-            onDirectRender={handleGenerateLiveLookbook}
-            onRegenerateOutfit={handleRegenerateOutfit}
-            onDeleteLookbook={handleDeleteLookbook}
-            onQueueForBake={handleQueueForBake}
-          />
+          workspace.weekReady ? (
+            <WeekTabPanel ctx={panelContext} />
+          ) : (
+            <SliceFrameLoader
+              label="LOADING 5-DAY PLAN"
+              error={workspace.weekError}
+              onRetry={workspace.retryWeek}
+            />
+          )
         )}
 
         {tab === "laundry" && (
-          <LaundryHub
-            garments={garments}
-            onBatchAction={async (ids, laundryAction) => {
-              await postAction(
-                { action: "laundry_batch", garmentIds: ids, laundryAction },
-                "Laundry state updated!",
-                (prev) => {
-                  if (laundryAction !== "wash_day_reset") return prev;
-                  return {
-                    ...prev,
-                    garments: prev.garments.map((g) =>
-                      ["in_hamper", "hang_drying", "needs_ironing", "airing_rest"].includes(
-                        g.laundryState
-                      )
-                        ? { ...g, laundryState: "clean_ready" as LaundryState, wearsSinceWash: 0 }
-                        : g
-                    ),
-                  };
-                }
-              );
-            }}
-          />
+          workspace.fullReady ? (
+            <LaundryTabPanel ctx={panelContext} />
+          ) : (
+            <SliceFrameLoader
+              label="LOADING LAUNDRY HUB"
+              error={workspace.fullError}
+              onRetry={workspace.retryFull}
+            />
+          )
         )}
 
         {tab === "closet" && (
-          <ClosetAndSimulator
-            garments={garments}
-            retagQueue={state.retagQueue}
-            studioCutoutDefault={config.features.studioCutoutView}
-            stylePack={config.userProfile.stylePack}
-            query={route.closetQuery}
-            onQueryChange={(q) => navigate({ closetQuery: q }, { replace: true })}
-            catFilter={route.closetCat}
-            onCatFilterChange={(c) => navigate({ closetCat: c })}
-            statusFilter={route.closetStatus}
-            onStatusFilterChange={(s) => navigate({ closetStatus: s })}
-            analyticsTab={route.closetAnalytics}
-            onAnalyticsTabChange={(t) => navigate({ closetAnalytics: t })}
-            onPinToToday={(id) => {
-              const target = byId.get(id);
-              let nextMode = mode;
-              if (target) {
-                if (
-                  !target.officeFriendly ||
-                  target.subcategory === "joggers_shorts" ||
-                  target.subcategory === "cargo_trousers"
-                ) {
-                  nextMode = "casual_weekend";
-                } else if (target.subcategory === "waistcoat" && mode === "casual_weekend") {
-                  nextMode = "sharp_tailoring";
-                }
-              }
-              navigate(
-                {
-                  tab: "today",
-                  mode: nextMode,
-                  view: "top5",
-                  locked: [id],
-                  vibe: "all",
-                  outfit: null,
-                  look: 1,
-                },
-                { scrollTop: true }
-              );
-              notify(
-                `Pinned ${target?.name || "piece"} — showing best full-body lookbooks around it!`,
-                { tone: "done", category: "CLOSET" }
-              );
-            }}
-            onQuickLaundry={async (id, nextState) => {
-              await postAction(
-                { action: "update_garment", id, patch: { laundryState: nextState } },
-                nextState === "in_hamper" ? "Moved to hamper" : "Marked clean & ready",
-                (prev) => ({
-                  ...prev,
-                  garments: prev.garments.map((g) =>
-                    g.id === id ? { ...g, laundryState: nextState } : g
-                  ),
-                })
-              );
-            }}
-            onUpdateGarmentPrice={async (id, costEur) => {
-              await postAction(
-                { action: "update_garment", id, patch: { costEur } },
-                `Updated price to €${costEur}`,
-                (prev) => ({
-                  ...prev,
-                  garments: prev.garments.map((g) =>
-                    g.id === id ? { ...g, costEur } : g
-                  ),
-                })
-              );
-            }}
-            onMarkIncomingDelivered={async () => {
-              await postAction(
-                { action: "mark_incoming_delivered" },
-                "Incoming orders moved to Owned Closet!",
-                (prev) => ({
-                  ...prev,
-                  garments: prev.garments.map((g) =>
-                    g.status === "incoming" ? { ...g, status: "owned" } : g
-                  ),
-                })
-              );
-            }}
-            onUploaded={async () => {
-              mutationEpochRef.current += 1;
-              clearTodayCaches();
-              notify("Wardrobe updated!", { tone: "done", category: "CLOSET" });
-              await fetchFullState();
-            }}
-            onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
-          />
+          workspace.fullReady ? (
+            <ClosetTabPanel ctx={panelContext} />
+          ) : (
+            <SliceFrameLoader
+              label="LOADING DIGITAL CLOSET"
+              error={workspace.fullError}
+              onRetry={workspace.retryFull}
+            />
+          )
         )}
 
         {tab === "queues" && (
-          <QueuesHubView
-            queueView={route.queueView}
-            onQueueViewChange={(qv) => navigate({ queueView: qv })}
-            archivedCombinations={archivedCombinations}
-            bakeQueue={state.bakeQueue || []}
-            retagQueue={state.retagQueue}
-            garmentsById={byId}
-            tasteProfile={config.tasteProfile}
-            calibrationOverview={state.calibrationOverview}
-            studioCutoutDefault={config.features.studioCutoutView}
-            liveGenEnabled={config.features.liveLookbookGeneration}
-            liveGatewayReady={liveGatewayReady}
-            isAdmin={isAdmin}
-            adminDirectImgenMode={adminDirectImgenMode}
-            flushingProgress={flushingProgress}
-            canDirectRender={canDirectRender}
-            laundryPendingCount={laundryPendingCount}
-            antigravityBridge={antigravityBridge}
-            antigravityJobs={antigravityJobs}
-            activeBakingHashes={activeBakingHashes}
-            onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
-            onLookbooksGenerated={async () => {
-              mutationEpochRef.current += 1;
-              clearTodayCaches();
-              notify("New 9:16 triptych lookbooks saved to MediaStore!", {
-                tone: "done",
-                category: "LOOKBOOK",
-              });
-              await fetchFullState();
-            }}
-            onRetagCompleted={async () => {
-              mutationEpochRef.current += 1;
-              clearTodayCaches();
-              await fetchFullState();
-            }}
-            onResetTasteCalibration={handleResetTasteCalibration}
-            onRestoreArchived={handleRestoreArchived}
-            onRestoreAllArchived={handleRestoreAllArchived}
-            onUpdateArchivedReason={handleUpdateArchivedReason}
-            onRemoveBakeQueueItem={async (signatureHash, clearAll) => {
-              await postAction(
-                { action: "remove_bake_queue_item", signatureHash, clearAll },
-                clearAll ? "Cleared Bake Queue" : "Removed item from Bake Queue",
-                (prev) => ({
-                  ...prev,
-                  bakeQueue: clearAll
-                    ? []
-                    : prev.bakeQueue.filter((q) => q.signatureHash !== signatureHash),
-                })
-              );
-            }}
-            onArchiveBakeQueueItem={handleArchiveBakeQueueItem}
-            onRenderBakeQueueItemLive={handleRenderBakeQueueItemLive}
-            onFlushBakeQueue={handleFlushBakeQueue}
-            onBrowseDeckCutouts={() =>
-              navigate(
-                { tab: "today", view: "deck", photosOnly: false, outfit: null, look: 1 },
-                { scrollTop: true }
-              )
-            }
-            onOpenLaundryHub={() => navigate({ tab: "laundry" }, { scrollTop: true })}
-            onOpenGatewayConfig={() => navigate({ tab: "config" }, { scrollTop: true })}
-          />
+          workspace.fullReady ? (
+            <QueuesTabPanel ctx={panelContext} />
+          ) : (
+            <SliceFrameLoader
+              label="LOADING QUEUES"
+              error={workspace.fullError}
+              onRetry={workspace.retryFull}
+            />
+          )
         )}
 
         {tab === "config" && (
-          <ControlPlaneView
-            key={state.currentUser?.id ?? "anon"}
-            currentUser={state.currentUser}
-            instancePolicy={state.instancePolicy}
-            profileRefUrl={state.profileRefUrl}
-            onProfilePhotoChanged={fetchFullState}
-            config={config}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-            hasGeminiKey={state.hasGeminiKey}
-            todayLiveRendersCount={state.todayLiveRendersCount || 0}
-            nightlyScheduler={state.nightlyScheduler}
-            archivedCombinations={archivedCombinations}
-            garmentsById={byId}
-            studioCutoutDefault={config.features.studioCutoutView}
-            lookbooksCount={state.lookbooksCount}
-            garmentsCount={garments.length}
-            formalityAudit={state.formalityAudit}
-            calibrationOverview={state.calibrationOverview}
-            onOpenCalibrator={(lane) => setCalibratorState({ open: true, initialLane: lane })}
-            onResetTasteCalibration={handleResetTasteCalibration}
-            onOpenQueuesHub={(qv) => navigate({ tab: "queues", queueView: qv }, { scrollTop: true })}
-            onUpdateConfig={async (configPatch) => {
-              await postAction(
-                { action: "update_config", configPatch },
-                "Saved to ./data/config.json!",
-                (prev) => ({
-                  ...prev,
-                  config: {
-                    ...prev.config,
-                    ...configPatch,
-                    userProfile: {
-                      ...prev.config.userProfile,
-                      ...(configPatch.userProfile || {}),
-                    },
-                    features: { ...prev.config.features, ...(configPatch.features || {}) },
-                    location: { ...prev.config.location, ...(configPatch.location || {}) },
-                    integrations: {
-                      ...prev.config.integrations,
-                      ...(configPatch.integrations || {}),
-                      imageGen: {
-                        ...prev.config.integrations.imageGen,
-                        ...(configPatch.integrations?.imageGen || {}),
-                      },
-                    },
-                    logging: {
-                      ...prev.config.logging,
-                      ...(configPatch.logging || {}),
-                      opensearch: {
-                        ...prev.config.logging.opensearch,
-                        ...(configPatch.logging?.opensearch || {}),
-                      },
-                    },
-                    tasteProfile: {
-                      ...prev.config.tasteProfile,
-                      ...(configPatch.tasteProfile || {}),
-                      lanes: {
-                        ...(prev.config.tasteProfile.lanes || {}),
-                        ...(configPatch.tasteProfile?.lanes || {}),
-                      },
-                    },
-                  },
-                })
-              );
-            }}
-            onSaveApiKey={async (apiKey) => {
-              await postAction(
-                { action: "save_api_key", apiKey, keyType: "gemini", scope: "user" },
-                apiKey.trim()
-                  ? "Saved personal Gemini API key (BYOK)"
-                  : "Cleared personal Gemini API key"
-              );
-            }}
-            onProbeGateway={async () => {
-              const res = await fetch("/api/actions", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "probe_image_gateway", scope: "user" }),
-              });
-              return res.json();
-            }}
-            onRestoreArchived={handleRestoreArchived}
-            onRestoreAllArchived={handleRestoreAllArchived}
-            onUpdateArchivedReason={handleUpdateArchivedReason}
-          />
+          workspace.fullReady ? (
+            <ConfigTabPanel ctx={panelContext} />
+          ) : (
+            <SliceFrameLoader
+              label="LOADING SETTINGS"
+              error={workspace.fullError}
+              onRetry={workspace.retryFull}
+            />
+          )
         )}
       </main>
 
@@ -2357,6 +2161,7 @@ export default function HomePage() {
       </nav>
 
       {/* 30-Second Taste Calibrator Overlay */}
+      {calibratorState.open && (
       <TasteCalibratorModal
         open={calibratorState.open}
         initialLane={calibratorState.initialLane}
@@ -2364,23 +2169,20 @@ export default function HomePage() {
         archivedCount={archivedCombinations.length}
         onClose={() => setCalibratorState({ open: false })}
         onCompleted={async (res) => {
-          mutationEpochRef.current += 1;
-          clearTodayCaches();
-          setState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  config: { ...prev.config, tasteProfile: res.tasteProfile },
-                  formalityAudit: res.audit || prev.formalityAudit,
-                  calibrationOverview: res.calibrationOverview || prev.calibrationOverview,
-                }
-              : prev
-          );
-          await fetchFullState();
+          workspace.invalidate();
+          workspace.applyOptimistic((prev) => ({
+            ...prev,
+            config: { ...prev.config, tasteProfile: res.tasteProfile },
+            formalityAudit: res.audit || prev.formalityAudit,
+            calibrationOverview: res.calibrationOverview || prev.calibrationOverview,
+          }));
+          await workspace.fetchFullState();
           notify(`Taste calibrated: ${res.archetype}`, { tone: "done", category: "TASTE" });
         }}
       />
+      )}
 
+      {mobileMenuOpen && (
       <MobileMenuSheet
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
@@ -2396,9 +2198,10 @@ export default function HomePage() {
         onToggleWishlistPreview={() => toggleScopeFeature("wishlistPreview")}
         displayName={state.currentUser?.displayName || "HEIMDALL"}
         role={state.currentUser?.role || "member"}
-        garmentCount={garments.length}
+        garmentCount={garmentsCount}
         lookbookCount={state.lookbooksCount}
       />
+      )}
       </div>
     </JobsPollerProvider>
   );

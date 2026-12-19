@@ -1,64 +1,21 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
-import { ArchivedQueuePanel } from "@/components/queues/ArchivedQueuePanel";
-import { ClosetAndSimulator } from "@/components/closet/ClosetAndSimulator";
-import { ControlPlaneView } from "@/components/settings/ControlPlaneView";
-import {
-  HeimdallBootChassis,
-  HeimdallCompletionDock,
-  HeimdallSyncBadge,
-  HeimdallSyncRail,
-  type CompletionTicket,
-  type CompletionTone,
-} from "@/components/ui/HeimdallLoader";
-import { LaundryHub } from "@/components/laundry/LaundryHub";
-import { LookDeckCycler } from "@/components/today/LookDeckCycler";
-import { OutfitCard } from "@/components/today/OutfitCard";
-import { QueuesHubView } from "@/components/queues/QueuesHubView";
-import { TasteCalibratorModal } from "@/components/taste/TasteCalibratorModal";
-import { WeekAndTripView } from "@/components/planner/WeekAndTripView";
-import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
-import { useAtelierRouter } from "@/hooks/useAtelierRouter";
-import { useCompletionTickets } from "@/hooks/useCompletionTickets";
-import { useHeimdallTheme } from "@/hooks/useHeimdallTheme";
-import { resolveMobileSlideIndex } from "@/shared/deck-selection";
+import type React from "react";
+import type { CompletionTone } from "@/components/ui/HeimdallLoader";
 import { extractRenderJobId, formatRenderCompletionAction } from "@/shared/render-completion";
-import {
-  type ActiveTab,
-  parseRouteFromSearch,
-} from "@/shared/url-router";
-import {
-  CALIBRATION_LANE_META,
-  isAnyTasteCalibrated,
-  resolveStyleLane,
-} from "@/shared/taste-lanes";
+import { CALIBRATION_LANE_META } from "@/shared/taste-lanes";
+import type { ActiveTab, AtelierRouteState, TodayViewMode } from "@/shared/url-router";
+import type { UseJobsPollerResult } from "@/hooks/useJobsPoller";
+import type { AppStatePayload, NotifyOptions } from "@/hooks/today-types";
 import type {
-  AntigravityBakeJob,
-  AntigravityBridgeStatus,
-  AppConfig,
   ArchivedCombination,
   BakeQueueItem,
   CalibrationLaneId,
-  CalibrationOverviewPayload,
-  CurrentUserPayload,
-  DailyForecastSummary,
   DayMode,
-  DirectImgenMode,
-  FocusedOutfitResolution,
-  FormalityCombinationAudit,
   Garment,
-  InstancePolicySummary,
-  LaundryState,
   PublicJobSummary,
   ScoredOutfit,
-  VisionRetagQueueState,
 } from "@/types";
-
-import type { UseJobsPollerResult } from "@/hooks/useJobsPoller";
-import type { AtelierRouteState, TodayViewMode } from "@/shared/url-router";
-import type { AppStatePayload, NotifyOptions } from "@/hooks/today-types";
 
 export function useTodayActions(props: { byId: Map<string, Garment>; fetchFullState: (opts?: { m?: DayMode; locks?: string[]; temp?: string; rain?: string; outfit?: string | null; }) => Promise<void>; flushLastRenderedRef: React.RefObject<number>; flushStartedAtRef: React.RefObject<number>; isAdmin: boolean; jobsPoller: UseJobsPollerResult; navigate: (patchOrUpdater: Partial<AtelierRouteState> | ((prev: AtelierRouteState) => AtelierRouteState), opts?: { replace?: boolean; scrollTop?: boolean; }) => void; notify: (msg: string, opts?: NotifyOptions) => void; pendingDesktopScrollRef: React.RefObject<{ hash: string; prevIdx: number; baselineOutfits: ScoredOutfit[] | null; } | null>; postAction: (payload: Record<string, unknown>, successMsg?: string, optimisticUpdater?: (prev: AppStatePayload) => AppStatePayload, meta?: { category?: string; tone?: CompletionTone; handleErrorLocally?: boolean; }) => Promise<any>; resolvedImgenEngine: "live_gateway" | "antigravity_direct"; routeRef: React.RefObject<AtelierRouteState>; setActiveFlushJobId: React.Dispatch<React.SetStateAction<string | null>>; setFlushingProgress: React.Dispatch<React.SetStateAction<{ done: number; total: number; activeHash?: string; } | null>>; setMobileSlideHash: React.Dispatch<React.SetStateAction<string | null>>; setMobileSlideIdx: React.Dispatch<React.SetStateAction<number>>; setState: React.Dispatch<React.SetStateAction<AppStatePayload | null>>; state: AppStatePayload; tab: ActiveTab; todayOutfits: ScoredOutfit[]; todayView: TodayViewMode; }) {
   const { byId, fetchFullState, flushLastRenderedRef, flushStartedAtRef, isAdmin, jobsPoller, navigate, notify, pendingDesktopScrollRef, postAction, resolvedImgenEngine, routeRef, setActiveFlushJobId, setFlushingProgress, setMobileSlideHash, setMobileSlideIdx, setState, state, tab, todayOutfits, todayView } = props;

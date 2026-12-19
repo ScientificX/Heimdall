@@ -762,7 +762,7 @@ All defaults are elided from the URL (`?` is omitted on default Today view) and 
 | Component File | Role & Key Responsibilities |
 | :--- | :--- |
 | `src/app/layout.tsx` | Root HTML document, PWA `manifest.json`, viewport config, `<link>` Google Fonts (`Instrument Serif`, `Barlow Condensed`, `IBM Plex Mono`, `Space Grotesk`), pre-paint theme bootstrap script (`heimdall_theme`). |
-| `src/app/page.tsx` | Master SPA state container, optimistic mutation wrapper (`postAction` + client error telemetry to `/api/logs`), weather drawer, header scope popover, slim/full `/api/state` sync, 5-tab mobile PWA bottom nav. |
+| `src/app/page.tsx` | Master SPA state container, optimistic mutation wrapper (`postAction` + client error telemetry to `/api/logs`), weather drawer, header scope popover, HD-041 staged `/api/state` view coordinator (`useWorkspaceData`), SSR `WorkspaceBootFrame`/`TodayBootSkeleton`, on-demand dynamic non-Today panels/overlays, 5-tab mobile PWA bottom nav. |
 | `src/components/ui/JustRenderedView.tsx` | Cross-portal full-screen **Just Rendered** overlay driven by `?rendered=<jobId>`. Fetches `/api/jobs/[id]/rendered`, renders ordered responsive lookbook cards (degraded badges, missing-item tile, `ImageLightbox` inspection), and closes back to the originating portal with Escape or the close button. |
 | `src/components/today/OutfitCard.tsx` | Renders lookbook photo or studio/card cutout collage, 6-factor score breakdown badges, `whyItWorks`/`cautions`, slot swaps (`baseTop`, `midLayer`, `blazer`, `outerwear`, `trousers`, `footwear`), pin/wear/boost/skip/archive/queue/render actions. |
 | `src/components/today/LookDeckCycler.tsx` | 75-look interactive deck viewer with keyboard/swipe navigation, `photosOnly` toggle, vibe filter, shortlist & side-by-side compare mode, live trace feedback. |
@@ -785,17 +785,28 @@ All defaults are elided from the URL (`?` is omitted on default Today view) and 
 ## 5. Complete REST API Contract Reference
 
 ### 5.1 `GET /api/state`
-Retrieves scored outfit recommendations and full application state. Sets `X-Heimdall-Trace-Id` response header.
+Retrieves scored outfit recommendations and workspace state. Sets `X-Heimdall-Trace-Id`. Requires a session and runs inside `runWithTenant(auth.user, ...)`.
 
-- **Query Parameters**:
+- **Staged read views (HD-041)**: `view=boot|today|board|week|full`; an omitted `view` keeps the legacy full response. An unknown or empty `view` returns `400 { ok: false, error, traceId }` with the trace header. `includeWeek` applies only to the full view.
+  - `boot`: `{ snapshotKey, currentUser, instancePolicy, config, hasGeminiKey, hasCliProxyKey, liveGatewayReady, adminDirectImgenMode?, todayLiveRendersCount, nightlyScheduler }` — no weather/solve/catalogue/queue payloads and no Today/week solve.
+  - `today`: `{ snapshotKey, todayWeather, todayOutfits (first 5), todayOutfitsTotal, lookbooksCount, closetSummary, focusedOutfit? }` — projects one cached `TodaySolve` (limit 75) and serializes only the head; no week, garments, lookbooks, queues or reports.
+  - `board`: the same shape as `today` with all 75 outfits from the same cached `TodaySolve`/snapshot key; a cache miss recomputes the identical 75 solve.
+  - `week`: `{ snapshotKey, weekPlan, forecasts }` — runs/reads only the deferred five-day solve; never computes the Today solve.
+  - `full` / omitted: the existing full payload plus `snapshotKey`, `weekSnapshotKey`, `todayOutfitsTotal`, `closetSummary`; `includeWeek=0` skips the five-day solve.
+  - `slim=1` (only honoured without `view`) keeps the legacy 75-outfit slim payload plus `snapshotKey`, `todayOutfitsTotal` and `closetSummary` while older callers migrate.
+- **Query Parameters** (same for all views):
   - `mode`: `DayMode` (default `"office_smart"`)
   - `locked`: Comma-separated pinned `garmentId`s
   - `tempOverride`: Optional numeric `°C` simulation override
   - `rainOverride`: `"true" | "false"` rain commute simulation toggle
-  - `includeWeek`: `"0"` skips `solveFiveDayWeek()` (`weekPlanCache` on `globalThis` + in-flight coalescing is used when `"1"` / omitted)
-  - `slim`: `"1"` returns fast path `{ todayWeather, todayOutfits, lookbooksCount, focusedOutfit? }` without querying Antigravity Bridge or rebuilding analytics/week plan
-  - `outfit`: Optional `signatureHash` (`^[a-zA-Z0-9_-]{6,64}$`; HTTP `400` if malformed). Resolves off-board or unavailable deep links (`focusedOutfit` returned on both `slim=1` and full responses with status `in_board` | `outside_top_limit` | `diversity_skipped` | `archived` | `in_laundry` | `inactive_scope` | `mode_or_weather_veto` | `pin_mismatch` | `not_found`).
-- **Full Response (`slim !== "1"`)**: `{ config, hasGeminiKey, hasCliProxyKey, hasOpenSearchSecret, openSearchSinkStats, antigravityBridge, antigravityJobs, activeBakingHashes, todayLiveRendersCount, bakeQueue, archivedCombinations, formalityAudit, calibrationOverview, todayWeather, forecasts, nightlyScheduler, garments, lookbooksCount, todayOutfits, focusedOutfit?, weekPlan, wearLogs, topPairs }`. `nightlyScheduler` is the `NightlySchedulerStatus` contract in §3.5.
+  - `includeWeek`: `"0"` skips `solveFiveDayWeek()` on the full view (`weekPlanCache` on `globalThis` + in-flight coalescing is used when `"1"` / omitted)
+  - `outfit`: Optional `signatureHash` (`^[a-zA-Z0-9_-]{6,64}$`; HTTP `400` if malformed). `today`/`board` resolve membership against the full 75-look solve before slicing, so an in-board hash outside the head stays `in_board`; off-board links use the existing full-data resolution with status `in_board` | `outside_top_limit` | `diversity_skipped` | `archived` | `in_laundry` | `inactive_scope` | `mode_or_weather_veto` | `pin_mismatch` | `not_found`.
+- **Snapshot identity**: `snapshotKey` is an opaque `sha256(seed).slice(0, 24)` (24 hex chars) seeded from the same inputs as the solve cache: tenant id, `dbRevision`, config/taste key, archived count, mode, sorted locks, effective temperature and rain. It excludes `view`, projection or `limit`; `today` and `board` therefore share one key. `week` hashes its own cache key (tenant, revision, config/taste, forecast signature); `weekSnapshotKey` carries it on full responses.
+- **One solve, several projections**: the unchanged `__heimdallTodaySolveCache` map (`96` entries, in-flight coalescing via `__heimdallTodaySolveInflight`) now stores `TodaySolve = { outfits: ScoredOutfit[] }`. `today` returns `.slice(0, 5)` and `board` returns the cached array; both use the same key (`src/lib/styling/solve-cache.ts`, `src/lib/styling/state-views.ts`).
+- **`closetSummary`**: `{ garmentsCount, missingCoreSlots[], hasFallbackTaggedInCloset }` computed server-side so Today's empty state does not need the garment catalogue.
+- **Phase timing**: `state.served` metadata includes `view`, `cache: { today, week }` outcomes (`hit | miss | coalesced`) and `timingsMs: { authConfig, weather, garments, today, week, extras, serialize }`; existing `durationMs` and trace ids stay. No payload values or secrets are logged.
+- **Client coordinator (HD-041)**: `src/shared/workspace-read-model.ts` is the pure contract (`StateView`, `TODAY_HEAD_LIMIT = 5`, `planWorkspaceRequests()`, generation-checked `reduceWorkspaceSlices()`, selectors and empty-Today auto-relax predicates). `src/hooks/useWorkspaceData.ts` owns request generations, `AbortController`s and snapshot discard; `page.tsx` renders the real SSR chrome (`WorkspaceBootFrame`) with `TodayBootSkeleton` while boot/head is pending, requests `boot`+`today` only for a Top-5 boot, requests `board` for Deck/deep links, `week` for the Week tab or the empty-Today fallback, and the full snapshot for other tabs; non-Today panel wrappers and overlays are `next/dynamic` chunks loaded on trigger. Mutations keep the compatibility path — `postAction()` calls `invalidate()` → optimistic update → `GET /api/state?view=full&includeWeek=1`. A full response hydrates all slices; a head never shortens an existing board.
+- **Full Response**: `{ snapshotKey, weekSnapshotKey?, config, hasGeminiKey, hasCliProxyKey, hasOpenSearchSecret, openSearchSinkStats, antigravityBridge, antigravityJobs, activeBakingHashes, todayLiveRendersCount, bakeQueue, archivedCombinations, formalityAudit, calibrationOverview, todayWeather, forecasts, nightlyScheduler, garments, lookbooksCount, todayOutfits, todayOutfitsTotal, closetSummary, focusedOutfit?, weekPlan, wearLogs, topPairs }`. `nightlyScheduler` is the `NightlySchedulerStatus` contract in §3.5.
 
 ### 5.2 `POST /api/actions`
 Executes all **27** mutating and computational wardrobe/calibration/imaging operations, keyed by `body.action` and returning `{ ..., traceId }` with `X-Heimdall-Trace-Id`.

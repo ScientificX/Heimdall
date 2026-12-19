@@ -4,12 +4,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   HeimdallActionBusy,
-  HeimdallBootChassis,
   HeimdallCompletionDock,
   HeimdallSyncRail,
   type CompletionTicket,
   type CompletionTone,
 } from "@/components/ui/HeimdallLoader";
+import { HeimdallBootChassis } from "@/components/ui/HeimdallBootChassis";
 import { AdminJobQueuePanel } from "@/components/admin/AdminJobQueuePanel";
 import { LogViewerPanel } from "@/components/admin/LogViewerPanel";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";

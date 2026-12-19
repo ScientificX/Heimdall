@@ -4,7 +4,7 @@
 - **Date:** `2026-12-19`
 - **Repo Baseline:** `ae67c38` (`main`) plus the current uncommitted working tree (`HD-035`, `HD-001`, and related in-flight edits — do not reset or overwrite unrelated files)
 - **Backlog IDs:** `HD-039`
-- **Related / Supersedes:** [../LOW_LEVEL_DESIGN.md](../LOW_LEVEL_DESIGN.md), [../HIGH_LEVEL_DESIGN.md](../HIGH_LEVEL_DESIGN.md), [../DESIGN_SYSTEM.md](../DESIGN_SYSTEM.md), [2026-12-17-job-queue-phase-3-and-4.md](2026-12-17-job-queue-phase-3-and-4.md), [2026-12-18-render-credit-ledger-and-crash-recovery.md](2026-12-18-render-credit-ledger-and-crash-recovery.md)
+- **Related / Supersedes:** [../LOW_LEVEL_DESIGN.md](../LOW_LEVEL_DESIGN.md), [../HIGH_LEVEL_DESIGN.md](../HIGH_LEVEL_DESIGN.md), [../DESIGN_SYSTEM.md](../DESIGN_SYSTEM.md), [2026-12-17-job-queue-phase-3-and-4.md](2026-12-17-job-queue-phase-3-and-4.md), [2026-12-18-render-credit-ledger-and-crash-recovery.md](2026-12-18-render-credit-ledger-and-crash-recovery.md), [2026-12-19-view-scoped-foldability.md](2026-12-19-view-scoped-foldability.md) (follow-up triptych result groups and additive group provenance)
 - **Execution Order:** server manifest reader + tests → authenticated read endpoint → URL-addressable Just Rendered view → notification wiring for every render portal → docs and full verification.
 
 ---

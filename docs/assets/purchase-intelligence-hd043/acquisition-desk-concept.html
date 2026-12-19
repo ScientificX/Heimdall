@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HD-043 — Acquisition Desk concept</title>
+<style>
+  :root {
+    --canvas: #EAEBE6;
+    --panel: #F3F4F0;
+    --recessed: #E0E2DC;
+    --tyvek: #EAE8E1;
+    --ink: #090A0D;
+    --secondary: #4A505C;
+    --muted: #737B87;
+    --grid: #C6C9C2;
+    --chassis: #949990;
+    --volt: #C8FF00;
+    --orange: #FF4D00;
+    --cyan: #0088A3;
+    --mono: "SFMono-Regular", "IBM Plex Mono", Menlo, Consolas, monospace;
+    --display: "Arial Narrow", "Barlow Condensed", "Helvetica Neue", sans-serif;
+    --body: "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--canvas); color: var(--ink); font-family: var(--mono); }
+  body { min-width: 320px; }
+  button { font: inherit; color: inherit; border-radius: 0; cursor: default; }
+  .grain {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.035'/%3E%3C/svg%3E");
+  }
+  .page { max-width: 1400px; margin: 0 auto; padding: 28px 38px 34px; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; border-top: 7px solid var(--ink); border-bottom: 1px solid var(--chassis); padding: 9px 0; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  .brand { display: flex; gap: 10px; align-items: center; }
+  .slash { color: var(--orange); }
+  .topmeta { color: var(--secondary); font-weight: 500; }
+  .masthead { display: flex; align-items: flex-end; justify-content: space-between; gap: 30px; padding: 29px 0 24px; border-bottom: 1px solid var(--chassis); }
+  .eyebrow { font-size: 10px; line-height: 1.2; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+  .eyebrow .box { display: inline-block; background: var(--ink); color: var(--panel); padding: 3px 7px; margin-right: 6px; }
+  h1 { font-family: var(--display); font-size: clamp(46px, 6vw, 78px); line-height: .88; letter-spacing: -.025em; text-transform: uppercase; margin: 10px 0 10px; font-weight: 800; }
+  .lede { margin: 0; max-width: 620px; font-family: var(--body); font-size: 14px; line-height: 1.4; color: var(--secondary); }
+  .mast-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; padding-bottom: 3px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; border: 1px solid var(--ink); background: var(--panel); text-transform: uppercase; font-size: 10px; line-height: 1.15; font-weight: 700; letter-spacing: .07em; white-space: nowrap; }
+  .btn.primary { background: var(--volt); font-weight: 800; box-shadow: 2px 2px 0 var(--ink); }
+  .btn.ghost { background: transparent; border-color: var(--chassis); }
+  .btn .plus { font-size: 15px; font-weight: 400; line-height: .5; }
+  .workspace { display: grid; grid-template-columns: 315px minmax(0, 1fr); gap: 1px; border: 1px solid var(--chassis); border-top: 0; background: var(--grid); margin-top: 20px; }
+  .needs { background: var(--recessed); padding: 0 0 13px; min-width: 0; }
+  .section-cap { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 13px 14px 11px; border-bottom: 1px solid var(--chassis); font-size: 10px; line-height: 1.25; letter-spacing: .1em; font-weight: 700; text-transform: uppercase; }
+  .section-cap b { font-weight: 800; }
+  .section-cap .count { color: var(--secondary); font-weight: 500; letter-spacing: .04em; white-space: nowrap; }
+  .need-switcher { display: none; }
+  .need { margin: 9px 9px 0; padding: 14px 13px 12px; border: 1px solid var(--chassis); background: var(--panel); }
+  .need.active { color: var(--panel); background: var(--ink); border-color: var(--ink); }
+  .need-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 9px; letter-spacing: .1em; text-transform: uppercase; font-weight: 700; }
+  .need-index { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; padding: 4px 5px; background: var(--ink); color: var(--panel); }
+  .need.active .need-index { background: var(--volt); color: var(--ink); }
+  .need .confidence { font-size: 8px; letter-spacing: .08em; color: var(--secondary); font-weight: 600; }
+  .need.active .confidence { color: #B8BEB5; }
+  .need h3 { margin: 15px 0 8px; font-family: var(--display); font-size: 27px; line-height: .98; text-transform: uppercase; letter-spacing: -.012em; font-weight: 700; }
+  .need .evidence-line { margin: 0; font-size: 10px; line-height: 1.45; color: var(--secondary); }
+  .need.active .evidence-line { color: #BFC5BC; }
+  .need-foot { display: flex; justify-content: space-between; align-items: center; gap: 7px; border-top: 1px solid var(--grid); margin-top: 13px; padding-top: 9px; font-size: 9px; letter-spacing: .09em; text-transform: uppercase; font-weight: 700; }
+  .need.active .need-foot { border-color: #444950; }
+  .need-foot .has { color: var(--cyan); }
+  .need.active .need-foot .has { color: var(--volt); }
+  .need-foot .none { color: var(--muted); }
+  .need.active .need-foot .none { color: #AEB5AD; }
+  .arrow { font-family: var(--mono); font-size: 14px; }
+  .aside-footer { padding: 14px 14px 0; display: flex; flex-wrap: wrap; gap: 9px 14px; font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .textlink { text-decoration: underline; text-underline-offset: 3px; cursor: default; }
+  .aside-note { padding: 14px 14px 0; margin: 0; font-family: var(--body); font-size: 11px; line-height: 1.45; color: var(--secondary); }
+  .detail { background: var(--panel); min-width: 0; }
+  .detail-head { padding: 20px 23px 17px; display: flex; justify-content: space-between; gap: 25px; align-items: flex-start; border-bottom: 1px solid var(--grid); }
+  .detail-head h2 { margin: 8px 0 0; max-width: 710px; font-family: var(--display); font-size: 35px; line-height: .95; text-transform: uppercase; font-weight: 700; letter-spacing: -.012em; }
+  .confidence-chip { display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto; margin-top: 3px; padding: 7px 8px; border: 1px solid var(--chassis); font-size: 9px; line-height: 1; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+  .confidence-chip i { display: block; width: 7px; height: 7px; background: var(--cyan); }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--grid); }
+  .stat { padding: 14px 18px 13px; border-right: 1px solid var(--grid); min-height: 78px; }
+  .stat:last-child { border-right: 0; }
+  .stat b { display: block; font-family: var(--display); font-size: 32px; line-height: .9; font-weight: 700; letter-spacing: -.02em; }
+  .stat span { display: block; margin-top: 7px; color: var(--secondary); font-size: 9px; line-height: 1.35; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; }
+  .why { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 15px; align-items: start; padding: 13px 23px 16px; border-bottom: 1px solid var(--grid); }
+  .why-label { padding-top: 2px; font-size: 9px; line-height: 1.35; letter-spacing: .1em; font-weight: 700; text-transform: uppercase; }
+  .why p { margin: 0; max-width: 760px; font-family: var(--body); font-size: 12px; line-height: 1.45; color: var(--secondary); }
+  .why strong { color: var(--ink); }
+  .offers-head { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; padding: 17px 23px 9px; }
+  .offers-head h3 { margin: 0; font-family: var(--display); font-size: 26px; line-height: 1; font-weight: 700; letter-spacing: -.01em; text-transform: uppercase; }
+  .offers-head .meta { margin-left: 9px; color: var(--secondary); font-family: var(--mono); font-size: 9px; font-weight: 500; letter-spacing: .05em; text-transform: uppercase; }
+  .sort { color: var(--secondary); font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+  .offer-list { margin: 0 23px; border: 1px solid var(--chassis); }
+  .offer { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 11px 12px; border-bottom: 1px solid var(--grid); background: var(--panel); }
+  .offer:last-child { border-bottom: 0; }
+  .offer.selected { background: var(--tyvek); box-shadow: inset 4px 0 0 var(--ink); }
+  .swatch { width: 72px; height: 81px; display: flex; flex-direction: column; justify-content: space-between; padding: 7px; border: 1px solid #858A80; background-color: #26334A; color: #F2F4F0; overflow: hidden; }
+  .swatch.grey { background-color: #747C83; color: #090A0D; }
+  .swatch:after { content: ""; display: block; height: 42px; margin: -2px -7px -7px; background-image: repeating-linear-gradient(112deg, transparent 0 4px, rgba(255,255,255,.17) 5px, transparent 6px 10px); }
+  .swatch .s-num { font-family: var(--display); font-size: 27px; line-height: .8; font-weight: 700; }
+  .swatch .s-word { font-size: 7px; line-height: 1.2; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+  .offer-main { min-width: 0; }
+  .offer-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 6px; }
+  .tag { display: inline-flex; align-items: center; min-height: 19px; padding: 2px 5px; border: 1px solid var(--ink); font-size: 8px; line-height: 1.1; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .tag.strong { background: var(--volt); }
+  .tag.wait { background: var(--ink); color: var(--panel); }
+  .tag.dim { color: var(--secondary); border-color: var(--chassis); }
+  .offer h4 { margin: 0; font-family: var(--display); font-size: 25px; line-height: 1; text-transform: uppercase; letter-spacing: -.005em; font-weight: 700; }
+  .offer-why { margin: 7px 0 0; color: var(--secondary); font-family: var(--body); font-size: 11px; line-height: 1.35; }
+  .offer-side { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
+  .offer-price { font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .offer-seen { color: var(--secondary); font-size: 8px; line-height: 1.3; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+  .offer-actions { display: flex; gap: 5px; align-items: center; }
+  .mini { min-height: 27px; padding: 6px 7px; font-size: 8px; letter-spacing: .07em; }
+  .decision { margin: 16px 23px 0; border: 1px solid var(--chassis); background: var(--panel); }
+  .decision-cap { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: var(--ink); color: var(--panel); font-size: 9px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+  .decision-cap span:last-child { color: var(--volt); }
+  .decision-grid { display: grid; grid-template-columns: 1.1fr 1fr 1fr; }
+  .decision-cell { padding: 13px 15px 12px; border-right: 1px solid var(--grid); }
+  .decision-cell:last-child { border-right: 0; }
+  .decision-cell > span { display: block; color: var(--secondary); font-size: 8px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+  .decision-cell .big { margin-top: 7px; font-family: var(--display); font-size: 34px; line-height: .85; font-weight: 700; text-transform: uppercase; letter-spacing: -.015em; }
+  .decision-cell .big small { font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: 0; }
+  .decision-cell p { margin: 9px 0 0; font-family: var(--body); font-size: 10px; line-height: 1.35; color: var(--secondary); }
+  .decision-bottom { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-top: 1px solid var(--grid); padding: 11px 15px; }
+  .submetrics { display: flex; flex-wrap: wrap; gap: 16px; }
+  .submetric span { display: block; color: var(--secondary); font-size: 8px; line-height: 1.2; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; }
+  .submetric b { display: block; margin-top: 3px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+  .detail-footer { display: flex; justify-content: space-between; gap: 14px; margin: 13px 23px 19px; color: var(--muted); font-size: 8px; line-height: 1.5; font-weight: 500; letter-spacing: .05em; text-transform: uppercase; }
+  .detail-footer .right { text-align: right; }
+  @media (max-width: 1050px) {
+    .page { padding-left: 24px; padding-right: 24px; }
+    .workspace { grid-template-columns: 270px minmax(0, 1fr); }
+    .detail-head h2 { font-size: 30px; }
+    .offer { grid-template-columns: 76px minmax(0, 1fr); }
+    .offer-side { grid-column: 2; align-items: flex-start; flex-direction: row; flex-wrap: wrap; }
+    .offer .swatch { width: 66px; height: 74px; }
+  }
+  @media (max-width: 760px) {
+    .page { padding: 16px 14px 24px; }
+    .topbar { border-top-width: 4px; font-size: 9px; }
+    .topmeta { display: none; }
+    .masthead { display: block; padding: 22px 0 18px; }
+    h1 { font-size: 57px; }
+    .mast-actions { justify-content: flex-start; margin-top: 16px; }
+    .mast-actions .btn { min-height: 41px; }
+    .workspace { display: block; margin-top: 14px; }
+    .needs { padding-bottom: 12px; }
+    .needs .section-cap { padding: 12px 13px 10px; }
+    .need { display: none; }
+    .need.active { display: block; margin: 9px 9px 0; }
+    .need.active h3 { font-size: 30px; }
+    .need-switcher { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 9px 9px 0; padding: 7px 2px 0; color: var(--secondary); font-size: 9px; letter-spacing: .08em; font-weight: 700; text-transform: uppercase; }
+    .aside-footer { padding-top: 11px; }
+    .aside-note { padding-top: 10px; }
+    .detail-head { padding: 17px 14px 14px; display: block; }
+    .detail-head h2 { font-size: 32px; }
+    .confidence-chip { margin-top: 12px; }
+    .stats { grid-template-columns: 1fr 1fr; }
+    .stat { min-height: 73px; padding: 12px 13px; border-bottom: 1px solid var(--grid); }
+    .stat:nth-child(2) { border-right: 0; }
+    .stat:nth-child(n+3) { border-bottom: 0; }
+    .why { display: block; padding: 13px 14px 15px; }
+    .why p { margin-top: 7px; font-size: 12px; }
+    .offers-head { display: block; padding: 15px 14px 8px; }
+    .offers-head .meta { display: block; margin: 6px 0 0; }
+    .sort { display: block; margin-top: 7px; }
+    .offer-list { margin: 0 14px; }
+    .offer { grid-template-columns: 64px minmax(0, 1fr); gap: 10px; padding: 10px; }
+    .offer .swatch { width: 57px; height: 69px; padding: 5px; }
+    .swatch .s-num { font-size: 22px; }
+    .swatch:after { height: 34px; }
+    .offer h4 { font-size: 24px; }
+    .offer-side { grid-column: 2; gap: 8px; }
+    .offer-actions { flex-wrap: wrap; }
+    .decision { margin: 13px 14px 0; }
+    .decision-grid { grid-template-columns: 1fr; }
+    .decision-cell { border-right: 0; border-bottom: 1px solid var(--grid); }
+    .decision-cell:last-child { border-bottom: 0; }
+    .decision-cell .big { font-size: 38px; }
+    .decision-bottom { display: block; }
+    .submetrics { gap: 13px 20px; }
+    .decision-bottom .btn { margin-top: 14px; }
+    .detail-footer { display: block; margin: 13px 14px 18px; }
+    .detail-footer span { display: block; }
+    .detail-footer .right { text-align: left; margin-top: 5px; }
+  }
+</style>
+</head>
+<body class="grain">
+<div class="page">
+  <div class="topbar">
+    <div class="brand"><span>HEIMDALL</span><span class="slash">//</span><span>CLOSET / ACQUISITION</span></div>
+    <div class="topmeta">SNAPSHOT 2026-12-19 · 46 OWNED PIECES · 5 DAY MODES</div>
+  </div>
+
+  <div class="masthead">
+    <div>
+      <div class="eyebrow"><span class="box">NO.03</span> ACQUISITION DESK</div>
+      <h1>Gaps, not guesses.</h1>
+      <p class="lede">What your wardrobe is missing, what would actually help, and what it is worth paying.</p>
+    </div>
+    <div class="mast-actions">
+      <button class="btn ghost">WATCHLIST&nbsp;·&nbsp;3</button>
+      <button class="btn"><span class="plus">+</span> EVALUATE A SPECIFIC ITEM</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <aside class="needs">
+      <div class="section-cap"><b>NEEDS FROM YOUR CLOSET</b><span class="count">3 ACTIVE</span></div>
+      <div class="need-switcher"><span>01 / 03</span><span>SMART LAYERS &nbsp;‹ &nbsp;›</span></div>
+
+      <article class="need active">
+        <div class="need-top"><span class="need-index">01</span><span class="confidence">HIGH CONFIDENCE</span></div>
+        <h3>A sharp layer for 5 stranded shirts</h3>
+        <p class="evidence-line">5 blocked pieces · 2 modes · 0 matching owned layers</p>
+        <div class="need-foot"><span class="has">2 MATCHING OFFERS</span><span class="arrow">→</span></div>
+      </article>
+
+      <article class="need">
+        <div class="need-top"><span class="need-index">02</span><span class="confidence">MEDIUM CONFIDENCE</span></div>
+        <h3>A mid-layer for cold commutes</h3>
+        <p class="evidence-line">4 blocked pieces · 1 mode · cold-weather coverage thin</p>
+        <div class="need-foot"><span class="none">NO OFFER YET</span><span class="arrow">→</span></div>
+      </article>
+
+      <article class="need">
+        <div class="need-top"><span class="need-index">03</span><span class="confidence">MEDIUM CONFIDENCE</span></div>
+        <h3>A clean dark layer for evenings</h3>
+        <p class="evidence-line">2 blocked pieces · 1 mode · one owned option</p>
+        <div class="need-foot"><span class="has">1 MATCHING OFFER</span><span class="arrow">→</span></div>
+      </article>
+
+      <div class="aside-footer"><span class="textlink">ALL NEEDS (3)</span><span class="textlink">+ ADD A BRIEF</span></div>
+      <p class="aside-note">Needs come from your actual wardrobe. No product appears here until a real offer matches.</p>
+    </aside>
+
+    <section class="detail">
+      <div class="detail-head">
+        <div>
+          <div class="eyebrow"><span class="box">NEED 01</span> SMART LAYERS</div>
+          <h2>A sharp layer your formal shirts can actually use.</h2>
+        </div>
+        <div class="confidence-chip"><i></i> HIGH CONFIDENCE</div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><b>5</b><span>stranded shirts</span></div>
+        <div class="stat"><b>2</b><span>modes helped</span></div>
+        <div class="stat"><b>0</b><span>matching owned layers</span></div>
+        <div class="stat"><b>+6–10</b><span>net outfit-days / yr</span></div>
+      </div>
+
+      <div class="why">
+        <div class="why-label">Why this need exists</div>
+        <p>Your white and pale-blue dress shirts have <strong>no 85+ office_smart or sharp_tailoring look</strong> with the layers you own. Add one compatible smart layer and those shirts become usable again — not just a new permutation of an existing outfit.</p>
+      </div>
+
+      <div class="offers-head">
+        <div><h3>Matching offers</h3><span class="meta">2 SOURCED · VERIFIED THIS WEEK</span></div>
+        <span class="sort">SORT: BEST FIT FIRST</span>
+      </div>
+
+      <div class="offer-list">
+        <article class="offer selected">
+          <div class="swatch"><span class="s-num">01</span><span class="s-word">NAVY / WOOL</span></div>
+          <div class="offer-main">
+            <div class="offer-tags"><span class="tag strong">STRONG FIT</span><span class="tag wait">PRICE WAIT</span><span class="tag dim">SIZE 40 · IN STOCK</span></div>
+            <h4>Navy wool blazer</h4>
+            <p class="offer-why">Adds real choice over your best owned alternative. Closest owned piece: grey soft blazer.</p>
+          </div>
+          <div class="offer-side">
+            <span class="offer-price">€189 all-in</span>
+            <span class="offer-seen">Seen 12 min ago · North &amp; Harris</span>
+            <div class="offer-actions"><button class="btn primary mini">VIEW OFFER ↗</button><button class="btn mini">WATCH</button></div>
+          </div>
+        </article>
+
+        <article class="offer">
+          <div class="swatch grey"><span class="s-num">02</span><span class="s-word">GREY / TWILL</span></div>
+          <div class="offer-main">
+            <div class="offer-tags"><span class="tag">SELECTIVE FIT</span><span class="tag dim">SIZE 40 · LOW STOCK</span></div>
+            <h4>Grey herringbone blazer</h4>
+            <p class="offer-why">Works, but overlaps more with the blazer you already own.</p>
+          </div>
+          <div class="offer-side">
+            <span class="offer-price">€240 all-in</span>
+            <span class="offer-seen">Seen 2 hr ago · Second-hand source</span>
+            <div class="offer-actions"><button class="btn mini">VIEW OFFER ↗</button></div>
+          </div>
+        </article>
+      </div>
+
+      <div class="decision">
+        <div class="decision-cap"><span>SELECTED OFFER // EVALUATION</span><span>1 OF 2</span></div>
+        <div class="decision-grid">
+          <div class="decision-cell"><span>Wardrobe fit</span><div class="big">Strong</div><p>Measured against what you own without the candidate.</p></div>
+          <div class="decision-cell"><span>Expected wear</span><div class="big">18–26 <small>/ yr</small></div><p>p10–p90 · weighted by your actual mode demand.</p></div>
+          <div class="decision-cell"><span>Buy below</span><div class="big">€145</div><p>All-in. The current offer is €44 above your threshold.</p></div>
+        </div>
+        <div class="decision-bottom">
+          <div class="submetrics">
+            <div class="submetric"><span>Incremental wear / yr</span><b>+6–10</b></div>
+            <div class="submetric"><span>Overlap</span><b>None material</b></div>
+            <div class="submetric"><span>CPW at €189</span><b>€7.27–€10.50</b></div>
+          </div>
+          <button class="btn mini">FULL EVALUATION [+]</button>
+        </div>
+      </div>
+
+      <div class="detail-footer">
+        <span>Benchmark: dry mild 12°C · all 5 modes · style model v1 · evaluator v1</span>
+        <span class="right">Snapshot 46 pieces · deterministic · no random picks</span>
+      </div>
+    </section>
+  </div>
+</div>
+</body>
+</html>

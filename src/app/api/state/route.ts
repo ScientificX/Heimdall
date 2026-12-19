@@ -43,12 +43,52 @@ import type {
   ScoredOutfit,
 } from "@/types";
 import { getFiveDayCommuteForecast } from "@/lib/styling/weather";
+import {
+  ensureNightlySchedulerStarted,
+  getNightlySchedulerStatus,
+} from "@/lib/scheduler";
 
-const weekPlanCache = new Map<
-  string,
-  { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null }[]
->();
-const todaySolveCache = new Map<string, ScoredOutfit[]>();
+type WeekPlanDay = { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null };
+
+// Keep cross-request caches on globalThis (cleared by tests/helpers/env.ts) and share an
+// in-flight promise per cache key so concurrent first requests do not each run the expensive
+// combinatorial solve. Keys include tenant id, DB revision, config/taste and weather inputs.
+const TODAY_SOLVE_CACHE_KEY = "__heimdallTodaySolveCache";
+const TODAY_SOLVE_INFLIGHT_KEY = "__heimdallTodaySolveInflight";
+const WEEK_PLAN_CACHE_KEY = "__heimdallWeekPlanCache";
+const WEEK_PLAN_INFLIGHT_KEY = "__heimdallWeekPlanInflight";
+
+function getGlobalMap<T>(key: string): Map<string, T> {
+  const g = globalThis as unknown as Record<string, Map<string, T> | undefined>;
+  if (!g[key]) g[key] = new Map<string, T>();
+  return g[key]!;
+}
+
+async function getOrComputeCached<T>(
+  cache: Map<string, T>,
+  inflight: Map<string, Promise<T>>,
+  key: string,
+  maxEntries: number,
+  compute: () => T
+): Promise<T> {
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const pending = inflight.get(key);
+  if (pending) return pending;
+  const promise = Promise.resolve().then(compute);
+  inflight.set(key, promise);
+  try {
+    const value = await promise;
+    if (cache.size >= maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, value);
+    return value;
+  } finally {
+    inflight.delete(key);
+  }
+}
 
 export async function GET(req: NextRequest) {
   const auth = requireAuthUser(req);
@@ -57,6 +97,7 @@ export async function GET(req: NextRequest) {
   return runWithTenant(auth.user, async () => {
     const started = Date.now();
     const traceId = sanitizeTraceId(req.headers.get("x-heimdall-trace-id")) || createTraceId();
+    ensureNightlySchedulerStarted();
     const url = new URL(req.url);
     const mode = (url.searchParams.get("mode") || "office_smart") as DayMode;
     const lockedParam = url.searchParams.get("locked") || "";
@@ -133,20 +174,19 @@ export async function GET(req: NextRequest) {
     const cfgKey = `${config.userProfile.stylePack}:${config.features.includeIncomingOrders ? 1 : 0}:${config.features.wishlistPreview ? 1 : 0}:${config.features.liveLookbookGeneration ? 1 : 0}:${config.location.thermalOffsetC}:${config.location.officeTempC}:${tasteKey}:${archivedFilter.hashes.size}`;
     const todayCacheKey = `${auth.user.id}|${rev}|${cfgKey}|${mode}|${lockedIds.slice().sort().join(",")}|${todayWeather.effectiveTempC}|${todayWeather.commuteRainRisk ? 1 : 0}`;
 
-    let todayOutfits = todaySolveCache.get(todayCacheKey);
-    if (!todayOutfits) {
-      todayOutfits = generateRankedOutfits(garments, mode, todayWeather, affinityMap, lookbooks, {
-        limit: 75,
-        lockedIds,
-        archivedFilter,
-        allowPinFallback: lockedIds.length > 0,
-      });
-      if (todaySolveCache.size > 96) {
-        const oldest = todaySolveCache.keys().next().value;
-        if (oldest) todaySolveCache.delete(oldest);
-      }
-      todaySolveCache.set(todayCacheKey, todayOutfits);
-    }
+    const todayOutfits = await getOrComputeCached(
+      getGlobalMap<ScoredOutfit[]>(TODAY_SOLVE_CACHE_KEY),
+      getGlobalMap<Promise<ScoredOutfit[]>>(TODAY_SOLVE_INFLIGHT_KEY),
+      todayCacheKey,
+      96,
+      () =>
+        generateRankedOutfits(garments, mode, todayWeather, affinityMap, lookbooks, {
+          limit: 75,
+          lockedIds,
+          archivedFilter,
+          allowPinFallback: lockedIds.length > 0,
+        })
+    );
 
     let cachedBakeQueue: ReturnType<typeof getBakeQueue> | null = null;
     let cachedArchived: ReturnType<typeof getAllArchivedCombinations> | null = null;
@@ -205,29 +245,19 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    let weekPlan: { day: DailyForecastSummary; mode: DayMode; outfit: ScoredOutfit | null }[] = [];
+    let weekPlan: WeekPlanDay[] = [];
     if (includeWeek) {
       const weekForecastSig = forecasts
         .map((f) => `${f.date}:${f.effectiveTempC}:${f.commuteRainRisk ? 1 : 0}`)
         .join(",");
       const weekKey = `${auth.user.id}|${rev}|${cfgKey}|${weekForecastSig}`;
-      let cachedWeek = weekPlanCache.get(weekKey);
-      if (!cachedWeek) {
-        cachedWeek = solveFiveDayWeek(
-          garments,
-          forecasts,
-          affinityMap,
-          lookbooks,
-          undefined,
-          archivedFilter
-        );
-        if (weekPlanCache.size > 32) {
-          const oldest = weekPlanCache.keys().next().value;
-          if (oldest) weekPlanCache.delete(oldest);
-        }
-        weekPlanCache.set(weekKey, cachedWeek);
-      }
-      weekPlan = cachedWeek;
+      weekPlan = await getOrComputeCached(
+        getGlobalMap<WeekPlanDay[]>(WEEK_PLAN_CACHE_KEY),
+        getGlobalMap<Promise<WeekPlanDay[]>>(WEEK_PLAN_INFLIGHT_KEY),
+        weekKey,
+        32,
+        () => solveFiveDayWeek(garments, forecasts, affinityMap, lookbooks, undefined, archivedFilter)
+      );
     }
 
     const db = getDb();
@@ -327,6 +357,7 @@ export async function GET(req: NextRequest) {
         calibrationOverview,
         todayWeather,
         forecasts,
+        nightlyScheduler: getNightlySchedulerStatus(config),
         garments,
         lookbooksCount: lookbooks.length,
         todayOutfits,

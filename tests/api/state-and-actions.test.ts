@@ -16,6 +16,7 @@ import { POST as adminPOST } from "@/app/api/admin/route";
 import { POST as loginPOST } from "@/app/api/auth/login/route";
 import { GET as stateGET } from "@/app/api/state/route";
 import { createUser, getTodayRenderUsage, tryReserveRenderCredit } from "@/lib/core/auth";
+import { enqueueBakeQueueFlush } from "@/lib/actions/bake";
 import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemSecretField } from "@/lib/core/config";
 import {
   commitLookbooksAndDequeueBatch,
@@ -36,6 +37,7 @@ import {
 } from "@/lib/jobs/queue";
 import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import { getMediaStore } from "@/lib/core/media-store";
+import { getBakeQueue } from "@/lib/lookbook/bake-queue";
 import { runWithTenant } from "@/lib/core/tenant-context";
 import type { AuthUser, Garment } from "@/types";
 
@@ -145,6 +147,10 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     assert.equal(aliceFull.config.logging.opensearch.url, "");
     assert.equal(aliceFull.adminDirectImgenMode, undefined);
     assert.equal(aliceFull.weekPlan.length, 5);
+    assert.equal(typeof aliceFull.nightlyScheduler.enabled, "boolean");
+    assert.equal(aliceFull.nightlyScheduler.time, "06:00");
+    assert.equal(aliceFull.nightlyScheduler.policyAllowed, false);
+    assert.equal(aliceFull.nightlyScheduler.lastTraceId, null);
 
     // Seed an active waiting_external job + bridge env to prove GET /api/state reads jobs.db without calling syncAntigravityJobs GetConversation RPCs
     ws.setEnv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:41999");
@@ -627,6 +633,20 @@ describe("API routes: GET /api/state and POST /api/actions", () => {
     assert.equal(packAutoJson.packSummary.estimatedCredits, 1);
     const autoJob = getJob(packAutoJson.job.id)!;
     assert.equal((autoJob.checkpoint.remainingTriplets as unknown[]).length, 1);
+    const parity = await runWithTenant(boss, () =>
+      enqueueBakeQueueFlush({
+        user: boss,
+        targetItems: getBakeQueue(),
+        traceId: autoJob.traceId ?? "tr_parity",
+        packMode: "auto",
+        useProfileRef: true,
+      })
+    );
+    assert.equal(parity.job.id, autoJob.id);
+    assert.equal(parity.deduplicated, true);
+    assert.deepEqual(parity.flushCheckpoint, autoJob.checkpoint);
+    assert.deepEqual(parity.packSummary, packAutoJson.packSummary);
+    assert.equal(autoJob.idempotencyKey, "bake:flush");
     getJobsDb().prepare("UPDATE jobs SET status = 'completed' WHERE id = ?").run(autoJob.id);
 
     // 2) Explicit packMode: "singles" override -> singles

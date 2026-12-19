@@ -983,6 +983,53 @@ describe("lookbook-gen and triptych-baker", () => {
       const p6 = planBakeQueuePacking(sharedDay, byId);
       assert.equal(p6.triplets.length, 2);
       assert.equal(p6.singles.length, 0);
+      // Office Smart has enough looks for a pure-mode triplet; only the leftover crosses modes.
+      assert.deepEqual(
+        p6.triplets[0].panels.map((p) => p.dayMode),
+        ["office_smart", "office_smart", "office_smart"]
+      );
+
+      // Primary workday mode groups are tried in order before any cross-group fallback.
+      const modeOrdered = [
+        sharedDay[0],
+        sharedDay[3],
+        sharedDay[4],
+        sharedDay[1],
+        mkItem("h_s2", "sharp_tailoring", sharedDay[1].garmentIds),
+        mkItem("h_s3", "sharp_tailoring", sharedDay[3].garmentIds),
+        mkItem("h_z1", "zero_iron_rush", sharedDay[2].garmentIds),
+        mkItem("h_z2", "zero_iron_rush", sharedDay[4].garmentIds),
+        mkItem("h_z3", "zero_iron_rush", sharedDay[5].garmentIds),
+      ];
+      const modeOrderedPacked = planBakeQueuePacking(modeOrdered, byId);
+      assert.equal(modeOrderedPacked.triplets.length, 3);
+      assert.equal(modeOrderedPacked.singles.length, 0);
+      assert.deepEqual(
+        modeOrderedPacked.triplets.map((triplet) => triplet.panels[0].dayMode),
+        ["office_smart", "sharp_tailoring", "zero_iron_rush"]
+      );
+      assert.equal(
+        modeOrderedPacked.triplets.every((triplet) =>
+          triplet.panels.every((panel) => panel.dayMode === triplet.panels[0].dayMode)
+        ),
+        true
+      );
+
+      // Mode groups with 2 + 2 + 2 cannot make a pure triplet; leftovers may cross modes.
+      const modeLeftovers = [
+        sharedDay[0],
+        sharedDay[1],
+        mkItem("h_z4", "zero_iron_rush", sharedDay[2].garmentIds),
+        mkItem("h_o2", "office_smart", sharedDay[3].garmentIds),
+        mkItem("h_s4", "sharp_tailoring", sharedDay[4].garmentIds),
+        mkItem("h_z5", "zero_iron_rush", sharedDay[5].garmentIds),
+      ];
+      const modeLeftoversPacked = planBakeQueuePacking(modeLeftovers, byId);
+      assert.equal(modeLeftoversPacked.triplets.length, 2);
+      assert.equal(
+        modeLeftoversPacked.triplets.every((triplet) => triplet.panels.length === 3),
+        true
+      );
 
       // Shared-garment union minimization: put 3 high-overlap looks at indices [0, 2, 3] and disjoint at [1]
       const disjoint = mkItem("h_disj", "office_smart", ["pk_sh3", "pk_blz2", "pk_tr2", "pk_fw2"]);

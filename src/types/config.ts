@@ -1,8 +1,14 @@
 import type { GlobalQueueConfig } from "./jobs";
 import type { LoggingConfig } from "./logging";
-import type { AntigravityPromptSecurityConfig, DirectImgenMode, ImageGenConfig, ImageGenProvider } from "./lookbook";
+import type {
+  AntigravityPromptSecurityConfig,
+  BakeQueuePackSummary,
+  DirectImgenMode,
+  ImageGenConfig,
+  ImageGenProvider,
+} from "./lookbook";
 import type { TasteProfileConfig } from "./taste";
-import type { StylePackId } from "./wardrobe";
+import type { DayMode, StylePackId } from "./wardrobe";
 
 export type MediaStoreDriver = "r2" | "local";
 
@@ -133,4 +139,40 @@ export interface AppConfig {
   };
   logging: LoggingConfig;
   tasteProfile: TasteProfileConfig;
+}
+
+export interface NightlySchedulerModeOutcome {
+  mode: DayMode;
+  status:
+    | "dispatched"
+    | "deduplicated"
+    | "no_candidate"
+    | "cap_reached"
+    | "duplicate"
+    | "failed"
+    | "skipped";
+  signatureHash?: string;
+  engine?: string;
+  jobId?: string;
+  reason?: string;
+  packed?: boolean;
+  packSummary?: BakeQueuePackSummary;
+}
+
+export interface NightlySchedulerStatus {
+  enabled: boolean;
+  liveGenerationEnabled: boolean;
+  policyAllowed: boolean;
+  time: string;
+  timezone: string;
+  due: boolean;
+  running: boolean;
+  dailyAutoRenderCap: number;
+  todayLiveRendersCount: number;
+  lastRunDate: string | null;
+  lastRunAt: string | null;
+  lastTraceId: string | null;
+  lastOutcome: string | null;
+  lastDispatched: number | null;
+  lastOutcomes: NightlySchedulerModeOutcome[];
 }

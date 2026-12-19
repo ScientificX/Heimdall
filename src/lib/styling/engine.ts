@@ -31,6 +31,7 @@ import {
 import { resolveStyleLane } from "../../shared/taste-lanes";
 import { toMediaVersion } from "../../shared/media-url";
 import type {
+  AppConfig,
   ArchivedCombination,
   ArchivedFilter,
   ClosetAnalyticsReport,
@@ -244,9 +245,13 @@ export function scoreOutfitCandidate(
   lockedIds: Set<string> = new Set(),
   archiveSignals?: ArchiveTasteSignals,
   twinMap?: Map<string, string>,
-  allowPinFallback = false
+  allowPinFallback = false,
+  preloadedConfig?: AppConfig
 ): ScoredOutfit | null {
-  const cfg = loadConfig();
+  // generateRankedOutfits() evaluates thousands of candidates per solve. Calling loadConfig()
+  // here re-stats config.json for every one of them (~65% of a cold solve in profiling), so
+  // callers that already hold the config can pass it through instead.
+  const cfg = preloadedConfig ?? loadConfig();
   const { baseTop, midLayer, blazer, outerwear, trousers, footwear } = slots;
   const allPieces = [baseTop, midLayer, blazer, outerwear, trousers, footwear].filter(Boolean) as Garment[];
   const styleFeatures = extractOutfitStyleFeatures(allPieces);
@@ -840,7 +845,8 @@ export function generateRankedOutfits(
       lockedSet,
       archiveSignals,
       twinMap,
-      allowPinFallback && lockedSet.has(slots.footwear.id)
+      allowPinFallback && lockedSet.has(slots.footwear.id),
+      cfg
     );
     if (
       candidate &&
@@ -937,7 +943,8 @@ export function generateRankedOutfits(
               lockedSet,
               archiveSignals,
               twinMap,
-              allowPinFallback && lockedSet.has(shoe.id)
+              allowPinFallback && lockedSet.has(shoe.id),
+              cfg
             );
             if (
               candidate &&
@@ -1008,7 +1015,8 @@ export function generateRankedOutfits(
             lockedSet,
             archiveSignals,
             twinMap,
-            allowPinFallback && lockedSet.has(shoe.id)
+            allowPinFallback && lockedSet.has(shoe.id),
+            cfg
           );
           if (
             candidate &&
@@ -1371,7 +1379,8 @@ export function resolveFocusedOutfit(
           lockedSet,
           archiveSignals,
           twinMap,
-          allowPinFallback && lockedSet.has(slots.footwear.id)
+          allowPinFallback && lockedSet.has(slots.footwear.id),
+          cfg
         );
 
     if (!scored) {
@@ -1394,7 +1403,8 @@ export function resolveFocusedOutfit(
             new Set(),
             archiveSignals,
             twinMap,
-            false
+            false,
+            cfg
           ) !== null
         ) {
           suggestedMode = probeMode;

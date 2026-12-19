@@ -14,6 +14,7 @@ import type {
   FormalityCombinationAudit,
   Garment,
   InstancePolicySummary,
+  NightlySchedulerStatus,
   ScoredOutfit,
   VisionRetagQueueState,
 } from "@/types";
@@ -38,6 +39,7 @@ export interface AppStatePayload {
   calibrationOverview?: CalibrationOverviewPayload;
   todayWeather: DailyForecastSummary;
   forecasts: DailyForecastSummary[];
+  nightlyScheduler?: NightlySchedulerStatus;
   garments: Garment[];
   lookbooksCount: number;
   todayOutfits: ScoredOutfit[];
@@ -56,4 +58,3 @@ export interface NotifyOptions {
   secondaryLabel?: string;
   onSecondary?: () => void;
 }
-

@@ -7,6 +7,7 @@ import { DEFAULT_GLOBAL_CONFIG, saveGlobalConfig } from "@/lib/core/config";
 import { closeAllTenantDbs } from "@/lib/db";
 import { closeJobQueue, shutdownJobScheduler } from "@/lib/jobs/queue";
 import { resetMediaStoreForTests } from "@/lib/core/media-store";
+import { shutdownNightlyScheduler } from "@/lib/scheduler";
 import type { GlobalConfig } from "@/types";
 
 const MANAGED_ENV_KEYS = [
@@ -29,6 +30,11 @@ const MANAGED_ENV_KEYS = [
 ] as const;
 
 export function clearHeimdallGlobals(): void {
+  try {
+    shutdownNightlyScheduler();
+  } catch {
+    // ignore
+  }
   const g = globalThis as Record<string, unknown>;
   delete g.__heimdallGlobalConfigCache;
   (g.__heimdallConfigCache as Map<unknown, unknown> | undefined)?.clear();
@@ -37,6 +43,10 @@ export function clearHeimdallGlobals(): void {
   (g.__heimdallWorkerHealthCache as Map<unknown, unknown> | undefined)?.clear();
   (g.__heimdallWorkerHealthInFlight as Map<unknown, unknown> | undefined)?.clear();
   (g.__heimdallTriptychPreviewCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallTodaySolveCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallTodaySolveInflight as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallWeekPlanCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallWeekPlanInflight as Map<unknown, unknown> | undefined)?.clear();
 
   const sink = g.__heimdallOpenSearchSinkState as { flushTimer?: ReturnType<typeof setTimeout> | null } | undefined;
   if (sink?.flushTimer) {

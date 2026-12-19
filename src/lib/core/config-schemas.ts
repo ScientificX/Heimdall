@@ -191,7 +191,10 @@ export const AppConfigSchema = z.object({
   integrations: z.object({
     calendarIcsUrl: z.string().default(""),
     ntfyTopicUrl: z.string().default(""),
-    nightlyPreRenderTime: z.string().default("06:00"),
+    nightlyPreRenderTime: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "nightlyPreRenderTime must be HH:MM (24 hour)")
+      .default("06:00"),
     dailyAutoRenderCap: z.number().int().min(0).max(25).default(3),
     directImgenMode: z.enum(["auto", "live_gateway", "antigravity_direct"]).default("auto"),
     imageGen: ImageGenConfigSchema.default({
@@ -591,4 +594,3 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
     antigravitySecurity: DEFAULT_ANTIGRAVITY_SECURITY,
   },
 };
-

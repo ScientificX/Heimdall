@@ -48,6 +48,26 @@ describe("config", () => {
     await ws.cleanup();
   });
 
+  it("validates the HH:MM nightly pre-render time and keeps the 06:00 default", () => {
+    const alice = makeAuthUser({ slug: "alice" });
+    runWithTenant(alice, () => {
+      assert.equal(loadConfig().integrations.nightlyPreRenderTime, "06:00");
+      const updated = saveConfig({
+        integrations: { ...DEFAULT_CONFIG.integrations, nightlyPreRenderTime: "05:35" },
+      });
+      assert.equal(updated.integrations.nightlyPreRenderTime, "05:35");
+      for (const invalid of ["24:00", "06:60", "6:00", "breakfast"]) {
+        assert.throws(
+          () =>
+            saveConfig({
+              integrations: { ...updated.integrations, nightlyPreRenderTime: invalid },
+            }),
+          `expected ${invalid} to fail config validation`
+        );
+      }
+    });
+  });
+
   it("validates user slugs and rejects traversal/invalid characters", () => {
     assert.equal(validateUserSlug("  Alice_01-b "), "alice_01-b");
     assert.equal(validateUserSlug("a"), "a");

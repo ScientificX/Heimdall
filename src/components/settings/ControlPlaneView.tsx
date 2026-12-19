@@ -21,6 +21,7 @@ import type {
   Garment,
   ImageGenProvider,
   InstancePolicySummary,
+  NightlySchedulerStatus,
   StyleLaneId,
   StylePackId,
   TasteProfileConfig,
@@ -47,6 +48,7 @@ interface ControlPlaneViewProps {
   onToggleTheme?: () => void;
   hasGeminiKey: boolean;
   todayLiveRendersCount: number;
+  nightlyScheduler?: NightlySchedulerStatus;
   archivedCombinations: ArchivedCombination[];
   garmentsById: Map<string, Garment>;
   studioCutoutDefault: boolean;
@@ -154,6 +156,7 @@ export function ControlPlaneView({
   onToggleTheme,
   hasGeminiKey,
   todayLiveRendersCount,
+  nightlyScheduler,
   archivedCombinations,
   garmentsById,
   studioCutoutDefault,
@@ -696,6 +699,42 @@ export function ControlPlaneView({
                     <p className="text-[0.6875rem] text-[var(--ink-secondary)] mt-1 leading-relaxed">
                       {f.desc}
                     </p>
+                    {f.key === "nightlyPreRender" && (
+                      <div className="mt-2 border-t border-[var(--border-grid)] pt-2">
+                        <label className="flex flex-wrap items-center gap-2 text-[0.625rem] uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+                          <span>RUN AT</span>
+                          <input
+                            type="time"
+                            aria-label="Nightly pre-render time"
+                            value={config.integrations.nightlyPreRenderTime}
+                            step={300}
+                            disabled={Boolean(adminLockedReason)}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              if (/^([01]\d|2[0-3]):[0-5]\d$/.test(next)) {
+                                void onUpdateConfig({
+                                  integrations: {
+                                    ...config.integrations,
+                                    nightlyPreRenderTime: next,
+                                  },
+                                });
+                              }
+                            }}
+                            className="telemetry-input w-24 px-2 py-1 text-xs tabular-nums"
+                          />
+                          <span>{config.location.timezone}</span>
+                        </label>
+                        {nightlyScheduler && (
+                          <p className="text-[0.625rem] text-[var(--ink-muted)] mt-1 leading-relaxed">
+                            {nightlyScheduler.running
+                              ? "[RUNNING] NIGHTLY PRE-RENDER IN FLIGHT"
+                              : nightlyScheduler.lastRunAt
+                                ? `[LAST ${String(nightlyScheduler.lastOutcome ?? "unknown").toUpperCase()}] ${nightlyScheduler.lastRunDate ?? nightlyScheduler.lastRunAt} · ${nightlyScheduler.lastTraceId ?? "no trace"}${nightlyScheduler.lastDispatched !== null ? ` · ${nightlyScheduler.lastDispatched} dispatched` : ""}`
+                                : "[NO RUN YET]"}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     {adminLockedReason && (
                       <p className="text-[0.625rem] text-[var(--signal-orange)] font-semibold mt-1 uppercase">
                         [POLICY] {adminLockedReason}

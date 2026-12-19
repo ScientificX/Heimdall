@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import * as configModule from "@/lib/core/config";
 import { DEFAULT_CONFIG, saveConfig } from "@/lib/core/config";
 import type { LookbookEntry } from "@/lib/db";
 import {
@@ -825,6 +826,35 @@ describe("engine and style-packs", () => {
         emptyFilter
       );
       assert.equal(deletedPiece.status, "not_found");
+    });
+  });
+
+  it("loads config once per ranked solve instead of re-statting config for every candidate", () => {
+    const alice = makeAuthUser({ slug: "alice" });
+    const wardrobe = makeMenswearWardrobe();
+    const weather = makeWeather({ tempC: 11, rain: false });
+
+    runWithTenant(alice, () => {
+      const mutableConfig = configModule as unknown as {
+        loadConfig: (...args: Parameters<typeof configModule.loadConfig>) => ReturnType<typeof configModule.loadConfig>;
+      };
+      const original = mutableConfig.loadConfig;
+      let calls = 0;
+      mutableConfig.loadConfig = (...args) => {
+        calls += 1;
+        return original(...args);
+      };
+      try {
+        const ranked = generateRankedOutfits(wardrobe, "office_smart", weather, new Map(), [], {
+          limit: 6,
+        });
+        assert.ok(ranked.length > 0);
+        // The solve loads config once, plus one filter call; the old per-candidate call path
+        // would be thousands of filesystem stats.
+        assert.ok(calls < 20, `expected a constant number of config loads, got ${calls}`);
+      } finally {
+        mutableConfig.loadConfig = original;
+      }
     });
   });
 });

@@ -69,13 +69,16 @@ import {
 } from "../../shared/taste-lanes";
 import type {
   AntigravityBakeJob,
+  AppConfig,
   AuthUser,
+  BakeQueuePackSummary,
   BakeQueueItem,
   CalibrationLaneId,
   ClosetAnalyticsReport,
   DayMode,
   FormalityBucketId,
   Garment,
+  JobRecord,
   OutfitSlots,
   OutfitStyleFeatures,
   StyleLaneId,
@@ -119,6 +122,135 @@ import {
   enqueueLiveLookbookRender,
   resolveImgenEngine,
 } from "./runtime";
+
+export interface EnqueueBakeQueueFlushInput {
+  user: AuthUser;
+  targetItems: BakeQueueItem[];
+  traceId: string;
+  packMode?: "auto" | "singles";
+  useProfileRef?: boolean;
+  idempotencyKey?: string;
+  cfg?: AppConfig;
+  eligibility?: Awaited<ReturnType<typeof evaluateBakeQueuePackEligibility>>;
+}
+
+export interface EnqueueBakeQueueFlushResult {
+  job: JobRecord;
+  deduplicated: boolean;
+  packSummary: BakeQueuePackSummary;
+  eligibility: Awaited<ReturnType<typeof evaluateBakeQueuePackEligibility>>;
+  flushCheckpoint: Record<string, unknown>;
+  progressLabel: string;
+  signatureHashes: string[];
+}
+
+/**
+ * Shared gateway flush planning/enqueue path for the public `flush_bake_queue` action and the
+ * nightly scheduler. Callers own staging/cleanup; this helper never mutates `bake_queue`.
+ */
+export async function enqueueBakeQueueFlush(
+  input: EnqueueBakeQueueFlushInput
+): Promise<EnqueueBakeQueueFlushResult> {
+  ensureJobSystemReady();
+
+  const signatureHashes = input.targetItems.map((item) => item.signatureHash);
+  const packMode: "auto" | "singles" = input.packMode === "singles" ? "singles" : "auto";
+  const useProfileRef = input.useProfileRef !== false;
+  const cfg = input.cfg ?? loadConfig();
+  const eligibility =
+    input.eligibility ??
+    (await evaluateBakeQueuePackEligibility({
+      user: input.user,
+      cfg,
+      targetItems: input.targetItems,
+      packMode,
+      useProfileRef,
+    }));
+
+  let plannedTriplets: TriptychTripletRecord[] = [];
+  let remainingSingleHashes = [...signatureHashes];
+  if (eligibility.eligible) {
+    const byId = new Map(getAllGarments().map((g) => [g.id, g]));
+    const packed = planBakeQueuePacking(input.targetItems, byId);
+    plannedTriplets = packed.triplets;
+    remainingSingleHashes = packed.singles.map((s) => s.signatureHash);
+  }
+
+  const packSummary: BakeQueuePackSummary = {
+    mode: plannedTriplets.length > 0 ? "packed" : "singles",
+    tripletCount: plannedTriplets.length,
+    singleCount: remainingSingleHashes.length,
+    estimatedCredits: plannedTriplets.length + remainingSingleHashes.length,
+    totalLooks: signatureHashes.length,
+    ...(eligibility.eligible ? {} : { fallbackReason: eligibility.reason }),
+  };
+
+  const firstActiveHash =
+    plannedTriplets[0]?.panels[0]?.signatureHash || remainingSingleHashes[0] || null;
+  const flushCheckpoint = {
+    remainingTriplets: plannedTriplets,
+    remainingHashes: remainingSingleHashes,
+    rendered: [],
+    failed: [],
+    activeHash: firstActiveHash,
+    requestedTotal: signatureHashes.length,
+    useProfileRef,
+    packSummary,
+  };
+  const progressLabel =
+    plannedTriplets.length > 0
+      ? `Queued ${signatureHashes.length} look(s) -> ${plannedTriplets.length} triptych(s)${
+          remainingSingleHashes.length > 0 ? ` + ${remainingSingleHashes.length} single(s)` : ""
+        }`
+      : `Queued ${signatureHashes.length} look(s) for gateway flush`;
+
+  let { job, deduplicated } = enqueueJob({
+    user: input.user,
+    type: "bake_queue.flush",
+    pool: "imgen_gateway",
+    stage: "flush",
+    priority: 50,
+    maxAttempts: 1,
+    idempotencyKey: input.idempotencyKey ?? "bake:flush",
+    payload: { signatureHashes, packMode, useProfileRef, packSummary },
+    checkpoint: flushCheckpoint,
+    progressTotal: signatureHashes.length,
+    progressLabel,
+    traceId: input.traceId,
+  });
+
+  if (deduplicated && job.status === "paused") {
+    const resumed = resumeJob(job.id, {
+      userSlug: input.user.slug,
+      stage: "flush",
+      pool: "imgen_gateway",
+      priority: 50,
+      maxAttempts: 1,
+      checkpoint: {
+        ...flushCheckpoint,
+        fatal: false,
+      },
+      result: null,
+      progressDone: 0,
+      progressTotal: signatureHashes.length,
+      progressLabel: `Resuming flush (${signatureHashes.length} look(s))`,
+    });
+    if (resumed) {
+      job = resumed.job;
+      deduplicated = false;
+    }
+  }
+
+  return {
+    job,
+    deduplicated,
+    packSummary,
+    eligibility,
+    flushCheckpoint,
+    progressLabel,
+    signatureHashes,
+  };
+}
 
 
 export async function handleBakeActions(ctx: ActionContext): Promise<Response | null> {
@@ -361,103 +493,22 @@ export async function handleBakeActions(ctx: ActionContext): Promise<Response | 
               traceId
             );
           }
-    
-          ensureJobSystemReady();
-    
-          const signatureHashes = targetItems.map((item) => item.signatureHash);
-          const packMode: "auto" | "singles" = body.packMode === "singles" ? "singles" : "auto";
-          const useProfileRef = body.useProfileRef !== false;
-          const cfg = loadConfig();
-          const eligibility = await evaluateBakeQueuePackEligibility({
-            user: auth.user,
-            cfg,
-            targetItems,
-            packMode,
-            useProfileRef,
-          });
-    
-          let plannedTriplets: TriptychTripletRecord[] = [];
-          let remainingSingleHashes = [...signatureHashes];
-          if (eligibility.eligible) {
-            const byId = new Map(getAllGarments().map((g) => [g.id, g]));
-            const packed = planBakeQueuePacking(targetItems, byId);
-            plannedTriplets = packed.triplets;
-            remainingSingleHashes = packed.singles.map((s) => s.signatureHash);
-          }
-    
-          const packSummary = {
-            mode: plannedTriplets.length > 0 ? ("packed" as const) : ("singles" as const),
-            tripletCount: plannedTriplets.length,
-            singleCount: remainingSingleHashes.length,
-            estimatedCredits: plannedTriplets.length + remainingSingleHashes.length,
-            totalLooks: signatureHashes.length,
-            ...(eligibility.eligible ? {} : { fallbackReason: eligibility.reason }),
-          };
-    
-          const firstActiveHash =
-            plannedTriplets[0]?.panels[0]?.signatureHash || remainingSingleHashes[0] || null;
-          const flushCheckpoint = {
-            remainingTriplets: plannedTriplets,
-            remainingHashes: remainingSingleHashes,
-            rendered: [],
-            failed: [],
-            activeHash: firstActiveHash,
-            requestedTotal: signatureHashes.length,
-            useProfileRef,
-            packSummary,
-          };
-          const progressLabel =
-            plannedTriplets.length > 0
-              ? `Queued ${signatureHashes.length} look(s) -> ${plannedTriplets.length} triptych(s)${
-                  remainingSingleHashes.length > 0 ? ` + ${remainingSingleHashes.length} single(s)` : ""
-                }`
-              : `Queued ${signatureHashes.length} look(s) for gateway flush`;
-    
           try {
-            let { job, deduplicated } = enqueueJob({
+            const result = await enqueueBakeQueueFlush({
               user: auth.user,
-              type: "bake_queue.flush",
-              pool: "imgen_gateway",
-              stage: "flush",
-              priority: 50,
-              maxAttempts: 1,
-              idempotencyKey: "bake:flush",
-              payload: { signatureHashes, packMode, useProfileRef, packSummary },
-              checkpoint: flushCheckpoint,
-              progressTotal: signatureHashes.length,
-              progressLabel,
+              targetItems,
               traceId,
+              packMode: body.packMode === "singles" ? "singles" : "auto",
+              useProfileRef: body.useProfileRef !== false,
+              idempotencyKey: "bake:flush",
             });
-    
-            if (deduplicated && job.status === "paused") {
-              const resumed = resumeJob(job.id, {
-                userSlug: auth.user.slug,
-                stage: "flush",
-                pool: "imgen_gateway",
-                priority: 50,
-                maxAttempts: 1,
-                checkpoint: {
-                  ...flushCheckpoint,
-                  fatal: false,
-                },
-                result: null,
-                progressDone: 0,
-                progressTotal: signatureHashes.length,
-                progressLabel: `Resuming flush (${signatureHashes.length} look(s))`,
-              });
-              if (resumed) {
-                job = resumed.job;
-                deduplicated = false;
-              }
-            }
-    
             return jsonTraced(
               {
                 ok: true,
                 engine: "live_gateway",
-                deduplicated,
-                packSummary,
-                job: toPublicJobSummary(job),
+                deduplicated: result.deduplicated,
+                packSummary: result.packSummary,
+                job: toPublicJobSummary(result.job),
                 bakeQueue: getBakeQueue(),
                 traceId,
               },

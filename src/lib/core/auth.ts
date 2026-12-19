@@ -151,6 +151,17 @@ export function getUsersDb(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_rcr_status ON render_credit_reservations(status, updated_at_ms);
     CREATE INDEX IF NOT EXISTS idx_rcr_job    ON render_credit_reservations(job_id);
+
+    CREATE TABLE IF NOT EXISTS nightly_scheduler_state (
+      user_id            TEXT PRIMARY KEY,
+      last_run_date      TEXT,
+      last_run_at        TEXT,
+      last_trace_id      TEXT,
+      last_outcome       TEXT,
+      last_dispatched    INTEGER NOT NULL DEFAULT 0,
+      last_outcomes_json TEXT NOT NULL DEFAULT '[]',
+      updated_at         TEXT NOT NULL
+    );
   `);
   g[USERS_DB_GLOBAL] = { path: dbPath, db };
   return db;

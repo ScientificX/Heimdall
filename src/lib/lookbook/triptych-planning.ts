@@ -767,6 +767,53 @@ function packResolvedPartition(
   return { groups, leftover: pool };
 }
 
+// Keep the primary workday modes in this order so homogeneous triptychs are prioritized
+// consistently; casual/evening groups follow and the evening/daylight split still applies.
+const DAY_MODE_GROUP_ORDER: readonly DayMode[] = [
+  "office_smart",
+  "sharp_tailoring",
+  "zero_iron_rush",
+  "casual_weekend",
+  "evening_drinks",
+];
+
+function packResolvedByDayMode(
+  items: ResolvedBakePackItem[]
+): { groups: ResolvedBakePackItem[][]; leftover: ResolvedBakePackItem[] } {
+  const buckets = new Map<DayMode, ResolvedBakePackItem[]>();
+  for (const item of items) {
+    const bucket = buckets.get(item.dayMode);
+    if (bucket) bucket.push(item);
+    else buckets.set(item.dayMode, [item]);
+  }
+
+  const groups: ResolvedBakePackItem[][] = [];
+  const leftovers: ResolvedBakePackItem[] = [];
+  const orderedModes = [
+    ...DAY_MODE_GROUP_ORDER,
+    ...Array.from(buckets.keys()).filter((mode) => !DAY_MODE_GROUP_ORDER.includes(mode)),
+  ];
+
+  // A triptych should stay inside one day mode while that mode has enough looks for a
+  // complete trio. Only the residues are allowed to cross mode boundaries.
+  for (const mode of orderedModes) {
+    const bucket = buckets.get(mode);
+    if (!bucket || bucket.length === 0) continue;
+    const packed = packResolvedPartition(bucket);
+    groups.push(...packed.groups);
+    leftovers.push(...packed.leftover);
+  }
+
+  if (leftovers.length < 3) return { groups, leftover: leftovers };
+
+  // Restore queue order before the cross-mode fallback so the union-minimization tie-breaks
+  // and panel order stay deterministic and independent of mode bucketing.
+  leftovers.sort((a, b) => a.origIdx - b.origIdx);
+  const crossed = packResolvedPartition(leftovers);
+  groups.push(...crossed.groups);
+  return { groups, leftover: crossed.leftover };
+}
+
 export function planBakeQueuePacking(
   items: BakeQueueItem[],
   garmentsById: Map<string, Garment>
@@ -799,8 +846,8 @@ export function planBakeQueuePacking(
     }
   }
 
-  const daylightPacked = packResolvedPartition(daylightPool);
-  const eveningPacked = packResolvedPartition(eveningPool);
+  const daylightPacked = packResolvedByDayMode(daylightPool);
+  const eveningPacked = packResolvedByDayMode(eveningPool);
 
   const triplets: TriptychTripletRecord[] = [];
   let tIdx = 0;
@@ -879,4 +926,3 @@ export async function loadGarmentReferenceImage(
   }
   return null;
 }
-

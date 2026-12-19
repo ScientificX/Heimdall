@@ -135,6 +135,15 @@ export interface TriptychTripletRecord {
   completedAt?: string;
 }
 
+export interface BakeQueuePackSummary {
+  mode: "packed" | "singles";
+  tripletCount: number;
+  singleCount: number;
+  estimatedCredits: number;
+  totalLooks: number;
+  fallbackReason?: string;
+}
+
 export interface TriptychJobRecord {
   jobId: string;
   userSlug: string;

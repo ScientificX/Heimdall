@@ -11,7 +11,7 @@ Treat every view as **printed archival stock clamped into a machined hardware fr
 1. **Zero Border Radius (`0px`):** Every container, button, input, thumbnail, badge, modal, and skeleton uses `0px` corners.
 2. **Zero Soft SaaS Polish:** No `backdrop-filter`, `backdrop-blur`, soft ambient `box-shadow`, neon outer glows, radial hero washes, or smooth opacity/scale transitions (`transition: none` / `0ms` snaps only).
 3. **Zero Sci-Fi Clichés:** No 45° chamfered `clip-path` octagons and no novelty sci-fi display fonts (`Orbitron`, `Rajdhani`). Keep geometry strictly orthogonal (`90deg`).
-4. **Offline-Safe Font Loading:** Fonts load exclusively via `<link>` in `src/app/layout.tsx` (`Instrument Serif`, `Barlow Condensed`, `IBM Plex Mono`). Do not add `@import url('https://fonts.googleapis.com/...')` in CSS or `next/font/google` in TS.
+4. **Offline-Safe Font Loading:** Fonts load exclusively via `<link>` in `src/app/layout.tsx` (`Instrument Serif`, `Barlow Condensed`, `IBM Plex Mono`, `Space Grotesk`). Do not add `@import url('https://fonts.googleapis.com/...')` in CSS or `next/font/google` in TS.
 5. **Heimdall Loader Contract:** Use the 4-tier architecture in `src/components/ui/HeimdallLoader.tsx` (`HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallSyncBadge`, `HeimdallModuleLoader`, `HeimdallActionBusy`, `HeimdallFrameScanner`, and `CompletionTicket`) rather than ad-hoc spinners or toast libraries.
 
 ---
@@ -329,3 +329,6 @@ To resolve `[H-22]` in `findings.md` without breaking Tailwind v4 utility overri
 - [ ] Every Light-Mode Acid Volt badge/button includes a `1px solid #090A0D` border.
 - [ ] Garment cutouts inside `.stock-tyvek` use `var(--bg-tyvek)` thumb backgrounds + `object-fit: contain` + `multiply` blending without cropping footwear silhouettes.
 - [ ] Loading states use `HeimdallLoader.tsx` primitives and mobile layouts hold cleanly at `320px` width with `.pb-safe-nav`.
+- [ ] Mobile shell work follows [plans/2026-12-19-mobile-experience-hardening.md](plans/2026-12-19-mobile-experience-hardening.md) *(Draft)*: safe-area primitives, 44/36px touch targets, 16px coarse-pointer inputs, compact `<640px` header + MENU sheet, fully visible 5-cell occasion grid, and the shared overlay/focus contract.
+
+> **Draft note (2026-12-19, HD-040):** a 320×568 / 390×844 audit found the current mobile claim above is not yet met — the header clips `[CFG]`/`[OUT]` at 320px, only the bottom nav honours `env(safe-area-inset-*)`, touch targets drop to 8px, and full-screen overlays have no scroll lock/focus trap/safe area. The above checklist item is the target; `HD-040` in `docs/ROADMAP_AND_BACKLOG.md` and the linked plan track the remediation and will replace this note once implemented.

@@ -334,7 +334,7 @@
 
   <rect x="243" y="720" width="193" height="72" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
   <text x="253" y="736" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D">system/*.db (WAL)</text>
-  <text x="253" y="752" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">users.db (auth, CAS)</text>
+  <text x="253" y="752" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">users.db (auth, TCC credits)</text>
   <text x="253" y="766" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">jobs.db (leases, pools)</text>
   <text x="253" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">cloudflared/ creds</text>
 
@@ -342,7 +342,7 @@
   <text x="446" y="736" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D">users/&lt;slug&gt;/</text>
   <text x="446" y="752" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">wardrobe.db (LRU &lt;= 16)</text>
   <text x="446" y="766" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#4A505C">config.json · BYOK</text>
-  <text x="446" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">lookbooks &amp; state JSON</text>
+  <text x="446" y="780" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="400" fill="#616875">config · seed · media</text>
 
   <rect x="628" y="720" width="192" height="72" fill="#F3F4F0" stroke="#C6C9C2" stroke-width="1" />
   <text x="638" y="736" font-family="&#39;IBM Plex Mono&#39;, &#39;SFMono-Regular&#39;, ui-monospace, Menlo, Consolas, &#39;Liberation Mono&#39;, monospace" font-size="8.5" font-weight="700" fill="#090A0D">cache/ &amp; logs/</text>

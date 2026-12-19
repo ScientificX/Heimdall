@@ -85,10 +85,11 @@ Heimdall is a self-hosted, multi-tenant wardrobe operating system that pairs a *
 | **100-Pt OKLCH Engine & Style Packs** | Scores outfits across perceptual OKLCH contrast (`ΔL`, `ΔE`), pattern scale, 3-slice commute weather (morning, heated indoor office, evening return), silhouette/collar physics, rotation freshness, and learned garment affinity. Polymorphic [`style-packs.ts`](src/lib/styling/style-packs.ts) supports **`menswear`**, **`womenswear`**, and **`unisex`** closets (including 1-piece `dress_jumpsuit`, `skirt`, monochrome texture bonuses, and sleeveless layering). |
 | **Spotlight 75-Look Deck & Per-Lane Calibration** | Switch between curated **Top-5** picks and a **75-look interactive deck** with visual slot swaps, garment pinning, vibe filtering, shortlist comparisons, and browser History API URL state. Decoupled **30-second Bradley-Terry A/B duels** tune four independent style lanes (`office_smart`, `sharp_tailoring`, `evening_drinks`, `casual_weekend`) plus `high_low_audit`, with transactional per-lane rollback. |
 | **CPU-Only Photo Enrichment Sidecar** | FastAPI CV worker ([`services/enrichment-worker/`](services/enrichment-worker/app.py)) converts bulk ZIPs or single uploads into EXIF-normalized `3×3` contact sheets, generates `800×960` transparent WebP studio cutouts via `rembg` (`isnet-general-use` ONNX with automatic idle model unload + OKLab border matte fallback), extracts 3-cluster OKLCH swatches, feeds the VLM tagger + **Vision Re-Tag Queue**, and presents an interactive Review Grid before SQLite commit. |
-| **Starter Triptych Baker & Dual-Engine Lookbooks** | New closets unlock full-body lookbooks in batches of 3 via Submodular MMU selection, `1920×1080` 3-Column Visual Recipe sheets, and a 3-tier CV seam slicer (`720×1280` WebP) governed by an atomic SQLite CAS quota ledger (`1` credit = `3` lookbooks, auto-refunded on failure). Renders route via **`CLIProxyAPI`**, live **`gemini_direct`** failover, personal **BYOK** keys, or the zero-cost **Antigravity Bridge** file-drop pipeline. |
+| **Starter Triptych Baker & Dual-Engine Lookbooks** | New closets unlock full-body lookbooks in batches of 3 via Submodular MMU selection, card-first direct garment references at `2K` (with per-panel fallback boards), and a 3-tier CV seam slicer (`720×1280` WebP) governed by an idempotent TCC render-credit ledger (`users.db:render_credit_reservations`, commit proof in `wardrobe.db:committed_reservations`, `1` credit = `3` lookbooks, crash-safe settlement). Bake-queue 3-up packing prefers homogeneous `office_smart` / `sharp_tailoring` / `zero_iron_rush` trios before cross-mode leftovers (evening and daylight are never mixed). Renders route via **`CLIProxyAPI`**, live **`gemini_direct`** failover, personal **BYOK** keys, or the zero-cost **Antigravity Bridge** file-drop pipeline. Every render-complete notification now offers **View all N rendered**, opening a portal-independent **Just Rendered** view ([`JustRenderedView.tsx`](src/components/ui/JustRenderedView.tsx)) backed by `GET /api/jobs/[id]/rendered`. |
+| **Nightly Scheduler & 06:00 Pre-Render (HD-001 / HD-038)** | A single in-process 60 s scheduler (started by `src/instrumentation.ts` / `GET /api/state`) checks each tenant's local time against `integrations.nightlyPreRenderTime` and atomically claims the day in `users.db:nightly_scheduler_state`. Under the credit-based `dailyAutoRenderCap` (`render_usage.shared_count`) and policy gates, it scores the top unphotographed look for `office_smart`, `sharp_tailoring`, and `zero_iron_rush`; an eligible gateway trio is staged into `bake_queue` and dispatched as one 3-up `bake_queue.flush` (1 credit for 3 looks), while ineligible, partial, or Antigravity runs use the existing async `direct_render_outfit` singles. Every run emits correlated `scheduler.nightly_render` events with `traceId`; Settings exposes the time field and last successful run. |
 | **5-Day Planner, Trip Packer & Laundry Hub** | Builds non-repeating 5-day weather rotations, compiles minimal carry-on trip capsules, diagnoses "orphan" wardrobe bottlenecks, tracks realized/projected Cost-Per-Wear (`CPW`), previews prospective purchases, and automates timed `airing_rest` / `hang_drying` transitions from per-category care budgets. |
 | **Tactile Graphic Realism UI & 4-Tier Loader** | Designed around [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md): `0px` orthogonal corners, `0ms` mechanical state snaps, Archival Xerox Light default + Anodized Dark mode, stamped chrome cap rails, Tyvek cutouts, and a 4-tier loader system ([`HeimdallLoader.tsx`](src/components/ui/HeimdallLoader.tsx): `HeimdallBootChassis`, `HeimdallSyncRail`, `HeimdallModuleLoader`, `HeimdallFrameScanner`, and bottom-right `CompletionTicket` dock). |
-| **Multi-Tenant Security, R2 `MediaStore` & Telemetry** | Fail-closed `runWithTenant` isolation (`__legacy__` fallback removed), invite-only auth (`/login`, `/invite/[code]`, `/admin`) with `scryptSync`, `HttpOnly`/`Secure` cookies, strict `/api/media` allowlist & magic-byte validation, non-root container + default-deny `.dockerignore`, prompt-hardened zero-shell Antigravity ingestion ([`antigravity-security.ts`](src/lib/antigravity/security.ts), [`save-baked-lookbook.mjs`](scripts/runtime/save-baked-lookbook.mjs)), private R2 [`R2MediaStore`](src/lib/core/media-store.ts) (`128 MB` RAM LRU + disk cache), `tr_*` trace IDs, scrubbed daily JSONL, and optional OpenSearch shipping. |
+| **Multi-Tenant Security, R2 `MediaStore` & Telemetry** | Fail-closed `runWithTenant` isolation (`__legacy__` fallback removed), invite-only auth (`/login`, `/invite/[code]`, `/admin`) with `scryptSync`, `HttpOnly`/`Secure` cookies, strict `/api/media` allowlist & magic-byte validation, non-root container + default-deny `.dockerignore`, prompt-hardened zero-shell Antigravity ingestion ([`security.ts`](src/lib/antigravity/security.ts), [`save-baked-lookbook.mjs`](scripts/runtime/save-baked-lookbook.mjs)), private R2 [`R2MediaStore`](src/lib/core/media-store.ts) (`128 MB` RAM LRU + disk cache), `tr_*` trace IDs, scrubbed daily JSONL, and optional OpenSearch shipping. |
 
 ---
 
@@ -132,6 +133,8 @@ npm run dev
 # Open http://localhost:3000
 ```
 
+> **Tenant initialization:** Heimdall is fail-closed multi-tenant and has no blank-slate signup or setup endpoint: a fresh checkout with an empty `./data` has no user accounts and authenticated requests return `401`. Local development needs an initialized `./data/system/users.db` and tenant directory — hydrate one from R2, or migrate existing pre-v2.2 `./data` with `node scripts/migrations/migrate-to-multiuser.mjs --data-dir ./data --skip-r2-sync --admin-password <at-least-8-chars>`. Never run that migration against an R2-backed deployment without `--skip-r2-sync`.
+
 To test the production bundle locally:
 
 ```bash
@@ -159,6 +162,8 @@ docker compose up -d --build
 ```
 
 The container sets `DOCKER_BUILD=1` at build time (enabling Next.js `standalone` output) and `DOCKER_CONTAINER=1` at runtime (automatically routing `127.0.0.1` / `localhost` gateway and OpenSearch targets to `host.docker.internal`).
+
+The worker also mounts `./data/system:/app/config:ro` for its system-level configuration; tenant data stays in `./data/users/<slug>/`, and tenant BYOK keys live in that tenant's `secrets.local.json`.
 
 ### 3. Mobile PWA ("Add to Home Screen")
 
@@ -206,8 +211,8 @@ Runtime behavior and credentials are stored in structured JSON and SQLite files 
 
 - **`./data/system/global_config.json`**: Instance-wide `mediaStore` (`r2` / `local`), auth rate limits & session TTL, `enrichment` worker URL & ONNX idle unload timeout, feature policies, OpenSearch shipper settings, and shared `imageGen` gateway defaults.
 - **`./data/system/secrets.local.json`**: Server secrets (`sessionSecret`, R2 credentials, `cliProxyApiKey`, `geminiApiKey`, OpenSearch auth). Structured logging ([`src/lib/observability/logger.ts`](src/lib/observability/logger.ts)) scrubs matching secret values before persistence or shipping.
-- **`./data/system/users.db`**: Multi-tenant user accounts, active sessions, single-use invite tokens, and atomic CAS render quota ledger.
-- **`./data/users/<slug>/`**: Isolated per-user `wardrobe.db`, `config.json`, `seed_catalog.json`, `bake_queue.json`, `enrichment_jobs.json`, `retag_queue.json`, `antigravity_jobs.json`, and local media/cache directories.
+- **`./data/system/users.db`**: Multi-tenant user accounts, active sessions, single-use invite tokens, the render-credit TCC ledger (`render_credit_reservations` + `render_usage`), and the nightly scheduler's per-user local-date claim/status (`nightly_scheduler_state`).
+- **`./data/users/<slug>/`**: Isolated per-user `wardrobe.db` (including `bake_queue`, `enrichment_batches`, `retag_queue`, `committed_reservations`), `config.json`, optional tenant `secrets.local.json` (BYOK keys), `seed_catalog.json`, and local media/cache directories. Legacy JSON queue files are read once during migration and renamed `*.migrated`; a pre-HD-038 `scheduler_state.json` is imported into `users.db` and similarly renamed `scheduler_state.json.migrated`.
 
 <details>
 <summary><strong>Repository Layout</strong> (click to expand)</summary>
@@ -242,8 +247,8 @@ heimdall/
 │   │   └── e2e/                    # parity, multitenant, enrichment & triptych suites
 │   └── git-hooks/pre-push
 └── src/
-    ├── middleware.ts               # Session & Cloudflare Access edge gate
-    ├── instrumentation.ts          # Node boot -> jobs/bootstrap (scheduler + handlers)
+    ├── middleware.ts               # Page-only session-cookie gate (API auth lives in route handlers)
+    ├── instrumentation.ts          # Node boot -> jobs/bootstrap (queue handlers + 60s night scheduler)
     ├── app/
     │   ├── layout.tsx              # PWA metadata, Google Fonts <link>, light-default theme init
     │   ├── loading.tsx             # App Router Suspense fallback -> HeimdallBootChassis
@@ -251,32 +256,31 @@ heimdall/
     │   ├── admin/page.tsx          # Multi-tenant admin governance & invite minting console
     │   ├── login/page.tsx          # Session sign-in gate
     │   ├── invite/[code]/page.tsx  # Single-use tenant onboarding & style-pack selector
-    │   └── api/                    # 17 route handlers (state, actions, auth, admin, enrichment,
-    │                               # triptych, media, upload, profile/photo, logs)
+    │   └── api/                    # 18 route handlers (state, actions, auth, admin, enrichment,
+    │                               # triptych, media, upload, profile/photo, logs, jobs, rendered)
     ├── styles/{globals,tokens}.css # Design tokens & Tailwind entry
     ├── types/                      # Type-only domain contracts (barrel index.ts)
     ├── shared/                     # Isomorphic pure TS (color-oklch, url-router, taste-lanes, media-url, ...)
     ├── hooks/                      # Client hooks (useAtelierRouter, useJobsPoller)
     ├── components/{ui,today,planner,laundry,closet,queues,taste,settings,admin}/  # Client views by domain
-    └── lib/{core,db,observability,styling,lookbook,antigravity,enrichment,jobs}/ # Server/domain only; acyclic
+    └── lib/{core,db,observability,styling,lookbook,antigravity,enrichment,jobs,actions}/ # Server/domain only; acyclic
 ```
 
 </details>
 
 ### Verification Scripts
 
-Run the verification suite against isolated temporary state without touching live `./data/`:
+The automated unit, API, and invariant suites use isolated temporary state and never touch live `./data/`:
 
 ```bash
-npx tsc --noEmit                                # TypeScript strict check
-node scripts/verify/style-packs.mjs             # Polymorphic menswear/womenswear/unisex physics
-node scripts/verify/antigravity-security.mjs    # Prompt sanitization & zero-shell lookbook saver
-node scripts/verify/e2e/parity.mjs                  # Zero-deviation Top-75 ranking parity
-node scripts/verify/e2e/multitenant.mjs             # Auth, tenant isolation, R2/local MediaStore & ETag
-node scripts/verify/e2e/enrichment.mjs              # Onboarding enrichment & VLM tagging pipeline
-node scripts/verify/e2e/triptych.mjs                # Submodular triptych selector, slicer & CAS credits
+npm run typecheck                                # TypeScript strict check (includes .tsx)
+npm test                                         # node:test unit/API/invariant suites
+npm run test:verify                              # style-pack, antigravity-security & job-queue checks
+npm run test:all                                 # full Node verification gate
 DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/tests/test_worker.py
 ```
+
+The live `./data`-backed E2E suites in `scripts/verify/e2e/` (`parity.mjs`, `multitenant.mjs`, `enrichment.mjs`, `triptych.mjs`) are separate from those isolated gates: they read local state, require a production build for the server-backed cases, and the last two need the Python worker environment. See [AGENTS.md](AGENTS.md#4-development--verification-commands) for the exact commands and prerequisites.
 
 ---
 
@@ -289,7 +293,7 @@ DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichme
 | [Low-Level Design (`LLD`)](docs/LOW_LEVEL_DESIGN.md) | Domain class diagrams, SQLite schema, laundry state machine, exact OKLCH scoring math, and REST API reference. |
 | [Photo Enrichment & Multi-User Plan](docs/MULTI_USER_AND_ENRICHMENT_PLAN.md) | Architecture blueprint for the ONNX enrichment sidecar, triptych baker, R2 `MediaStore`, and multi-tenant isolation. |
 | [Production VPS Runbook](docs/VPS_DEPLOYMENT.md) | Zero-`.env` 4 GB VPS bootstrap, Cloudflare Tunnel + Edge Rulesets, `CLIProxyAPI`, and R2 backup/restore runbook. |
-| [Roadmap & Engineering Backlog](docs/ROADMAP_AND_BACKLOG.md) | Delivered milestones (`v1.0`–`v2.2`) and prioritized forward engineering backlog (`HD-001`–`HD-029`). |
+| [Roadmap & Engineering Backlog](docs/ROADMAP_AND_BACKLOG.md) | Delivered milestones (`v1.0`–`v2.2`) and prioritized forward engineering backlog (`HD-001`–`HD-037`). |
 | [Engineering & Agent Guide](AGENTS.md) | Runtime architecture invariants, security guardrails, UI rules, and verification commands. |
-| [Codebase Audit & Findings](findings.md) | Comprehensive engineering audit across web app, CV worker, and IaC with tracked fixes. |
+| [Codebase Audit & Findings](findings.md) | Local-only (gitignored) engineering audit across web app, CV worker, and IaC with tracked fixes. |
 | [Shared OpenSearch Setup Guide](infra/opensearch/README.md) | Standalone single-node OpenSearch `2.18.0` + Dashboards setup and index template bootstrap. |

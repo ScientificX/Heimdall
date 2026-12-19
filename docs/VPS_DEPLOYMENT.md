@@ -1,6 +1,6 @@
 # Heimdall Production VPS Deployment Runbook (`heimdall.toesk.uk`)
 
-This runbook deploys multi-tenant Heimdall (`v2.0` / Phase 4) to a **4 GB RAM Linux VPS** exposed publicly at **`https://heimdall.toesk.uk`** via **Cloudflare Tunnel (`cloudflared`)**, backed by private **Cloudflare R2 (`r2:heimdall`)** and **`CLIProxyAPI`** (with live **`gemini_direct`** failover).
+This runbook deploys multi-tenant Heimdall (`v2.2`) to a **4 GB RAM Linux VPS** exposed publicly at **`https://heimdall.toesk.uk`** via **Cloudflare Tunnel (`cloudflared`)**, backed by private **Cloudflare R2 (`r2:heimdall`)** and **`CLIProxyAPI`** (with live **`gemini_direct`** failover).
 
 ## 1. Core Architectural Guarantees
 
@@ -17,7 +17,7 @@ This runbook deploys multi-tenant Heimdall (`v2.0` / Phase 4) to a **4 GB RAM Li
 
 4. **Shared Image / VLM Gateway (`CLIProxyAPI` + `gemini_direct` Failover):**
    - Primary (`global_config.json -> integrations.imageGen.provider = "cli_proxy_api"`): reaches host `CLIProxyAPI` via `http://host.docker.internal:8317` using `cliProxyApiKey` from `secrets.local.json`.
-   - Built-in Runtime Failover (`"gemini_direct"`): flip **Shared Image Provider** to `gemini_direct` in `/admin` (or edit `global_config.json`) to talk directly to `https://generativelanguage.googleapis.com` using `geminiApiKey` — **zero container rebuild or restart required**. Invited users can also supply personal BYOK keys in **Settings** (`policies.allowUserByok: true`) while shared usage is governed by the atomic SQLite CAS quota ledger (`users.daily_render_quota`).
+   - Built-in Runtime Failover (`"gemini_direct"`): flip **Shared Image Provider** to `gemini_direct` in `/admin` (or edit `global_config.json`) to talk directly to `https://generativelanguage.googleapis.com` using `geminiApiKey` — **zero container rebuild or restart required**. Invited users can also supply personal BYOK keys in **Settings** (`policies.allowUserByok: true`) while shared usage is governed by the idempotent TCC render-credit ledger in `users.db:render_credit_reservations` and `render_usage` counters (`users.daily_render_quota`).
 
 ---
 
@@ -29,15 +29,21 @@ This runbook deploys multi-tenant Heimdall (`v2.0` / Phase 4) to a **4 GB RAM Li
 │   ├── global_config.json                   # Seeded from infra/templates/global_config.prod.json
 │   ├── secrets.local.json                   # chmod 600 — sessionSecret, R2 keys, cliProxyApiKey, optional geminiApiKey
 │   ├── users.db                             # Hydrated from r2:heimdall/live/system/users.db (WAL mode)
-│   └── cloudflared/                         # chown -R 65532:65532, chmod 700 (distroless cloudflared nonroot UID)
-│       ├── config.yml                       # chmod 644 — seeded from infra/templates/cloudflared.config.example.yml
-│       └── credentials.json                 # chmod 600 — Cloudflare Tunnel credentials file
+│   ├── jobs.db                              # Hydrated from r2:heimdall/live/system/jobs.db (WAL mode; jobs + refund_state)
+│   └── cloudflared/                         # chown -R $USER:65532, chmod 750 (distroless cloudflared nonroot UID)
+│       ├── config.yml                       # chmod 640 — seeded from infra/templates/cloudflared.config.example.yml
+│       └── credentials.json                 # chmod 640 — Cloudflare Tunnel credentials file
 ├── users/
 │   └── magio/                               # Hydrated from r2:heimdall/live/users/magio/{db,state}/ (<2 MB)
-│       ├── wardrobe.db                      # WAL mode
-│       └── config.json, seed_catalog.json, bake_queue.json, enrichment_jobs.json, triptych_jobs.json
+│       ├── wardrobe.db                      # WAL mode; bake_queue, enrichment_batches, enrichment_draft_items,
+│       │                                    #   retag_queue, retag_queue_meta, committed_reservations
+│       ├── config.json                      # Tenant settings and taste profile
+│       ├── secrets.local.json               # Optional tenant BYOK secrets (chmod 600)
+│       └── seed_catalog.json                # Tenant catalog snapshot; legacy *.json queues migrate once to *.migrated
 ├── cache/
-│   └── media/                               # Populated lazily on demand from private R2 bucket `heimdall`
+│   ├── media/                               # Populated lazily on demand from private R2 bucket `heimdall`
+│   ├── uploads/                             # Transient upload job spool (cleaned by the job scheduler)
+│   └── jobs/                                # Transient render/triptych job spool (cleaned by the job scheduler)
 ├── models/
 │   └── isnet-general-use.onnx               # Pre-warmed once (~170 MB) so internal-only worker never needs internet
 └── logs/                                    # Structured JSONL app logs (14-day retention)
@@ -247,7 +253,7 @@ chmod 640 /opt/heimdall/data/system/cloudflared/config.yml \
 ```bash
 cd /opt/heimdall
 
-# Pulls users.db + magio/wardrobe.db + state JSONs (<2 MB) while preserving your VPS global_config.json!
+# Pulls users.db + magio/wardrobe.db + tenant state files (<2 MB) while preserving your VPS global_config.json!
 ./scripts/ops/hydrate-state-from-r2.sh --yes
 
 # Pre-download isnet-general-use.onnx (~170 MB) once onto the host bind-mount
@@ -296,7 +302,7 @@ Wants=network-online.target
 Type=oneshot
 User=${USER}
 WorkingDirectory=/opt/heimdall
-ExecStart=/opt/heimdall/scripts/sync-state-to-r2.sh --daily
+ExecStart=/opt/heimdall/scripts/ops/sync-state-to-r2.sh --daily
 EOF
 
 sudo tee /etc/systemd/system/heimdall-r2-sync.timer >/dev/null <<'EOF'

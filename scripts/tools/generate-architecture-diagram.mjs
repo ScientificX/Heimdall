@@ -644,7 +644,7 @@ function renderSvg(t) {
 
   <rect x="243" y="720" width="193" height="72" fill="${t.panel}" stroke="${t.borderGrid}" stroke-width="1" />
   ${textEl({ x: 253, y: 736, text: "system/*.db (WAL)", font: FONT_MONO, size: 8.5, weight: "700", fill: t.inkPrimary })}
-  ${textEl({ x: 253, y: 752, text: "users.db (auth, CAS)", font: FONT_MONO, size: 8.5, fill: t.inkSecondary })}
+  ${textEl({ x: 253, y: 752, text: "users.db (auth, TCC credits)", font: FONT_MONO, size: 8.5, fill: t.inkSecondary })}
   ${textEl({ x: 253, y: 766, text: "jobs.db (leases, pools)", font: FONT_MONO, size: 8.5, fill: t.inkSecondary })}
   ${textEl({ x: 253, y: 780, text: "cloudflared/ creds", font: FONT_MONO, size: 8.5, fill: t.inkMuted })}
 
@@ -652,7 +652,7 @@ function renderSvg(t) {
   ${textEl({ x: 446, y: 736, text: "users/<slug>/", font: FONT_MONO, size: 8.5, weight: "700", fill: t.inkPrimary })}
   ${textEl({ x: 446, y: 752, text: "wardrobe.db (LRU <= 16)", font: FONT_MONO, size: 8.5, fill: t.inkSecondary })}
   ${textEl({ x: 446, y: 766, text: "config.json · BYOK", font: FONT_MONO, size: 8.5, fill: t.inkSecondary })}
-  ${textEl({ x: 446, y: 780, text: "lookbooks & state JSON", font: FONT_MONO, size: 8.5, fill: t.inkMuted })}
+  ${textEl({ x: 446, y: 780, text: "config · seed · media", font: FONT_MONO, size: 8.5, fill: t.inkMuted })}
 
   <rect x="628" y="720" width="192" height="72" fill="${t.panel}" stroke="${t.borderGrid}" stroke-width="1" />
   ${textEl({ x: 638, y: 736, text: "cache/ & logs/", font: FONT_MONO, size: 8.5, weight: "700", fill: t.inkPrimary })}

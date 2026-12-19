@@ -6,7 +6,7 @@ This document specifies Heimdall's TypeScript domain models, SQLite relational s
 
 ## 1. Codebase Module Map & Layer Dependencies
 
-Heimdall is organized in runtime layers: **type-only** contracts (`src/types/**`), **pure isomorphic helpers** (`src/shared/**`), **server/domain modules** (`src/lib/{core,db,observability,styling,lookbook,antigravity,enrichment,jobs}/`, acyclic), **client hooks** (`src/hooks/**`), **domain-grouped UI** (`src/components/{ui,today,planner,laundry,closet,queues,taste,settings,admin}/**`), and the App Router (`src/app/**`). Styles live in `src/styles/{globals,tokens}.css`. Boundaries are enforced by `tests/invariants/architecture-boundaries.test.ts`; imports inside `src/{lib,shared,types}` are relative, everywhere else uses `@/…`.
+Heimdall is organized in runtime layers: **type-only** contracts (`src/types/**`), **pure isomorphic helpers** (`src/shared/**`), **server/domain modules** (`src/lib/{core,db,observability,styling,lookbook,antigravity,enrichment,jobs,actions}/`, acyclic), **client hooks** (`src/hooks/**`), **domain-grouped UI** (`src/components/{ui,today,planner,laundry,closet,queues,taste,settings,admin}/**`), and the App Router (`src/app/**`). Styles live in `src/styles/{globals,tokens}.css`. Boundaries are enforced by `tests/invariants/architecture-boundaries.test.ts`; imports inside `src/{lib,shared,types}` are relative, everywhere else uses `@/…`.
 
 ```mermaid
 flowchart TD
@@ -14,7 +14,7 @@ flowchart TD
     page["src/app/page.tsx"]
     router["src/shared/url-router.ts"]
     oklchClient["src/shared/color-oklch.ts"]
-    comps["src/components/* (11 Feature Views)"]
+    comps["src/components/* (domain-grouped views)"]
   end
 
   subgraph API["Next.js App Router APIs"]
@@ -36,8 +36,9 @@ flowchart TD
   end
 
   subgraph Infra["Persistence, Config & Telemetry"]
-    db["src/lib/db/index.ts (node:sqlite WAL)"]
+    db["src/lib/db/{schema,pool,repositories}.ts (node:sqlite WAL)"]
     cfg["src/lib/core/config.ts (Zod + secrets)"]
+    auth["src/lib/core/{auth,tenant-context}.ts"]
     logger["src/lib/observability/logger.ts (JSONL + redaction)"]
     osSink["src/lib/observability/opensearch-sink.ts"]
   end
@@ -63,6 +64,10 @@ flowchart TD
   rLogs --> osSink
   rUpload --> db
   rMedia --> cfg
+  rState --> auth
+  rActions --> auth
+  rUpload --> auth
+  rMedia --> auth
 
   engine --> db
   engine --> calibrator
@@ -87,21 +92,25 @@ flowchart TD
 | Layer | File Path | LOC | Primary Responsibility |
 | :--- | :--- | :---: | :--- |
 | **Shared Types** | `src/types/*` (`index.ts` barrel) | — | Type-only domain contracts, API payloads, taste calibration & observability interfaces. |
-| **Config & Secrets** | `src/lib/core/config.ts` | 461 | Zod validation (`AppConfigSchema`), deep lane merging (`mergeTasteProfile`), `mtimeMs` cache, secret helpers (`./data/secrets.local.json`). |
-| **Persistence** | `src/lib/db/index.ts` | 1025 | `node:sqlite` WAL initialization, `seed_catalog.json` auto-sync, timed laundry advances, cache revision counter, transactional calibration deltas & lane resets. |
-| **Styling Engine** | `src/lib/styling/engine.ts` | 1657 | OKLCH math, visual twins, hard vetoes, 6-factor scorer, two-pass `generateRankedOutfits`, `solveFiveDayWeek`, `packTripCapsule`, purchase sim, orphan/CPW report. |
+| **Config & Secrets** | `src/lib/core/config.ts`, `config-schemas.ts` | 553 + 594 | Zod validation (`AppConfigSchema`), deep lane merging (`mergeTasteProfile`), `mtimeMs` cache, secret helpers (`./data/system/secrets.local.json` and per-tenant `secrets.local.json`). |
+| **Persistence** | `src/lib/db/*.ts` (incl. `migrations/legacy.ts`) | 2,497 | `node:sqlite` WAL initialization/schema, tenant pool/context, repositories, `seed_catalog.json` auto-sync, timed laundry advances, cache revision counter, transactional calibration deltas & lane resets. |
+| **Styling Engine** | `src/lib/styling/engine.ts` | 1,562 | OKLCH math, visual twins, hard vetoes, 6-factor scorer, two-pass `generateRankedOutfits`, `solveFiveDayWeek`, `packTripCapsule`, purchase sim, orphan/CPW report. |
 | **Taste Lanes** | `src/shared/taste-lanes.ts` | 106 | Constants & mapping helpers (`resolveStyleLane`, `bucketToCalibrationLane`, `isLaneCalibrated`, `isAnyTasteCalibrated`). |
-| **Taste Calibrator** | `src/lib/styling/taste-calibrator.ts` | 1253 | 5-axis feature extraction, 5 formality buckets, per-lane eligibility filters, archive priors/penalties, duel scheduler, Bradley-Terry weight solver. |
-| **Weather** | `src/lib/styling/weather.ts` | 187 | Open-Meteo 5-day hourly fetcher, 15-min cache, 3.5s abort timeout, commute slice aggregation, Dublin deterministic fallback. |
-| **Live Imgen** | `src/lib/lookbook/generator.ts` | 722 | Gemini Direct SDK & CLIProxyAPI (`gemini_v1beta` / `openai_chat`) gateway probes, daily cap enforcement, multi-shape base64 payload extractor. |
-| **Bake Queue** | `src/lib/lookbook/bake-queue.ts` | 112 | Persistent FIFO/FILO render queue in `./data/bake_queue.json`, prompt builder & deduplication by `signatureHash`. |
-| **AG Bridge** | `src/lib/antigravity/bridge.ts` | 951 | `ConversationService` Connect RPC client, worker prompt templating, subagent-aware polling, zero-network file-drop auto-ingestion. |
-| **Logger** | `src/lib/observability/logger.ts` | 336 | `traceId`/`eventId` synthesis, recursive secret/base64 redaction, 10 MB daily JSONL writer, hourly retention pruner, local search/stats. |
-| **OpenSearch Sink** | `src/lib/observability/opensearch-sink.ts` | 657 | Async ring buffer (`<= 500`), `_bulk` NDJSON shipper (`_id = eventId`), circuit breaker, template installer (`replicas: 0`), idempotent backfill, DSL search + aggs. |
+| **Taste Calibrator** | `src/lib/styling/taste-calibrator.ts` | 1,313 | 5-axis feature extraction, 5 formality buckets, per-lane eligibility filters, archive priors/penalties, duel scheduler, Bradley-Terry weight solver. |
+| **Weather** | `src/lib/styling/weather.ts` | 256 | Open-Meteo 5-day hourly fetcher, 15-min cache, 3.5s abort timeout, commute slice aggregation, Dublin deterministic fallback. |
+| **Nightly Scheduler** | `src/lib/scheduler.ts` | — | Single process-wide 60 s tick (globalThis timer, tenant-timezone due check), atomic `users.db:nightly_scheduler_state` claim, shared-credit cap gates, 3-up `bake_queue.flush` packing for the three primary workday modes with `direct_render_outfit` single fallback, correlated `scheduler.nightly_render` logs. |
+| **Live Imgen** | `src/lib/lookbook/generator.ts` | 1,538 | Gemini Direct SDK & CLIProxyAPI (`gemini_v1beta` / `openai_chat`) gateway probes, daily cap enforcement, multi-shape base64 payload extractor. |
+| **Prompt Builder** | `src/lib/lookbook/prompts.ts` | 521 | Unified single/triptych lookbook prompt builder: rotating backdrops, card-first garment refs, cached weather nudge, prompt-length budget. |
+| **Bake Queue** | `src/lib/lookbook/bake-queue.ts` | 206 | Per-tenant SQLite queue in `users/<slug>/wardrobe.db:bake_queue` (legacy `bake_queue.json` is read once by `migrateLegacyBakeQueueIfNeeded()` and renamed `.migrated`); newest-first (`queued_at DESC, rowid DESC`), dedupe by `signatureHash`, prompts built via `prompts.ts`. |
+| **Action Dispatch** | `src/lib/actions/*.ts` | — | Domain-grouped `/api/actions` dispatch for wardrobe, bake/render, settings, taste, and lookbooks, plus shared context/response helpers. |
+| **Job Queue** | `src/lib/jobs/queue.ts`, `handlers*.ts`, `src/shared/job-status.ts` | 5,149 | Durable SQLite WAL scheduler (`system/jobs.db`): pools/leases, `waiting_external` reconciler, TCC credit settlement (`refund_state` + boot/5s sweeps), shared settled/in-flight predicates. |
+| **AG Bridge** | `src/lib/antigravity/bridge.ts` | 1,718 | `ConversationService` Connect RPC client, worker prompt templating, subagent-aware polling, zero-network file-drop auto-ingestion. |
+| **Logger** | `src/lib/observability/logger.ts` | 379 | `traceId`/`eventId` synthesis, recursive secret/base64 redaction, 10 MB daily JSONL writer, hourly retention pruner, local search/stats. |
+| **OpenSearch Sink** | `src/lib/observability/opensearch-sink.ts` | 680 | Async ring buffer (`<= 500`), `_bulk` NDJSON shipper (`_id = eventId`), circuit breaker, template installer (`replicas: 0`), idempotent backfill, DSL search + aggs. |
 | **Client OKLCH** | `src/shared/color-oklch.ts` + `src/components/closet/extract-garment-profile.ts` | — | Pure sRGB→OKLCH math & colour-family classifier; browser Canvas sampling, outer-7% studio background masking, 3-cluster OKLab k-means live in the closet component helper. |
 | **URL Router** | `src/shared/url-router.ts` + `src/hooks/useAtelierRouter.ts` | — | Bidirectional URL query parser/serializer plus the `History` API (`pushState`/`replaceState`/`popstate`) hook (`useAtelierRouter`). |
-| **API Routes** | `src/app/api/**/route.ts` | — | 17 Next.js route handlers (state, actions, auth, admin, enrichment, triptych, media, upload, profile/photo, logs, jobs). |
-| **Client Views** | `src/app/**/*.tsx`, `src/components/**/*.tsx` | — | Layout shell, `page.tsx` SPA coordinator, 17 domain-grouped components/modals, and `src/hooks/**`. |
+| **API Routes** | `src/app/api/**/route.ts` | — | 18 Next.js route handlers (state, actions, auth, admin, enrichment, triptych, media, upload, profile/photo, logs, jobs, and the `jobs/[id]/rendered` manifest). |
+| **Client Views** | `src/app/**/*.tsx`, `src/components/**/*.tsx` | — | Layout shell, `page.tsx` SPA coordinator, 21 domain-grouped components/modals, and `src/hooks/**`. |
 
 ---
 
@@ -337,9 +346,11 @@ classDiagram
 
 ## 3. Persistence Layer: SQLite Schema & Flat File Contracts
 
-### 3.1 SQLite Entity-Relationship Diagram (`./data/wardrobe.db`)
+### 3.1 SQLite Entity-Relationship Diagram (`./data/users/<slug>/wardrobe.db`)
 
-`src/lib/db/index.ts` opens `./data/wardrobe.db` using Node 22 built-in `DatabaseSync` with `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = NORMAL`. Schema migrations run idempotently on connection initialization (e.g., `ALTER TABLE taste_calibrations ADD COLUMN lane TEXT NOT NULL DEFAULT 'all'`).
+`src/lib/db/pool.ts` opens the active tenant's `./data/users/<slug>/wardrobe.db` using Node 22 built-in `DatabaseSync` with `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = NORMAL`. `src/lib/db/schema.ts` initializes the schema idempotently (including the `committed_reservations` credit-commit proof), and `src/lib/db/migrations/legacy.ts` performs one-time legacy JSON queue imports before those files are renamed `*.migrated`. `src/lib/db/index.ts` is the public re-export barrel; helpers live in `src/lib/db/repositories.ts`.
+
+This ER diagram covers only the tenant `wardrobe.db`. The `users.db:render_credit_reservations` TCC ledger, the `jobs.db` credit-settlement columns and the full DDL for both new tables are specified in [§3.4](#34-render-credit-settlement-schema-hd-035).
 
 ```mermaid
 erDiagram
@@ -379,6 +390,11 @@ erDiagram
     TEXT title
     TEXT garment_ids_json
     TEXT created_at
+  }
+
+  committed_reservations {
+    TEXT reservation_key PK
+    INTEGER committed_at_ms
   }
 
   wear_logs {
@@ -438,9 +454,9 @@ erDiagram
   taste_calibrations }o--o| taste_calibration_affinity_deltas : "session_id & lane"
 ```
 
-#### Cache Invalidation & Transactional Integrity in `src/lib/db/index.ts`
-- **In-Process Read Caches & `dbRevision`**: `garmentsCache`, `lookbooksCache`, `affinityCache`, and `archivedCache` avoid repeated JSON parsing per request; every mutation calls `invalidateDbCache()`, incrementing `dbRevision` so API caches (`todaySolveCache`, `cachedWeekPlan`, `cachedAnalyticsReport`) miss cleanly on the next call.
-- **Non-Destructive Seed Hydration (`syncCatalogFromSeedIfChanged`)**: Checks `seed_catalog.json` `mtimeMs` on `getDb()`. Uses `INSERT OR IGNORE` for `garments` (never overwriting live `wears_since_wash`, `laundry_state`, `total_wears`, or custom price edits) and `INSERT OR REPLACE` for `lookbooks` inside a single `BEGIN ... COMMIT` transaction.
+#### Cache Invalidation & Transactional Integrity in `src/lib/db/{pool,repositories,seed}.ts`
+- **In-Process Read Caches & `dbRevision`**: `garmentsCache`, `lookbooksCache`, `affinityCache`, and `archivedCache` avoid repeated JSON parsing per request; every mutation calls `invalidateDbCache()`, incrementing `dbRevision` so API caches (`todaySolveCache`, `weekPlanCache`, `analyticsCache`) miss cleanly on the next call. `GET /api/state`'s `todaySolveCache`/`weekPlanCache` live on `globalThis` (with per-key in-flight promises, cleared by `clearHeimdallGlobals`) so concurrent cold requests compute one solve.
+- **Non-Destructive Seed Hydration (`syncCatalogFromSeedIfChanged`)**: Checks `seed_catalog.json` `mtimeMs` in `src/lib/db/seed.ts` on tenant DB open. Uses `INSERT OR IGNORE` for `garments` (never overwriting live `wears_since_wash`, `laundry_state`, `total_wears`, or custom price edits) and `INSERT OR REPLACE` for `lookbooks` inside a single `BEGIN ... COMMIT` transaction.
 - **Transactional Per-Lane Calibration Reset (`clearCalibrationDataForLane`)**: Queries `SUM(delta)` grouped by `pair_key` for that `lane` in `taste_calibration_affinity_deltas`, subtracts exact sums from `pairwise_affinity.score` (clamped to `[-3.0, +3.0]`), deletes near-zero rows (`ABS(score) < 0.005`), and removes that lane's rows from `taste_calibration_affinity_deltas` and `taste_calibrations`. `clearAllCalibrationData()` truncates all three tables atomically.
 
 ---
@@ -485,16 +501,113 @@ stateDiagram-v2
 
 ### 3.3 Flat File & SQLite Queue Contracts Under `./data/`
 
-- **`./data/system/jobs.db` (`src/lib/jobs/queue.ts`, SQLite WAL):** Durable multi-tenant execution queue (`jobs` table with partial unique active `idempotency_key` index and `waiting_external` poll index `idx_jobs_external_poll`). Supports bounded per-pool caps (`cv_sidecar` 1/1, `imgen_gateway` 2/1, `vlm_tagger` 2/1, `io_local` 2/1, `antigravity_rpc` 2/2), backpressure (`maxActivePerTenant: 10`, `maxActiveImportsPerTenant: 3`, `maxGlobalDepth: 100`, `maxSpoolMb: 1024`), 60s leases with 20s renewal, 5s server-side `waiting_external` reconciler (`reconcileDueExternalJobsOnce`), and priority tiers (`100` interactive uploads/rotates/slices, `90` live/direct renders, `80` commits/compositing, `50` batch imports/flushes/retags, `40` `retag.batch`, `20` `logs.*`).
-- **`./data/users/<slug>/wardrobe.db` staging tables (`src/lib/db/index.ts`):** `bake_queue`, `enrichment_batches`, `enrichment_draft_items`, `retag_queue`, and `retag_queue_meta` (migrated one-time to `.migrated` from legacy JSONs). Staging mutations never call `invalidateContextCaches()` / bump `getDbRevision()`.
+- **`./data/system/jobs.db` (`src/lib/jobs/queue.ts`, SQLite WAL):** Durable multi-tenant execution queue (`jobs` table with partial unique active `idempotency_key` index and `waiting_external` poll index `idx_jobs_external_poll`). Supports bounded per-pool caps (`cv_sidecar` 1/1, `imgen_gateway` 2/1, `vlm_tagger` 2/1, `io_local` 2/1, `antigravity_rpc` 2/2), backpressure (`maxActivePerTenant: 10`, `maxActiveImportsPerTenant: 3`, `maxGlobalDepth: 100`, `maxSpoolMb: 1024`), 60s leases with 20s renewal, 5s server-side `waiting_external` reconciler (`reconcileDueExternalJobsOnce`), and priority tiers (`100` interactive uploads/rotates/slices, `90` live/direct renders, `80` commits/compositing, `50` batch imports/flushes/retags, `40` `retag.batch`, `20` `logs.*`). **Credit settlement columns** (HD-035): `reservation_key`, `reservation_source`, `reservation_seq`, `refund_state` (`none | pending | done`), `refund_outcome` (`refunded | refunded_stale | confirmed | noop`), `refund_attempts`, `refund_error`, plus partial index `idx_jobs_refund_pending`. The failure/cancel terminal writer commits the outcome and `refund_state='pending'` in one statement; `settleJobCredit` confirms via the ledger/commit proof or refunds, while successful render handlers confirm the reservation in place. Boot sweeps (`reconcileOrphanedReservedCreditsOnce`) and boot/5s sweeps (`settlePendingRefundsOnce`) recover crashes. `src/shared/job-status.ts` (`isJobSettled`, `isJobInFlight`, `jobPhase`) governs waiters/pruning/background polling, while user-blocking gates remain status-only and `waitForJob` resolves only after settlement.
+- **`./data/system/users.db:render_credit_reservations` (`src/lib/core/auth.ts`, SQLite WAL):** TCC ledger keyed by `reservation_key` (`resv:<jobId>:<seq>`), with `user_id`, `user_slug`, `job_id`, `triplet_index`, `source` (`shared | byok`), `usage_date`, `status` (`reserved | committed | refunded`), and timestamps. `reserveRenderCreditByKey` atomically CAS-increments `render_usage` in the same transaction and is idempotent per key (a refunded key is dead); `confirmRenderCreditByKey`/`refundRenderCreditByKey` are one-shot, and refunds decrement `render_usage` only when `usage_date` is today UTC. `listReservedRenderCredits` feeds the boot orphan reconciler.
+- **`./data/system/users.db:nightly_scheduler_state` (`src/lib/core/nightly-scheduler-state.ts`, SQLite WAL):** one local-date claim/status row per `user_id` (`last_run_date`, `last_run_at`, `last_trace_id`, `last_outcome`, `last_dispatched`, `last_outcomes_json`, `updated_at`). The claim is a single conditional UPSERT; reads are private status/claim paths, not tenant wardrobe data (no FK, no `getDbRevision()` bump). A legacy `users/<slug>/scheduler_state.json` is imported once and renamed `.migrated`.
+- **`./data/users/<slug>/wardrobe.db` staging tables (`src/lib/db/schema.ts` DDL; `src/lib/db/repositories.ts` helpers):** `bake_queue`, `enrichment_batches`, `enrichment_draft_items`, `retag_queue`, `retag_queue_meta`, and `committed_reservations` (`reservation_key`, `committed_at_ms`; written inside the same transaction as a lookbook commit so crash settlement confirms rather than refunds an already-saved render). Enrichment/retag staging mutations never call `invalidateContextCaches()` / bump `getDbRevision()`; lookbook and bake-queue commits invalidate the tenant context cache as usual.
 
 | File | Writer Module | Reader Module(s) | Retention / Format Specification |
 | :--- | :--- | :--- | :--- |
-| `./data/system/global_config.json` & `config.json` | `src/lib/core/config.ts` | All server & API modules | Validated by Zod schemas; cached in memory keyed by `mtimeMs`; defaults created automatically if missing. |
-| `./data/secrets.local.json` & per-user `secrets.local.json` | `src/lib/core/config.ts` | `config.ts`, `lookbook-gen.ts`, `opensearch-sink.ts` | JSON map of `{ geminiApiKey, cliProxyApiKey, opensearchPassword, opensearchApiKey }`. Never returned by HTTP GET or persisted inside `jobs.db`. |
-| `./data/users/<slug>/seed_catalog.json` | `src/lib/db/index.ts` (`commitEnrichmentGarmentsAtomically`, `commitLookbooksAndDequeueBatch`) | `src/lib/db/index.ts` | Canonical `{ garments: Garment[], lookbooks: LookbookEntry[] }` snapshot written atomically via temp file + rename. |
-| `./data/cache/{uploads,jobs}/<jobId>/` | `upload`, `enrichment`, `retag-queue`, `triptych-baker` | `job-handlers.ts`, `job-queue.ts` | Disk-spooled multipart uploads and intermediate contact sheets bounded by `maxSpoolMb` (`1024 MB`); pruned immediately on stage handoff/terminal cleanup. |
+| `./data/system/global_config.json` & `./data/users/<slug>/config.json` | `src/lib/core/config.ts` | All server & API modules | Validated by Zod schemas (`GlobalConfigSchema` / `AppConfigSchema`); cached in memory keyed by `mtimeMs`; defaults created automatically if missing. |
+| `./data/system/secrets.local.json` & per-tenant `secrets.local.json` | `src/lib/core/config.ts` | `config.ts`, `src/lib/lookbook/generator.ts`, `src/lib/observability/opensearch-sink.ts` | JSON map of `{ geminiApiKey, cliProxyApiKey, opensearchPassword, opensearchApiKey }`. Never returned by HTTP GET or persisted inside `jobs.db`. |
+| `./data/users/<slug>/seed_catalog.json` | `src/lib/db/repositories.ts` (`commitEnrichmentGarmentsAtomically`, `commitLookbooksAndDequeueBatch`), `src/lib/db/seed.ts` | `src/lib/db/seed.ts` | Canonical `{ garments: Garment[], lookbooks: LookbookEntry[] }` snapshot written atomically via temp file + rename. |
+| `./data/system/users.db:nightly_scheduler_state` | `src/lib/core/nightly-scheduler-state.ts` | `src/lib/scheduler.ts` (`getNightlySchedulerStatus`, claim/finish) | One row per user; atomic conditional UPSERT claims tenant-local `YYYY-MM-DD`; guarded finish persists outcome/dispatched/per-mode outcomes. Legacy JSON is imported once and renamed `.migrated`; no R2 state-file allowlist. |
+| `./data/cache/{uploads,jobs}/<jobId>/` | `src/lib/jobs/handlers*.ts`, `src/lib/enrichment/jobs.ts`, `src/lib/lookbook/triptych-baker.ts` | `src/lib/jobs/handlers*.ts`, `src/lib/jobs/queue.ts` | Disk-spooled multipart uploads and intermediate contact sheets bounded by `maxSpoolMb` (`1024 MB`); pruned immediately on stage handoff/terminal cleanup. |
 | `./data/logs/heimdall-YYYY-MM-DD.jsonl` | `src/lib/observability/logger.ts` | `logger.ts`, `logs/route.ts` | Line-delimited `StructuredLogEntry` records; `traceId` clamped to `/^[a-zA-Z0-9_-]{4,64}$/`; max `10 MB` (`MAX_DAILY_LOG_BYTES`) per day; auto-pruned beyond `logging.retentionDays` (`14`). |
+
+---
+
+### 3.4 Render-Credit Settlement Schema (HD-035)
+
+One reservation spans three SQLite databases. There is no cross-database FK (nor a cross-DB transaction); the shared `reservation_key` (`resv:<jobId>:<seq>`) is the link. Authority is split by where the fact lives:
+
+| Database | Object | Role |
+| :--- | :--- | :--- |
+| `system/users.db` | `render_credit_reservations` (table) | **TCC ledger** — is a credit `reserved`, `committed`, or `refunded`? Updated in the same transaction as `render_usage`. |
+| `users/<slug>/wardrobe.db` | `committed_reservations` (table) | **Commit proof** — was the lookbook actually saved? Inserted in the same transaction as the lookbook rows. |
+| `system/jobs.db` | `jobs.reservation_key`, `jobs.reservation_source`, `jobs.reservation_seq`, `jobs.refund_state`, `jobs.refund_outcome`, `jobs.refund_attempts`, `jobs.refund_error` (columns) | **Settlement glue** — which reservation belongs to this job, and has its refund been settled? |
+
+#### `users.db:render_credit_reservations` — TCC ledger
+
+```sql
+CREATE TABLE IF NOT EXISTS render_credit_reservations (
+  reservation_key TEXT PRIMARY KEY,
+  user_id         TEXT NOT NULL,
+  user_slug       TEXT NOT NULL,
+  job_id          TEXT NOT NULL,
+  triplet_index   INTEGER,
+  source          TEXT NOT NULL CHECK (source IN ('shared', 'byok')),
+  usage_date      TEXT NOT NULL,
+  status          TEXT NOT NULL CHECK (status IN ('reserved', 'committed', 'refunded')),
+  created_at_ms   INTEGER NOT NULL,
+  updated_at_ms   INTEGER NOT NULL,
+  resolved_at_ms  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_rcr_status ON render_credit_reservations(status, updated_at_ms);
+CREATE INDEX IF NOT EXISTS idx_rcr_job    ON render_credit_reservations(job_id);
+```
+
+- `reserveRenderCreditByKey()` takes `BEGIN IMMEDIATE`, reuses an existing `reserved`/`committed` row (so a replay never double-charges), and for a new key CAS-increments `render_usage` + inserts the ledger row in the same transaction. A key in `refunded` state is dead and is not reusable.
+- `confirmRenderCreditByKey()` moves `reserved -> committed` once; `refundRenderCreditByKey()` moves `reserved -> refunded` once (idempotent) and decrements `render_usage` only when `usage_date` is the current UTC day.
+- This ledger lives in `users.db` because `render_usage` lives there: quota CAS and reservation state must be atomic, and the ledger must still be settleable if a tenant's wardrobe DB is unavailable.
+
+#### `wardrobe.db:committed_reservations` — commit proof
+
+```sql
+CREATE TABLE IF NOT EXISTS committed_reservations (
+  reservation_key TEXT PRIMARY KEY,
+  committed_at_ms INTEGER NOT NULL
+);
+```
+
+`commitLookbooksAndDequeueBatch(entries, hashes, { reservationKey })` inserts the proof row with `INSERT OR IGNORE` in the **same `BEGIN IMMEDIATE … COMMIT`** as the lookbook upsert and bake-queue dequeue. It is intentionally tiny and stores no ledger state. `settleJobCredit()` checks it via `hasCommittedReservationForSlug()`: proof present → confirm the ledger row (do not refund); proof absent → refund. This closes the crash window after the lookbook commit but before the job/ledger update (and lets the triptych slice stage skip re-slicing when proof exists).
+
+#### `jobs.db:jobs` — credit settlement columns (ALTER TABLE additions, not a new table)
+
+`getJobsDb()` adds these columns idempotently with `PRAGMA table_info(jobs)` on older databases:
+
+| Column | Type / default | Meaning |
+| :--- | :--- | :--- |
+| `reservation_key` | `TEXT` | Current/attempt key (`resv:<jobId>:<seq>`); cleared on confirm/release/settlement. |
+| `reservation_source` | `TEXT` | `shared` or `byok` for this attempt. |
+| `reservation_seq` | `INTEGER NOT NULL DEFAULT 0` | Monotonic per-job attempt counter producing unique keys on retry. |
+| `refund_state` | `TEXT NOT NULL DEFAULT 'none'` | `none | pending | done`. Terminal failed/cancelled writes set `pending` when a reservation exists. |
+| `refund_outcome` | `TEXT` | `refunded | refunded_stale | confirmed | noop` — set alongside `refund_state='done'`. |
+| `refund_attempts` | `INTEGER NOT NULL DEFAULT 0` | Incremented when settlement throws. |
+| `refund_error` | `TEXT` | Last settlement error; cleared on success. |
+
+Partial index: `CREATE INDEX IF NOT EXISTS idx_jobs_refund_pending ON jobs(updated_at_ms) WHERE refund_state = 'pending';`.
+
+Settlement ladder: terminal write sets `status='failed'|'cancelled'` + `refund_state='pending'` in one statement → immediate `settleJobCredit()` → if that throws, the boot and 5s `settlePendingRefundsOnce()` sweeps retry until `done`. `isJobSettled`/`isJobInFlight`/`jobPhase` in `src/shared/job-status.ts` define the distinction between a terminal outcome and a settled credit.
+
+---
+
+### 3.5 Nightly Scheduler State & Pre-Render Contract (HD-001 / HD-038)
+
+- **Timer & concurrency:** `src/lib/scheduler.ts` stores `{ started, timer, tickRunning, inFlightUserIds }` under `globalThis.__heimdallNightlySchedulerState`; `ensureNightlySchedulerStarted()` arms one unref'd 60 s interval after `ensureJobSystemReady()` in `src/instrumentation.ts` and lazily in `GET /api/state`. `HEIMDALL_DISABLE_JOB_WORKER=1` and `NEXT_PHASE=phase-production-build` skip it. A tick guard and per-user `inFlightUserIds` prevent concurrent solves/dispatches.
+- **Due calculation:** parse `integrations.nightlyPreRenderTime` as 24-hour `HH:MM` (Zod-validated; parser also accepts `H:MM` and invalid values fall back to `06:00`). `getNightlyLocalClock(now, config.location.timezone)` returns local `YYYY-MM-DD` + minute-of-day via `Intl.DateTimeFormat` (bad tzdata falls back to UTC). Due iff `features.nightlyPreRender`, `localDate !== lastRunDate`, and local minute-of-day ≥ scheduled time; a boot after 06:00 catches up once.
+- **Eligibility & credit budget:** active users only; `features.liveLookbookGeneration`; instance policy `allowNightlyPreRender` OR a personal Gemini BYOK key (`getEffectiveGeminiApiKey(slug).source === "byok"`). Effective credit cap is `dailyAutoRenderCap` limited by the user's quota in multi-user mode; `0` means the admin quota (multi-user) or unlimited (single-user legacy). The preflight compares that cap with `getTodayRenderUsage(user.id).sharedCount`; a single costs `1` credit and a packed 3-up triptych costs `1` credit for 3 looks. `getTodayLiveRendersCount()` counts completed `live_*` lookbook rows only, misses `trip_*`, and is display-only in `/api/state`. A pre-run cap-reached check is a no-op without a claim; the in-run `remainingCredits` decrements by one per enqueued single or packed group, and the job-handler TCC reservation remains the final atomic gate.
+- **Selection:** for `office_smart`, `sharp_tailoring`, `zero_iron_rush` (in that order) it calls `generateRankedOutfits(..., { limit: 75, archivedFilter })` with today's forecast and collects the first ranked outfit that has no `lookbookImage` and was not selected for an earlier mode this run. No dispatch happens inside that loop. With one candidate per mode, the day-mode-first `planBakeQueuePacking()` grouping still crosses the three mode leftovers into one daylight trio.
+- **DB state schema (`src/lib/core/auth.ts` → `getUsersDb()`):**
+
+```sql
+CREATE TABLE IF NOT EXISTS nightly_scheduler_state (
+  user_id            TEXT PRIMARY KEY,
+  last_run_date      TEXT,             -- tenant-local YYYY-MM-DD
+  last_run_at        TEXT,             -- now.toISOString()
+  last_trace_id      TEXT,
+  last_outcome       TEXT,
+  last_dispatched    INTEGER NOT NULL DEFAULT 0,
+  last_outcomes_json TEXT NOT NULL DEFAULT '[]',
+  updated_at         TEXT NOT NULL
+);
+```
+
+  There is no FK and one row per user; this is system metadata, so writes do not bump `getDbRevision()`.
+- **Claim, finish & legacy import (`src/lib/core/nightly-scheduler-state.ts`):** `claimNightlySchedulerDate({ userId, localDate, runAt, traceId, force? })` is one conditional UPSERT (`WHERE ? = 1 OR nightly_scheduler_state.last_run_date IS NOT excluded.last_run_date`) and requires `.changes === 1`; it writes `last_outcome='running'`, trace, run time, `last_dispatched=0`, and `last_outcomes_json='[]'` in the same statement. `force` preserves the scheduler's `opts.force` same-date rerun semantics. `finishNightlySchedulerRun({ userId, localDate, outcome, dispatched, outcomes })` is guarded by `WHERE user_id=? AND last_run_date=?`. Before read/claim/status, a missing row triggers best-effort import of `users/<slug>/scheduler_state.json`: validate known fields/outcomes, `INSERT OR IGNORE`, then rename the file `.migrated`. Absent DB rows yield `lastRunDate: null`; the status path is a primary-key read.
+- **Packing & single fallback:** after selection and `resolveImgenEngine(user.role)`, a gateway target with 3 candidates, at least 1 credit, and no active `bake_queue.flush` (queued/running/waiting_external/paused) builds transient `BakeQueueItem`s with `buildBakeQueueItem()` and evaluates `evaluateBakeQueuePackEligibility({ packMode: "auto", useProfileRef: true })`. If ineligible, or fewer than 3 candidates, no credit, or Antigravity/non-gateway, the scheduler uses the existing async `direct_render_outfit` path for the candidates within remaining credits. If eligible it stages the 3 selected outfits with `queueOutfitForBake()` (tracking `alreadyQueued`) and calls the shared `enqueueBakeQueueFlush()` helper in `src/lib/actions/bake.ts`; that helper owns `planBakeQueuePacking`, `packSummary`, checkpoint shape, and enqueue. Public `flush_bake_queue` keeps idempotency key `"bake:flush"` and response shape; nightly uses `"bake:flush:nightly:<localDate>"`. The one `bake_queue.flush` job uses pool `imgen_gateway`, priority `50`, `maxAttempts: 1`, `requestedTotal: 3`, and only the 3 nightly `signatureHashes`. Its checkpoint keeps `remainingTriplets`, `remainingHashes`, `rendered`, `failed`, `activeHash`, `useProfileRef`, and `packSummary`; the 3 mode outcomes share its `jobId`, `packed: true`, and `packSummary` (`estimatedCredits: 1`). A pre-existing active flush records `flush_in_progress` and skips. Staging/enqueue failure removes only newly inserted queue rows and never dispatches extra fallback singles. The handler's single `reserveJobRenderCredit` inside `runSingleTriptychTriplet` is the authoritative 1-credit charge; nothing is pre-charged in the scheduler.
+- **Audit & events:** the claim writes the tenant-local run date, `now.toISOString()` run time, and trace id before scoring; completion/failure finishes that row. The same `traceId` flows into the helper/job payload and `scheduler.nightly_render` records (`nightly.run.started`, `nightly.mode.selected`, `nightly.pack.planned`, `nightly.pack.queued`, `nightly.pack.fallback`, `nightly.pack.skipped`, `nightly.pack.failed`, `nightly.render.dispatched`, `nightly.render.failed`, `nightly.run.completed`, `nightly.run.failed`). `lastDispatched` counts enqueued render job operations (a packed trio is one `bake_queue.flush`).
+- **Status payload:** `GET /api/state` full responses keep the existing `nightlyScheduler: { enabled, liveGenerationEnabled, policyAllowed, time, timezone, due, running, dailyAutoRenderCap, todayLiveRendersCount, lastRunDate, lastRunAt, lastTraceId, lastOutcome, lastDispatched, lastOutcomes }` shape from `getNightlySchedulerStatus()`. `lastRunDate`/trace fields are `null` when no row exists; no secret or credential is exposed. The Settings flag row adds an `HH:MM` time input and shows the last run date/trace.
 
 ---
 
@@ -521,6 +634,8 @@ Inside `scoreOutfitCandidate()`, candidates returning `null` violate one of thes
 6. **Hard Colour Clashes**: Blocks wearing `burgundy_plum` with `green`/`olive`; blocks plum blazer with `navy` or saturated `pink` (`C > 0.085`); blocks `zip_070` with `pink` (`C > 0.08`); blocks un-layered near-monochrome tone-on-tone clashes (`ΔE < 0.12` in same dark/mid color family); blocks `zip_037` with non-`zip_023` navy trousers.
 7. **Hard Pattern Clashes**: Blocks two adjacent patterned pieces among base+mid, upper+blazer, upper+trousers, blazer+trousers, blazer+outerwear (except `micro_houndstooth` blazer), and `bold_stripe` under patterned outerwear.
 8. **Suede Commute Shield**: Rejects `suede` footwear on commute rain risk days (`morning` or `evening` `rainProbPct >= 45` or `rainMm >= 0.5`; `evening_drinks` checks both commute risk and `eveningReturn` rain) when `careBudgets.footwear.blockSuedeInRain !== false`.
+
+`scoreOutfitCandidate(..., allowPinFallback?, preloadedConfig?)` accepts the optional `AppConfig` snapshot that `generateRankedOutfits()` already loaded; internal call sites pass it so a combinatorial solve no longer re-stats `config.json` per candidate (measured ~11.5 s → ~3.5 s cold full state, 0-diff rankings).
 
 #### C. 6-Factor Scoring Rubric (`totalScore` capped at `99`)
 
@@ -593,6 +708,7 @@ stateDiagram-v2
   - Dispatches up to `10` queued items per conversation via `CreateConversation` (tagged `["heimdall", "lookbook-bake"]`, `model: "flash"`).
   - Polling guards: `MIN_STARTUP_GRACE_MS = 45_000`, `IDLE_SETTLE_WINDOW_MS = 30_000`, `LATE_FILE_LOOKBACK_MS = 1_800_000` (30 min), `MAX_UNVERIFIED_IDLE_MS = 600_000` (10 min), `MIN_VALID_IMAGE_BYTES = 4096`.
   - Worker saves `.tmp.bake_<hash>.webp` (`cwebp` or Pillow fallback) then atomically renames (`mv`) to `bake_<hash>.webp` so `findSavedBakeFile()` never ingests half-written images.
+- **Bake-queue triptych packing (`src/lib/lookbook/triptych-planning.ts`)**: `planBakeQueuePacking()` first splits by lighting theme (`evening_drinks` isolated, never mixed with daylight), then packs exact `dayMode` buckets in order `office_smart → sharp_tailoring → zero_iron_rush → casual_weekend` while a bucket has ≥3 items, using the existing unique-garment-union minimisation. Only the leftovers are re-sorted to queue order and allowed to form cross-mode daylight fallback trios; any final 0–2 items become singles. The same-mode-first policy keeps the per-panel occasion/lighting brief coherent for the image model; it does not change the ordering of singles. The public `flush_bake_queue` action and nightly scheduler share `enqueueBakeQueueFlush()` in `src/lib/actions/bake.ts` for eligibility evaluation, planning, `packSummary`, checkpoint construction, and `bake_queue.flush` enqueue/resume: public callers keep `"bake:flush"` and the existing 202 response, while the nightly path stages only its 3 mode candidates, targets only their hashes, and uses `"bake:flush:nightly:<localDate>"` so it never collides with a user flush.
 
 ---
 
@@ -639,23 +755,29 @@ All defaults are elided from the URL (`?` is omitted on default Today view) and 
 | `status` | `all` \| `owned` \| `incoming` \| `wishlist` | `tab=closet` | Inventory status filter. |
 | `q` | Search string | `tab=closet` | Text filter on name/brand/colour/notes. |
 | `queue` | `all` \| `archived` \| `bake` \| `calibration` | `tab=queues` | Sub-tab inside Queues Hub. |
+| `rendered` | 4–80 char job id (`[a-zA-Z0-9_-]`) | All tabs | Opens the cross-portal **Just Rendered** overlay for a completed render job. It is independent of the active tab and preserves the underlying portal state; closing or browser Back clears it. |
 
 #### UI Component Hierarchy
 
 | Component File | Role & Key Responsibilities |
 | :--- | :--- |
-| `src/app/layout.tsx` | Root HTML document, PWA `manifest.json`, viewport config, `<link>` Google Fonts (`Cormorant Garamond` + `Plus Jakarta Sans`), pre-paint dark-mode bootstrap script (`heimdall-theme`). |
+| `src/app/layout.tsx` | Root HTML document, PWA `manifest.json`, viewport config, `<link>` Google Fonts (`Instrument Serif`, `Barlow Condensed`, `IBM Plex Mono`, `Space Grotesk`), pre-paint theme bootstrap script (`heimdall_theme`). |
 | `src/app/page.tsx` | Master SPA state container, optimistic mutation wrapper (`postAction` + client error telemetry to `/api/logs`), weather drawer, header scope popover, slim/full `/api/state` sync, 5-tab mobile PWA bottom nav. |
+| `src/components/ui/JustRenderedView.tsx` | Cross-portal full-screen **Just Rendered** overlay driven by `?rendered=<jobId>`. Fetches `/api/jobs/[id]/rendered`, renders ordered responsive lookbook cards (degraded badges, missing-item tile, `ImageLightbox` inspection), and closes back to the originating portal with Escape or the close button. |
 | `src/components/today/OutfitCard.tsx` | Renders lookbook photo or studio/card cutout collage, 6-factor score breakdown badges, `whyItWorks`/`cautions`, slot swaps (`baseTop`, `midLayer`, `blazer`, `outerwear`, `trousers`, `footwear`), pin/wear/boost/skip/archive/queue/render actions. |
 | `src/components/today/LookDeckCycler.tsx` | 75-look interactive deck viewer with keyboard/swipe navigation, `photosOnly` toggle, vibe filter, shortlist & side-by-side compare mode, live trace feedback. |
 | `src/components/planner/WeekAndTripView.tsx` | 5-day forecast outfit rotation board + Carry-On Trip Capsule Packer form (`pack_trip`) with reuse efficiency metrics. |
 | `src/components/laundry/LaundryHub.tsx` | Groups garments by `LaundryState`, displays active rest/dry countdowns, and triggers batch actions (`wash_day_reset`, `start_wash`, `mark_dry_ready`, `mark_ironed`). |
-| `src/components/closet/ClosetAndSimulator.tsx` | Searchable garment grid, quick price & laundry edits, photo upload form (`extractGarmentProfileFromFile` + `POST /api/upload`), `ClosetAnalyticsReport` (Orphans, CPW, Bridge Trouser gaps), and Purchase Impact Simulator. |
+| `src/components/closet/ClosetAndSimulator.tsx` | Closet tab container/orchestrator; delegates to the four split tabs below and owns shared upload/retag/lightbox state. |
+| `src/components/closet/ClosetCatalogTab.tsx` | Searchable garment grid, quick price & laundry edits, and garment actions. |
+| `src/components/closet/ClosetUploaderTab.tsx` | Photo upload form (`extractGarmentProfileFromFile` + `POST /api/upload`), batch uploads, and onboarding enrichment review. |
+| `src/components/closet/ClosetAnalyticsTab.tsx` | `ClosetAnalyticsReport` (Orphans, CPW, Bridge Trouser gaps) analytics views. |
+| `src/components/closet/ClosetSimulatorTab.tsx` | Purchase Impact Simulator/tab and simulator preset controls. |
 | `src/components/queues/QueuesHubView.tsx` | Unified Queues Hub (`All`, `Archived`, `Bake`, `Calibration`), Antigravity Bridge live job progress cards, prompt copy, and batch **Flush to Antigravity**. |
 | `src/components/queues/ArchivedQueuePanel.tsx` | Lists suppressed exact/twin combinations with editable archive reason notes (`update_archived_reason`) and 1-click/bulk restore. |
 | `src/components/queues/CalibrationQueuePanel.tsx` | Per-lane calibration overview (`eligibleLookbooks`, `loggedSwipes`, `trackedAffinityDeltas`), expandable recent decision thumbnails, and single-lane or full calibration reset. |
 | `src/components/taste/TasteCalibratorModal.tsx` | Full-screen 30-Second A/B duel overlay with 5-lane pill selector, keyboard/button swipes, mid-session archiving, archetype result summary, and **"Calibrate Next Lane"** flow. |
-| `src/components/settings/ControlPlaneView.tsx` | Live `./data/config.json` editor: feature flags, per-lane taste weight sliders, formality bucket audit, Direct-to-Imgen gateway config/probe (`probe_image_gateway`), OpenSearch config + embedded `LogViewerPanel`. |
+| `src/components/settings/ControlPlaneView.tsx` | Live tenant `./data/users/<slug>/config.json` editor: feature flags, per-lane taste weight sliders, formality bucket audit, Direct-to-Imgen gateway config/probe (`probe_image_gateway`), OpenSearch config + embedded `LogViewerPanel`. |
 | `src/components/admin/LogViewerPanel.tsx` | Real-time log explorer switching `auto`/`opensearch`/`local`, Trace ID filter pills, OpenSearch probe/template/backfill controls, and raw JSONL file download. |
 
 ---
@@ -670,10 +792,10 @@ Retrieves scored outfit recommendations and full application state. Sets `X-Heim
   - `locked`: Comma-separated pinned `garmentId`s
   - `tempOverride`: Optional numeric `°C` simulation override
   - `rainOverride`: `"true" | "false"` rain commute simulation toggle
-  - `includeWeek`: `"0"` skips `solveFiveDayWeek()` (`cachedWeekPlan` used when `"1"` / omitted)
+  - `includeWeek`: `"0"` skips `solveFiveDayWeek()` (`weekPlanCache` on `globalThis` + in-flight coalescing is used when `"1"` / omitted)
   - `slim`: `"1"` returns fast path `{ todayWeather, todayOutfits, lookbooksCount, focusedOutfit? }` without querying Antigravity Bridge or rebuilding analytics/week plan
   - `outfit`: Optional `signatureHash` (`^[a-zA-Z0-9_-]{6,64}$`; HTTP `400` if malformed). Resolves off-board or unavailable deep links (`focusedOutfit` returned on both `slim=1` and full responses with status `in_board` | `outside_top_limit` | `diversity_skipped` | `archived` | `in_laundry` | `inactive_scope` | `mode_or_weather_veto` | `pin_mismatch` | `not_found`).
-- **Full Response (`slim !== "1"`)**: `{ config, hasGeminiKey, hasCliProxyKey, hasOpenSearchSecret, openSearchSinkStats, antigravityBridge, antigravityJobs, activeBakingHashes, todayLiveRendersCount, bakeQueue, archivedCombinations, formalityAudit, calibrationOverview, todayWeather, forecasts, garments, lookbooksCount, todayOutfits, focusedOutfit?, weekPlan, wearLogs, topPairs }`.
+- **Full Response (`slim !== "1"`)**: `{ config, hasGeminiKey, hasCliProxyKey, hasOpenSearchSecret, openSearchSinkStats, antigravityBridge, antigravityJobs, activeBakingHashes, todayLiveRendersCount, bakeQueue, archivedCombinations, formalityAudit, calibrationOverview, todayWeather, forecasts, nightlyScheduler, garments, lookbooksCount, todayOutfits, focusedOutfit?, weekPlan, wearLogs, topPairs }`. `nightlyScheduler` is the `NightlySchedulerStatus` contract in §3.5.
 
 ### 5.2 `POST /api/actions`
 Executes all **27** mutating and computational wardrobe/calibration/imaging operations, keyed by `body.action` and returning `{ ..., traceId }` with `X-Heimdall-Trace-Id`.
@@ -687,8 +809,8 @@ Executes all **27** mutating and computational wardrobe/calibration/imaging oper
 | `laundry_batch` | `garmentIds[]`, `laundryAction` | Executes `start_wash`, `mark_dry_ready`, `mark_ironed`, `toss_in_hamper`, `send_dry_clean`, or `wash_day_reset`. |
 | `update_garment` | `id`, `patch` | Updates mutable fields (`name`, `status`, `laundryState`, `officeFriendly`, `formality`, `careLevel`, `costEur`). |
 | `mark_ct_delivered` | *(none)* | Transitions all `status = 'incoming'` garments to `'owned'`; returns `{ ok, count }`. |
-| `update_config` | `configPatch` (`Partial<AppConfig>`) | Zod-merges patch into `./data/config.json` (preserving `tasteProfile.lanes`); returns `{ ok, config }`. |
-| `save_api_key` | `keyType` (`"gemini" \| "cli_proxy"`), `apiKey` | Saves or clears key in `./data/secrets.local.json`. |
+| `update_config` | `configPatch` (`Partial<AppConfig>`) | Zod-merges the patch into the tenant's `./data/users/<slug>/config.json` (preserving `tasteProfile.lanes`); returns `{ ok, config }`. |
+| `save_api_key` | `keyType` (`"gemini" \| "cli_proxy"`), `apiKey`, `scope?` (`"user"` default; `"system"` allowed for admins) | Saves or clears the key in the tenant's or (admin-only) system `secrets.local.json`; returns the effective `scope`. |
 | `probe_image_gateway` | `override?` (`{ provider, baseUrl, protocol }`) | Queries `/v1beta/models` or `/v1/models`; returns `{ ok, provider, endpoint, latencyMs, models, imageModels, warning?, error? }`. |
 | `queue_bake_lookbook` | `slotIds`, `dayMode?` | Deduplicates by `signatureHash`, inserts into `wardrobe.db:bake_queue`; returns `{ ok, item, alreadyQueued, bakeQueue }`. |
 | `remove_bake_queue_item` | `signatureHash?`, `clearAll?` | Removes single item or clears `wardrobe.db:bake_queue`; returns `{ ok, bakeQueue }`. |
@@ -698,7 +820,7 @@ Executes all **27** mutating and computational wardrobe/calibration/imaging oper
 | `pack_trip` | `days[]` (`TripDayRequest[]`) | Solves optimal carry-on capsule; returns `{ ok, plan }`. *(Note: omits `traceId` wrapper).* |
 | `closet_analytics` | *(none)* | Returns cached or freshly computed `ClosetAnalyticsReport` keyed by `dbRevision \| includeIncomingOrders`. |
 | `simulate_purchase` | `candidate` (`Garment`) | Evaluates hypothetical garment across all 5 modes; returns `{ ok, simulation }`. |
-| `generate_live_lookbook` | `slotIds` | Enqueues `lookbook.render` (priority `90`) via `jobs.db`; enforces `features.liveLookbookGeneration` & atomic CAS render quotas. |
+| `generate_live_lookbook` | `slotIds` | Enqueues `lookbook.render` (priority `90`) via `jobs.db`; enforces `features.liveLookbookGeneration` and reserves shared credits through the TCC ledger (`render_credit_reservations` / `render_usage`). |
 | `flush_bake_queue_to_antigravity` | `signatureHashes?[]`, `async?` | Enqueues `antigravity.bake` (`priority: 50`, `waiting_external`); returns dispatched `200` (sync wait for dispatch) or `202` when `async: true`. |
 | `direct_render_outfit` | `slotIds`, `dayMode?`, `engineOverride?`, `regenerate?`, `async?` | Routes `"auto" \| "live_gateway" \| "antigravity_direct"` via `lookbook.render` (`priority: 90`) or `antigravity.bake` (`priority: 90`). |
 | `ingest_baked_lookbook` | `signatureHash`, `fileName`, `semanticKey?`, `title?`, `garmentIds?[]` | Validates filename (`^[a-zA-Z0-9_-]+\.(webp\|png\|jpg\|jpeg)$`) exists in `lookbooks/`, saves DB + seed entry, updates `antigravity.bake` progress/completion in `jobs.db`. |
@@ -706,7 +828,7 @@ Executes all **27** mutating and computational wardrobe/calibration/imaging oper
 | `start_taste_calibration` | `lane?`, `bucketFilter?`, `rounds?` | Builds lane-filtered A/B duels avoiding recent DB pairs; returns `{ ok, sessionId, lane, laneCounts, duels, audit }`. |
 | `submit_taste_calibration` | `sessionId`, `lane`, `decisions[]`, `candidates` | Processes archives, logs swipe affinity deltas (`+0.16`/`-0.06` or `-0.35`), solves lane or cohesion weights, saves config & DB session; returns `{ ok, lane, tasteProfile, archetype, summary, newlyArchivedCount, archivedCombinations, audit, calibrationOverview }`. |
 | `reset_taste_calibration` | `lane?` | Resets single style lane (reversing its tracked deltas), `high_low_audit` cohesion only, or full reset across all tables/config. |
-| `dismiss_taste_calibrator_prompt` | *(none)* | Persists `tasteProfile.dismissedPrompt = true` in `./data/config.json`. |
+| `dismiss_taste_calibrator_prompt` | *(none)* | Persists `tasteProfile.dismissedPrompt = true` in the tenant's `./data/users/<slug>/config.json`. |
 
 ### 5.3 `GET & POST /api/logs`
 - **`GET /api/logs`**:
@@ -723,8 +845,9 @@ Executes all **27** mutating and computational wardrobe/calibration/imaging oper
 
 ### 5.4 `POST /api/upload`, `GET/POST /api/enrichment`, and `GET/POST /api/jobs`
 - **`POST /api/upload`**: Rate-limited (`30/min` per `userId:ip`), validates `15 MB` + magic bytes, checks `assertSpoolBudget()`, spools raw photo under `data/cache/uploads/<jobId>/`, and enqueues `upload.single` (`priority: 100`, `tag` -> `segment` with graceful worker-down fallback). Returns `200` (`{ ok, id, garment, segmented, traceId }`) synchronously or `202` when `async=1`/`true`.
-- **`GET/POST /api/enrichment`**: `GET` returns batches, `retagQueue`, and sanitized `workerHealth` (stripping internal `workerUrl` for non-admins). Multipart `POST` is rate-limited (`10/min` per `userId:ip`), enforces `maxZipMb` (`95 MB`), `60` files × `15 MB`, `300 MB` aggregate file cap (`413`), and `assertSpoolBudget()` (`429`), then disk-spools inputs and enqueues `enrichment.import` (`normalize` -> `tag` -> `segment` processing 1–2 items/claim; returns `202`, or `200` when `sync=1`). Actions dispatch `enrichment.retag` (`202` / `sync`), `enrichment.transform_item` (`priority: 100`, `200` / `async`), `enrichment.commit` (`priority: 80`, atomic `awaiting_review -> committing`, `200` / `async`), `resume_job`, and `retag.batch` (`run_retag_queue`, 9 items/tick `prep` -> `tag` with `preserveOrder: true` on worker `/normalize-batch` + `01_`..`09_` prefix matching and targeted garment column updates).
-- **`GET /api/jobs` & `POST /api/jobs/[id]`**: Lists tenant jobs and pool stats (`?scope=all` restricted to `admin` `403`, consumed by unified `useJobsPoller` and `/admin?tab=jobs`), and supports `cancel` | `retry` | `resume` (cross-tenant `404` for non-admins, invalid transitions `409`).
+- **`GET/POST /api/enrichment`**: `GET` returns batches, `retagQueue`, and sanitized `workerHealth` (stripping internal `workerUrl` for non-admins). Multipart `POST` is rate-limited (`10/min` per `userId:ip`), enforces `maxZipMb` (`95 MB`), `60` files × `15 MB`, `300 MB` aggregate file cap (`413`), and `assertSpoolBudget()` (`429`), then disk-spools inputs and enqueues `enrichment.import` (`normalize` -> `tag` -> `segment` processing 1–2 items/claim; returns `202`, or `200` when `sync=1`). Actions dispatch `enrichment.retag` (`202` / `sync`), `enrichment.transform_item` (`priority: 100`, `200` / `async`), `enrichment.commit` (`priority: 80`, atomic `awaiting_review -> committing`, `200` / `async`), `resume_job`, and `retag.batch` (`run_retag_queue`, 9 items/tick `prep` -> `tag` with `preserveOrder: true` on worker `/normalize-batch` + `01_`..`09_` prefix matching and targeted garment column updates). A `committing` batch lazily recovers to `awaiting_review` when its `enr-commit:<batchId>` job is missing/finished (`reconcileStaleCommittingBatch`), and committed garment IDs are deterministic (`enr_<batchId>_<itemId>`) so retries overwrite the same media keys.
+- **`GET /api/jobs` & `POST /api/jobs/[id]`**: Lists tenant jobs and pool stats (`?scope=all` restricted to `admin` `403`, consumed by unified `useJobsPoller` and `/admin?tab=jobs`), and supports `cancel` | `retry` | `resume` (cross-tenant `404` for non-admins, invalid transitions `409`). `status=active` includes terminal rows with `refund_state='pending'` so polling observes settlement; `PublicJobSummary` exposes `refundState`, `refundOutcome`, and `refundAttempts` (with `refundError` only on admin `scope=all`).
+- **`GET /api/jobs/[id]/rendered`**: returns the job-exact rendered batch for `lookbook.render`, `bake_queue.flush`, `triptych.run`, and `antigravity.bake` — `{ ok, batch: { jobId, jobType, status, completedAtMs, requestedCount, renderedCount, items: [{ signatureHash, lookbookId, title, filePath, createdAt, renderMeta, unavailable }] }, traceId }`, `Cache-Control: no-store`. It requires session auth and **tenant-owned** job ids (admin included; missing, foreign, malformed, or non-render jobs return `404`), rejects active jobs with `409`, and never exposes job `payload`/`checkpoint`. Refs are derived server-side from the job record (`lookbook.render` payload hash, flush `result.rendered`/checkpoint, completed triptych triplet panels, Antigravity `completedHashes`) and resolved against the current tenant lookbook rows; deleted or replaced items remain in order as `unavailable: true` with null media fields. Completion tickets use `getRenderCompletionSummary()`/`formatRenderCompletionAction()` from `src/shared/render-completion.ts` and call `navigate({ renderedJob: job.id })`; the waited direct-render path carries `jobId`, the polled `triptych.run` transition adds its own completion ticket, and polled `lookbook.render` does not notify because the waited response already does.
 
 ### 5.5 `GET /api/media/[...slug]`
 Serves tenant-scoped binary assets via `getMediaStore()` (`R2MediaStore` or `LocalDiskMediaStore`):

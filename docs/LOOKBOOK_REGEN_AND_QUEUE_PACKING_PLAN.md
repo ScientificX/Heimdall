@@ -278,8 +278,9 @@ All tests use isolated temp `HEIMDALL_DATA_DIR`, `HEIMDALL_DISABLE_JOB_WORKER=1`
   3. **Triplet grouping helper (`src/lib/lookbook/triptych-baker.ts`):**
      - Reconstruct `OutfitSlots` for each target item using `reconstructSlotsFromGarmentIds`.
      - Partition eligible items by lighting theme first (`evening_drinks` -> `"evening_city"` vs all others -> `"daylight_tailoring"`). Never mix evening and daylight into a single triptych.
+     - Within the daylight partition, group by exact `dayMode` (`office_smart`, `sharp_tailoring`, `zero_iron_rush`, `casual_weekend`) before any cross-mode packing: form homogeneous same-mode trios while a group has `>=3` items, then pool only the leftovers (in original queue order) to form cross-mode fallback trios. Within each group/fallback pool, keep the existing shared-garment union minimisation.
      - Within each partition, while `>= 3` items remain, greedily select a 3-item group minimizing the union size of unique garment IDs (preferring `<= 10` total images including likeness ref, and within the `14`-image `direct_cards` cap) so shared garments maximize VLM fidelity.
-     - Remaining `0–2` items across partitions become `1K` singles.
+     - Remaining `0–2` items after grouping and cross-mode leftovers become `1K` singles.
      - Reuse the shared triptych recipe/slice/commit primitives from `src/lib/lookbook/triptych-baker.ts` rather than duplicating CV or CAS credit code.
   4. **Partial-failure policy:** If a packed triplet fails upstream or in slicing, refund its **single** CAS credit via `releaseReservedRenderCredit` and keep/mark those 3 items for retry — **never** silently fall back to `3` separate `1K` calls (which would triple credit spend unexpectedly).
   5. **UI (`src/components/queues/QueuesHubView.tsx:599-622`, `src/app/page.tsx:1169, 1221`):**

@@ -1,10 +1,10 @@
 # HD-040 — Mobile Experience Hardening: 320px PWA Shell, Safe Areas & Touch Ergonomics
 
-- **Status:** Draft
+- **Status:** Implemented (2026-12-19)
 - **Date:** `2026-12-19`
 - **Repo Baseline:** `ae67c38` (`main`) plus the current uncommitted working tree (`HD-035`, `HD-038`, `HD-039` in flight — do not reset or overwrite unrelated files)
 - **Backlog IDs:** `HD-040`
-- **Related / Supersedes:** [../DESIGN_SYSTEM.md](../DESIGN_SYSTEM.md), [../../README.md](../../README.md), [2026-12-19-just-rendered-view.md](2026-12-19-just-rendered-view.md), [2026-12-18-outfit-ranking-stability-and-deep-linking.md](2026-12-18-outfit-ranking-stability-and-deep-linking.md)
+- **Related / Supersedes:** [../DESIGN_SYSTEM.md](../DESIGN_SYSTEM.md), [../../README.md](../../README.md), [2026-12-19-just-rendered-view.md](2026-12-19-just-rendered-view.md), [2026-12-18-outfit-ranking-stability-and-deep-linking.md](2026-12-18-outfit-ranking-stability-and-deep-linking.md), [2026-12-19-view-scoped-foldability.md](2026-12-19-view-scoped-foldability.md) (shared fold toggle hit areas and overlay contract)
 - **Execution Order:** base prerequisites + audit baseline → safe-area & viewport primitives → compact header/menu & nav semantics → mode rail / seam headers → touch, input and type floor → shared overlay surface contract → mobile Today action reachability → all-screen sweep + automated layout gate + docs.
 
 ---
@@ -33,6 +33,16 @@ The v1.1 milestone promised a "narrow-mobile (`320px+`) PWA responsive layout", 
 | **MOB-12** | **No in-repo evidence for other screens.** Laundry/Closet sub-panels beyond the top, `/admin`, `/login`, `/invite/[code]`, onboarding/enrichment, triptych panels and the completion dock were not geometrically audited in this pass. Given MOB-01/03/06 they need the same sweep. | audit coverage gap |
 
 **Why now:** these are the exact screens a phone user hits before coffee — the top-of-app controls at 320px are unusable, the action is several screens down, and standalone PWA chrome fights the notch. The fixes are local UI-layer work (no scoring, API or schema impact) and can be landed as one small, testable increment before the offline PWA work in `v2.0` builds on top.
+
+### Visual preview — draft concept boards (not implemented)
+
+These boards pair the current 320×568 / 390×844 audit captures with **DOM-level concept mocks** of the proposed states. The "after" panels were produced by runtime style injection only; no application source changed and none of this is shipped. Use them to judge the direction, not as a contract.
+
+![01 — 320px shell: clipped header, compact header, MENU sheet](../assets/mobile-hd040/01-shell-320-before-after.png)
+
+![02 — Today at 320px: clipped occasion rail before, visible 5-cell grid + sticky action dock after](../assets/mobile-hd040/02-today-320-before-after.png)
+
+![03 — Calibrator at 390px: missing safe-area insets before, DialogSurface padding after](../assets/mobile-hd040/03-calibrator-safe-area-before-after.png)
 
 ---
 
@@ -227,3 +237,17 @@ Expected:
 2. **Safe-sim hook in production CSS:** a ~5-line `html[data-safe-sim="notch"]` override is recommended for repeatable QA; confirm it is acceptable to ship rather than gate it to dev only.
 3. **Action dock contents:** proposed `WEAR TODAY ->` + `[BRIEF]` + shortlist toggle. Should it also include a one-tap archive/modify affordance, or do destructive actions stay in the card?
 4. **Sequencing with HD-039:** the JustRenderedView overlay should adopt `DialogSurface`; confirm whether HD-039 lands before this plan (then step 5 migrates it) or this plan lands first (then HD-039 implements against the contract).
+
+
+---
+
+## Implementation Record (2026-12-19)
+
+Implemented in the working tree on top of `5cbee6f`:
+
+- `src/styles/globals.css`: safe-area token aliases + QA notch simulation, `.pt-safe`/`.px-safe`/`.safe-page-*`/`.mobile-gutter`, `.pb-safe-nav`, 16px coarse-pointer form rule, mobile 11px type floor, `.tap`/`.tap-dense`, action/tab 36px floor, seam clearance and completion-dock offsets.
+- `src/app/layout.tsx`: `interactiveWidget: "resizes-content"` (zoom still unrestricted); `src/app/page.tsx`: compact `<640px` header + `MENU` trigger, mobile menu state, 5-cell occasion grid with active-tab scroll, safe gutters, bottom-nav `aria-current` + marker, a11y carousel controls (5-cell dot hit areas, ArrowLeft/Right/Home/End, live label, relative scroll math) and the sticky `MobileOutfitActionDock`; completion-dock stacking uses `--mobile-action-dock-height`.
+- New `MobileMenuSheet`, `DialogSurface` (+ `useDialogSurface`), `MobileOutfitActionDock`; `ImageLightbox`, `TasteCalibratorModal`, `ArchivedQueuePanel` drawer and `JustRenderedView` now use the shared dialog contract; `OutfitCard`, `LookDeckCycler`, `QueuesHubView`, `WeekAndTripView` get mobile label/seam/tap adjustments.
+- `src/shared/deck-selection.ts`: new `resolveMobileCarouselIndex()` used by the mobile carousel + tests in `tests/shared/deck-selection.test.ts`; new `tests/invariants/mobile-experience.test.ts` for the shell/a11y/CSS contract.
+- `scripts/verify/mobile-layout.mjs` + `npm run test:mobile` (opt-in CDP audit): passed for 320×568 and 390×844 over Today, 5-Day, Laundry, Closet, Queues and Settings — zero overflow, clipped controls, sub-24px targets or <16px inputs.
+- Verified locally: `npm run typecheck`, `npm test`, `npm run test:all`, `DOCKER_BUILD=1 npm run build`; manual checks cover the menu dialog contract (Escape/Back, focus, inert, scroll lock), calibrator and lightbox flows, and `data-safe-sim="notch"` (`47px` header offset / `34px` nav inset).

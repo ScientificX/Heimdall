@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/ui/HeimdallLoader";
+import { DialogSurface } from "@/components/ui/DialogSurface";
 import { useImageLightbox } from "@/components/ui/ImageLightbox";
+import { useDialogSurface } from "@/hooks/useDialogSurface";
 import { appendMediaVersion } from "@/shared/media-url";
 import {
   bucketToCalibrationLane,
@@ -74,6 +76,11 @@ export function TasteCalibratorModal({
   onCompleted,
 }: TasteCalibratorModalProps) {
   const { openLightbox } = useImageLightbox();
+  const { surfaceRef, isTop } = useDialogSurface<HTMLDivElement>({
+    open,
+    onClose,
+    history: true,
+  });
   const resolveDefaultLane = useCallback((): CalibrationLaneId => {
     if (initialLane) return initialLane;
     if (bucketFilter) return bucketToCalibrationLane(bucketFilter);
@@ -267,10 +274,7 @@ export function TasteCalibratorModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-        return;
-      }
+      if (!isTop()) return;
       if (loading || submitting || result || !currentDuel) return;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
@@ -291,7 +295,7 @@ export function TasteCalibratorModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, loading, submitting, result, currentDuel, handleChoice, handleUndo, onClose]);
+  }, [open, loading, submitting, result, currentDuel, handleChoice, handleUndo, isTop]);
 
   const effectiveProfile = result?.tasteProfile || tasteProfile;
 
@@ -315,11 +319,13 @@ export function TasteCalibratorModal({
       : DEFAULT_LANE_WEIGHTS;
 
   return (
+    <DialogSurface>
     <div
+      ref={surfaceRef}
       role="dialog"
       aria-modal="true"
       aria-label="30-Second Taste Calibrator"
-      className="fixed inset-0 z-50 h-[100dvh] flex flex-col bg-[var(--bg-void)] text-[var(--ink-primary)] overflow-hidden"
+      className="fixed inset-0 z-50 h-[100dvh] flex flex-col bg-[var(--bg-void)] text-[var(--ink-primary)] overflow-hidden pt-safe px-safe"
     >
       {/* Top Opaque Telemetry Header */}
       <header className="shrink-0 border-b border-[var(--border-grid)] bg-[var(--bg-panel)]">
@@ -354,7 +360,7 @@ export function TasteCalibratorModal({
             type="button"
             onClick={onClose}
             aria-label="Close calibrator"
-            className="action-cell action-cell--crimson py-1.5 px-2.5 text-xs shrink-0"
+            className="action-cell action-cell--crimson tap py-1.5 px-2.5 text-xs shrink-0"
           >
             CLOSE [X]
           </button>
@@ -374,7 +380,7 @@ export function TasteCalibratorModal({
                 aria-selected={active}
                 disabled={submitting}
                 onClick={() => handleSelectLane(laneId)}
-                className="tab-secondary px-2.5 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] uppercase tracking-[0.06em] whitespace-nowrap flex items-center gap-1.5 shrink-0"
+                className="tab-secondary tap-dense px-2.5 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] uppercase tracking-[0.06em] whitespace-nowrap flex items-center gap-1.5 shrink-0"
               >
                 {calibrated && <span>[✓]</span>}
                 <span>{meta.shortLabel}</span>
@@ -687,5 +693,6 @@ export function TasteCalibratorModal({
         </footer>
       )}
     </div>
+    </DialogSurface>
   );
 }

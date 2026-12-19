@@ -67,7 +67,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-4">
+    <div className="min-h-[100dvh] safe-page-4 bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-center justify-center">
       <div className="w-full max-w-md swiss-grid md:grid-cols-[1.875rem_minmax(0,1fr)]">
         <aside className="ticket-spine hidden md:flex">
           <span>HEIMDALL // BUILD 05.4</span>

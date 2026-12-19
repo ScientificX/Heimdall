@@ -135,6 +135,23 @@ export function resolveDeckSelection(input: {
   };
 }
 
+/**
+ * Maps a mobile Top-5 carousel's scrollLeft to a slide index using the
+ * rendered slide width + gap (rather than a page-relative offsetLeft).
+ */
+export function resolveMobileCarouselIndex(
+  scrollLeft: number,
+  clientWidth: number,
+  gap: number,
+  length: number
+): number {
+  if (length <= 0) return 0;
+  if (!Number.isFinite(scrollLeft) || !Number.isFinite(clientWidth) || clientWidth <= 0) return 0;
+  const step = clientWidth + (Number.isFinite(gap) ? Math.max(0, gap) : 0);
+  if (step <= 0) return 0;
+  return clampIndex(Math.round(scrollLeft / step), length);
+}
+
 export function resolveMobileSlideIndex(
   topFiveHashes: string[],
   activeHash: string | null,

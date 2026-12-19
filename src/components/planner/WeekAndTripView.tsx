@@ -172,10 +172,13 @@ export function WeekAndTripView({
 
         <div className="bg-[var(--bg-panel)] min-w-0">
           <div className="chrome-cap-strip">
-            <span className="dymo-punch">
-              SYS.PLAN // 5-DAY ANTI-REPEAT &amp; TRIP CAPSULE SOLVER
+            <span className="dymo-punch truncate">
+              <span className="sm:hidden">SYS.PLAN // 5-DAY</span>
+              <span className="hidden sm:inline">
+                SYS.PLAN // 5-DAY ANTI-REPEAT &amp; TRIP CAPSULE SOLVER
+              </span>
             </span>
-            <span className="dymo-punch">
+            <span className="hidden sm:inline-flex dymo-punch">
               [{subTab === "week" ? "5-DAY HORIZON" : `${tripDays.length}-DAY CAPSULE`}]
             </span>
           </div>
@@ -257,7 +260,7 @@ export function WeekAndTripView({
                   <div>
                     {idx === 0 ? (
                       <div className="chrome-cap-strip">
-                        <span className="dymo-punch">
+                        <span className="dymo-punch truncate min-w-0">
                           D01 // {day.dayName.slice(0, 3).toUpperCase()}
                         </span>
                         <span className="vinyl-sticker text-[0.625rem] tabular-nums">

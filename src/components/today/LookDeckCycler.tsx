@@ -548,7 +548,7 @@ export function LookDeckCycler({
       <div className="swiss-grid">
         <div className="swiss-cell swiss-cell--panel p-0">
           <div className="chrome-cap-strip">
-            <span className="dymo-punch">
+            <span className="dymo-punch truncate min-w-0">
               SYS.DECK // {modeLabel} // [{counterLabel}]
             </span>
             <span className="hidden sm:inline-flex dymo-punch">

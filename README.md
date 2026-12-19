@@ -169,6 +169,8 @@ The worker also mounts `./data/system:/app/config:ro` for its system-level confi
 
 1. Open your Heimdall URL (e.g., `https://heimdall.toesk.uk` or your own reverse-proxied / Tailscale Serve host) in Safari on iOS or Chrome on Android.
 2. Select **Add to Home Screen** to launch Heimdall as a standalone portrait PWA ([`public/manifest.json`](public/manifest.json)) with responsive telemetry controls down to `320px`.
+3. Below `640px` the header collapses to brand + weather + **MENU** (scope toggles, theme, calibrator, admin, settings, sign-out); five occasion modes stay visible, the active look has a sticky **WEAR TODAY ->** dock, and safe-area insets clear the notch/home indicator. Full-screen surfaces share one focus-trapped, scroll-locked dialog contract.
+4. Optional layout regression check (needs a running server on an isolated `HEIMDALL_DATA_DIR` copy and a session cookie): `node scripts/verify/mobile-layout.mjs --cookie heimdall_session=<token>` — or wrap it as `npm run test:mobile -- --cookie heimdall_session=<token>`. It emulates 320×568 and 390×844 through Chrome DevTools (`npm test` itself stays browser-free).
 
 ### 4. Optional Single-Node OpenSearch Stack
 

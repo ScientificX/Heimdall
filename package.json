@@ -11,7 +11,8 @@
     "test:coverage": "node scripts/tools/run-tests.mjs --coverage",
     "test:verify": "node scripts/tools/run-tests.mjs --verify-only",
     "test:all": "node scripts/tools/run-tests.mjs --all",
-    "test:worker": "DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/tests/test_worker.py"
+    "test:worker": "DISABLE_ONNX=1 PYTHONPATH=services/enrichment-worker pytest -v services/enrichment-worker/tests/test_worker.py",
+    "test:mobile": "node scripts/verify/mobile-layout.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",

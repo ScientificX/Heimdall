@@ -2,7 +2,9 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { HeimdallModuleLoader } from "@/components/ui/HeimdallLoader";
+import { DialogSurface } from "@/components/ui/DialogSurface";
 import { useImageLightbox } from "@/components/ui/ImageLightbox";
+import { useDialogSurface } from "@/hooks/useDialogSurface";
 import { appendMediaVersion, getDegradedBadgeInfo, toMediaVersion } from "@/shared/media-url";
 import type { RenderBatch, RenderBatchItem } from "@/types";
 
@@ -97,14 +99,17 @@ function RenderedItemCard({
 }
 
 export function JustRenderedView({ jobId, onClose }: JustRenderedViewProps) {
-  const { openLightbox, closeLightbox, isOpen: lightboxOpen } = useImageLightbox();
+  const { openLightbox } = useImageLightbox();
   const [batch, setBatch] = useState<RenderBatch | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ status: number | null; message: string } | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const { surfaceRef } = useDialogSurface<HTMLDivElement>({
+    open: true,
+    onClose,
+    initialFocusRef: closeButtonRef,
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -151,33 +156,6 @@ export function JustRenderedView({ jobId, onClose }: JustRenderedViewProps) {
     return () => controller.abort();
   }, [jobId, reloadToken]);
 
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, []);
-
-  useEffect(() => {
-    closeButtonRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (lightboxOpen) {
-        closeLightbox();
-        return;
-      }
-      onCloseRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [closeLightbox, lightboxOpen]);
-
   function handleInspect(item: RenderBatchItem, src: string) {
     const degraded = getDegradedBadgeInfo(item.renderMeta);
     openLightbox({
@@ -195,11 +173,13 @@ export function JustRenderedView({ jobId, onClose }: JustRenderedViewProps) {
   const renderedCount = batch?.renderedCount ?? 0;
 
   return (
+    <DialogSurface>
     <div
+      ref={surfaceRef}
       role="dialog"
       aria-modal="true"
       aria-labelledby="just-rendered-title"
-      className="fixed inset-0 z-[80] flex flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
+      className="fixed inset-0 z-[80] flex flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)] pt-safe px-safe pb-safe"
     >
       <header className="shrink-0 border-b border-[var(--border-grid)] bg-[var(--bg-panel)]">
         <div className="chrome-cap-strip">
@@ -240,7 +220,7 @@ export function JustRenderedView({ jobId, onClose }: JustRenderedViewProps) {
         </div>
       </header>
 
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-3">
         <div className="max-w-6xl mx-auto px-3 sm:px-5 py-3 sm:py-4">
           {loading && (
             <HeimdallModuleLoader
@@ -316,5 +296,6 @@ export function JustRenderedView({ jobId, onClose }: JustRenderedViewProps) {
         </div>
       </div>
     </div>
+    </DialogSurface>
   );
 }

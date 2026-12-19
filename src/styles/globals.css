@@ -1,6 +1,25 @@
 @import "tailwindcss";
 @import "./tokens.css";
 
+/* HD-040 — mobile safe-area, input and touch primitives */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --mobile-nav-height: 51px;
+  --mobile-nav-total: calc(var(--mobile-nav-height) + var(--safe-bottom));
+  --mobile-action-dock-height: 58px;
+}
+
+/* QA-only notch simulation (see docs/plans/2026-12-19-mobile-experience-hardening.md) */
+html[data-safe-sim="notch"] {
+  --safe-top: 47px;
+  --safe-bottom: 34px;
+  --safe-left: 0px;
+  --safe-right: 0px;
+}
+
 @theme {
   --color-canvas: var(--bg-canvas);
   --color-panel: var(--bg-panel);
@@ -93,7 +112,96 @@ input[type="range"]::-moz-range-thumb {
 
 /* Safe-area padding for mobile PWA bottom navigation */
 .pb-safe-nav {
-  padding-bottom: calc(0.35rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(0.35rem + var(--safe-bottom));
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.pt-safe {
+  padding-top: var(--safe-top);
+}
+
+/* HD-040 — reserve the module seam-sticker width so titles never sit under it */
+.chrome-cap-strip--seam {
+  padding-right: 5.75rem;
+}
+@media (min-width: 640px) {
+  .chrome-cap-strip--seam {
+    padding-right: 6.5rem;
+  }
+}
+
+.px-safe {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+/* Standalone shells: add the iPhone inset on top of their existing p-4/p-6 gutter */
+.safe-page-4 {
+  padding: calc(1rem + var(--safe-top)) calc(1rem + var(--safe-right))
+    calc(1rem + var(--safe-bottom)) calc(1rem + var(--safe-left));
+}
+.safe-page-6 {
+  padding: calc(1.5rem + var(--safe-top)) calc(1.5rem + var(--safe-right))
+    calc(1.5rem + var(--safe-bottom)) calc(1.5rem + var(--safe-left));
+}
+
+/* Mobile page gutter = Tailwind's px-2.5/sm:px-5 + device side insets */
+@media (max-width: 767px) {
+  .mobile-gutter {
+    padding-left: calc(0.625rem + var(--safe-left));
+    padding-right: calc(0.625rem + var(--safe-right));
+  }
+}
+@media (min-width: 640px) and (max-width: 767px) {
+  .mobile-gutter {
+    padding-left: calc(1.25rem + var(--safe-left));
+    padding-right: calc(1.25rem + var(--safe-right));
+  }
+}
+
+/* HD-040 — coarse-pointer fields must stay at 16px so iOS does not auto-zoom.
+   Unlayered on purpose: Tailwind's text-xs utility lives in @layer utilities. */
+@media (pointer: coarse), (max-width: 767px) {
+  input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
+    line-height: 1.35;
+  }
+}
+
+/* HD-040 — mobile typography floor: 9/10px utility labels become 11px below md */
+@media (max-width: 767px) {
+  [class~="text-[0.5rem]"],
+  [class~="text-[0.5625rem]"],
+  [class~="text-[0.625rem]"] {
+    font-size: 0.6875rem;
+    line-height: 1.35;
+  }
+}
+
+/* HD-040 — shared touch-target floors (hit area may be larger than the mark) */
+.tap {
+  min-width: 44px;
+  min-height: 44px;
+}
+.tap-dense {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+/* HD-040 — completion dock offsets above the mobile nav / action dock */
+.mobile-dock-offset {
+  bottom: 1.25rem;
+}
+@media (max-width: 767px) {
+  .mobile-dock-offset {
+    bottom: calc(var(--mobile-nav-total) + 0.5rem);
+  }
+  .mobile-dock-offset--action {
+    bottom: calc(var(--mobile-nav-total) + var(--mobile-action-dock-height) + 0.5rem);
+  }
 }
 
 /* Offscreen layout skipping for large garment grids */
@@ -125,4 +233,20 @@ input[type="range"]::-moz-range-thumb {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--signal-volt);
+}
+
+/* HD-040 — shared mobile hit-area floors for every action/matrix control.
+   Kept in @layer components so explicit Tailwind min-h utilities can raise
+   individual primary controls above this dense 36px baseline. */
+@layer components {
+  @media (max-width: 767px) {
+    :is(button, a).action-cell,
+    :is(button, a).tab-secondary {
+      min-height: 36px;
+    }
+    :is(button, a).action-cell,
+    :is(button, a).tab-secondary {
+      min-width: 36px;
+    }
+  }
 }

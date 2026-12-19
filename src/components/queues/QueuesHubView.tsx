@@ -276,9 +276,12 @@ export function QueuesHubView({
           </aside>
 
           <div className="bg-[var(--bg-panel)] min-w-0">
-            <header className="chrome-cap-strip pr-24 sm:pr-28">
+            <header className="chrome-cap-strip chrome-cap-strip--seam">
               <span className="dymo-punch truncate">
-                SYS.QUEUES // ARCHIVE · IMGEN BAKE · CALIBRATION
+                <span className="sm:hidden">SYS.QUEUES // HUB</span>
+                <span className="hidden sm:inline">
+                  SYS.QUEUES // ARCHIVE · IMGEN BAKE · CALIBRATION
+                </span>
               </span>
             </header>
 

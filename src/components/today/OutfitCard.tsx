@@ -170,8 +170,13 @@ export function OutfitCard({
           {/* Layer 2: Stamped Specular Chrome Rail + Matte Dymo Knockout */}
           <header className={`chrome-cap-strip ${hasSeamSticker ? "pr-40 sm:pr-48" : ""}`.trim()}>
             <span className="dymo-punch truncate">
-              {indexCode} // {outfit.lookbookImage ? "1:1 LOOKBOOK" : "SPECIMEN MATRIX"} // #
-              {outfit.signatureHash.slice(0, 6)}
+              <span className="sm:hidden">
+                {indexCode} // {outfit.lookbookImage ? "LOOKBOOK" : "SPECIMEN"}
+              </span>
+              <span className="hidden sm:inline">
+                {indexCode} // {outfit.lookbookImage ? "1:1 LOOKBOOK" : "SPECIMEN MATRIX"} // #
+                {outfit.signatureHash.slice(0, 6)}
+              </span>
             </span>
             {!hasSeamSticker && (
               <span className="dymo-punch shrink-0">
@@ -203,7 +208,7 @@ export function OutfitCard({
                               }
                             }}
                             title="Render an exact 1:1 portrait directly without queueing"
-                            className="border border-[#C8FF00] bg-[#090A0D] px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[#C8FF00] hover:bg-[#C8FF00] hover:text-[#090A0D] whitespace-nowrap disabled:opacity-60"
+                            className="tap-dense border border-[#C8FF00] bg-[#090A0D] px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[#C8FF00] hover:bg-[#C8FF00] hover:text-[#090A0D] whitespace-nowrap disabled:opacity-60"
                           >
                             {isBakingInAntigravity ? (
                               <HeimdallActionBusy label="BAKING" tone="orange" />
@@ -217,7 +222,7 @@ export function OutfitCard({
                       <button
                         type="button"
                         onClick={() => setViewMode("cutouts")}
-                        className="border border-[#3B414F] px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[#F2F4F0] hover:bg-[var(--signal-volt)] hover:text-[#090A0D] hover:border-[#090A0D] whitespace-nowrap"
+                        className="tap-dense border border-[#3B414F] px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-[0.08em] text-[#F2F4F0] hover:bg-[var(--signal-volt)] hover:text-[#090A0D] hover:border-[#090A0D] whitespace-nowrap"
                       >
                         [CUTOUTS]
                       </button>
@@ -320,7 +325,7 @@ export function OutfitCard({
                             }
                           }}
                           title="Re-render single 1:1 lookbook with a fresh backdrop (1 credit)"
-                          className="action-cell text-[0.625rem] whitespace-nowrap"
+                          className="action-cell tap-dense text-[0.625rem] whitespace-nowrap"
                         >
                           {isBakingInAntigravity ? (
                             <HeimdallActionBusy label="BAKING" tone="orange" />
@@ -347,7 +352,7 @@ export function OutfitCard({
                                     setBusyAction(null);
                                   }
                                 }}
-                                className="action-cell action-cell--crimson text-[0.625rem] whitespace-nowrap"
+                                className="action-cell action-cell--crimson tap-dense text-[0.625rem] whitespace-nowrap"
                               >
                                 {busyAction === "delete" ? "[DELETING...]" : "CONFIRM DEL [X]"}
                               </button>
@@ -355,7 +360,7 @@ export function OutfitCard({
                                 type="button"
                                 disabled={busy}
                                 onClick={() => setConfirmDelete(false)}
-                                className="action-cell text-[0.625rem] whitespace-nowrap"
+                                className="action-cell tap-dense text-[0.625rem] whitespace-nowrap"
                               >
                                 CANCEL
                               </button>
@@ -366,7 +371,7 @@ export function OutfitCard({
                               disabled={busy || isBakingInAntigravity}
                               onClick={() => setConfirmDelete(true)}
                               title="Delete this lookbook image and record"
-                              className="action-cell action-cell--crimson text-[0.625rem] whitespace-nowrap"
+                              className="action-cell action-cell--crimson tap-dense text-[0.625rem] whitespace-nowrap"
                             >
                               DEL
                             </button>
@@ -387,7 +392,7 @@ export function OutfitCard({
                         <button
                           type="button"
                           onClick={() => setViewMode("lookbook")}
-                          className="action-cell action-cell--tyvek py-0.5 px-2 text-[0.625rem]"
+                          className="action-cell action-cell--tyvek tap-dense py-0.5 px-2 text-[0.625rem]"
                         >
                           [LOOKBOOK]
                         </button>
@@ -561,7 +566,7 @@ export function OutfitCard({
                               type="button"
                               onClick={() => onSwapSlot(slotKey, item.id)}
                               title={`Cycle to next look with a different ${role.toLowerCase()}`}
-                              className="action-cell px-2 py-1 text-[0.625rem]"
+                              className="action-cell tap-dense px-2 py-1 text-[0.625rem]"
                             >
                               [SWAP]
                             </button>
@@ -668,7 +673,7 @@ export function OutfitCard({
                         setBusyAction(null);
                       }
                     }}
-                    className="flex-1 sm:flex-initial action-cell action-cell--volt chrome-frame justify-center min-h-[40px] px-4 whitespace-nowrap"
+                    className="tap flex-1 sm:flex-initial action-cell action-cell--volt chrome-frame justify-center min-h-[44px] px-4 whitespace-nowrap"
                   >
                     {busyAction === "wear" ? "[LOGGING...]" : "WEAR TODAY ->"}
                   </button>
@@ -684,7 +689,7 @@ export function OutfitCard({
                       }
                     }}
                     title="Log outfit without consuming shirt laundry wear budget"
-                    className="action-cell justify-center min-h-[40px] whitespace-nowrap"
+                    className="tap action-cell justify-center min-h-[44px] whitespace-nowrap"
                   >
                     BRIEF WEAR
                   </button>
@@ -699,7 +704,7 @@ export function OutfitCard({
                       title={
                         isShortlisted ? "Remove from shortlist" : "Save look to shortlist to compare"
                       }
-                      className="tab-secondary min-h-[2.375rem] px-2.5 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] font-semibold uppercase tracking-[0.06em]"
+                      className="tab-secondary tap min-h-[44px] px-2.5 py-1.5 border border-[var(--border-strong)] text-[0.6875rem] font-semibold uppercase tracking-[0.06em]"
                     >
                       <span className="sm:hidden">{isShortlisted ? "[★]" : "[☆]"}</span>
                       <span className="hidden sm:inline">
@@ -712,7 +717,7 @@ export function OutfitCard({
                     onClick={() => onFeedback(outfit, "boost")}
                     title="Boost pairwise affinity for these garments"
                     aria-label="Boost outfit affinity"
-                    className="action-cell min-h-[2.375rem] min-w-[2.375rem] px-2.5 py-1.5 justify-center text-xs font-bold"
+                    className="action-cell tap min-h-[44px] min-w-[44px] px-2.5 py-1.5 justify-center text-xs font-bold"
                   >
                     [+]
                   </button>
@@ -721,7 +726,7 @@ export function OutfitCard({
                     onClick={() => onFeedback(outfit, "skip")}
                     title="Penalize this pairing"
                     aria-label="Downrank outfit affinity"
-                    className="action-cell action-cell--crimson min-h-[2.375rem] min-w-[2.375rem] px-2.5 py-1.5 justify-center text-xs font-bold"
+                    className="action-cell action-cell--crimson tap min-h-[44px] min-w-[44px] px-2.5 py-1.5 justify-center text-xs font-bold"
                   >
                     [-]
                   </button>
@@ -738,7 +743,7 @@ export function OutfitCard({
                         }
                       }}
                       title="Archive / Never show this combination again"
-                      className="min-h-[2.375rem] action-cell action-cell--crimson whitespace-nowrap"
+                      className="tap min-h-[44px] action-cell action-cell--crimson whitespace-nowrap"
                     >
                       ARCHIVE [X]
                     </button>

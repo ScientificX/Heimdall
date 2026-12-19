@@ -4,6 +4,7 @@ import { DEFAULT_CONFIG, saveConfig } from "@/lib/core/config";
 import {
   resolveAdjacentDeckIndex,
   resolveDeckSelection,
+  resolveMobileCarouselIndex,
   resolveMobileSlideIndex,
 } from "@/shared/deck-selection";
 import { buildSemanticKey, computeOutfitHash, scoreOutfitCandidate } from "@/lib/styling/engine";
@@ -236,5 +237,16 @@ describe("deck-selection", () => {
     assert.equal(resolveAdjacentDeckIndex(3, null, "prev"), 2);
     assert.equal(resolveAdjacentDeckIndex(3, 2, "next"), 0);
     assert.equal(resolveAdjacentDeckIndex(3, 0, "prev"), 2);
+
+    // Mobile carousel scroll math: full slide + 16px gap, clamped to the slide
+    // count and safe for zero/invalid measurements (hidden mobile container).
+    assert.equal(resolveMobileCarouselIndex(0, 370, 16, 5), 0);
+    assert.equal(resolveMobileCarouselIndex(386, 370, 16, 5), 1);
+    assert.equal(resolveMobileCarouselIndex(386 * 4, 370, 16, 5), 4);
+    assert.equal(resolveMobileCarouselIndex(386 * 99, 370, 16, 5), 4);
+    assert.equal(resolveMobileCarouselIndex(9000, 370, 16, 0), 0);
+    assert.equal(resolveMobileCarouselIndex(Number.NaN, 370, 16, 5), 0);
+    assert.equal(resolveMobileCarouselIndex(100, 0, 16, 5), 0);
+    assert.equal(resolveMobileCarouselIndex(100, 370, -20, 5), 0);
   });
 });

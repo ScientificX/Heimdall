@@ -309,7 +309,7 @@ export function HeimdallBootChassis({
     ];
 
     return (
-      <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <div className="min-h-[100dvh] pt-safe px-safe pb-safe bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
         <header className="sticky top-0 z-40 border-b border-[var(--border-grid)] bg-[var(--bg-canvas)]">
           <div className="max-w-6xl mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -963,7 +963,7 @@ export interface HeimdallCompletionDockProps {
 export function HeimdallCompletionDock({
   tickets,
   onDismiss,
-  bottomOffsetClass = "bottom-[68px] md:bottom-5",
+  bottomOffsetClass = "mobile-dock-offset",
 }: HeimdallCompletionDockProps) {
   if (tickets.length === 0) return null;
   const visible = tickets.slice(-3);

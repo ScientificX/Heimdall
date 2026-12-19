@@ -1,6 +1,8 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { DialogSurface } from "@/components/ui/DialogSurface";
+import { useDialogSurface } from "@/hooks/useDialogSurface";
 
 export interface LightboxImage {
   src: string;
@@ -30,6 +32,7 @@ export function useImageLightbox(): ImageLightboxContextValue {
 export function ImageLightboxProvider({ children }: { children: React.ReactNode }) {
   const [active, setActive] = useState<LightboxImage | null>(null);
   const [zoomed, setZoomed] = useState(false);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const openLightbox = useCallback((img: LightboxImage) => {
     setZoomed(false);
@@ -41,32 +44,39 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
     setZoomed(false);
   }, []);
 
+  const { surfaceRef, isTop } = useDialogSurface<HTMLDivElement>({
+    open: Boolean(active),
+    onClose: closeLightbox,
+    initialFocusRef: closeButtonRef,
+    history: true,
+  });
+
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        closeLightbox();
-      } else if (e.key === "z" || e.key === "Z" || e.key === " ") {
+      if (!isTop()) return;
+      if (e.key === "z" || e.key === "Z" || e.key === " ") {
         e.preventDefault();
         setZoomed((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, closeLightbox]);
+  }, [active, isTop]);
 
   return (
     <ImageLightboxContext.Provider value={{ openLightbox, closeLightbox, isOpen: Boolean(active) }}>
       {children}
 
       {active && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={active.title || active.alt || "Image inspector"}
-          className="fixed inset-0 z-[100] bg-[#090A0D]/95 flex flex-col text-[#F2F4F0]"
-        >
+        <DialogSurface>
+          <div
+            ref={surfaceRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={active.title || active.alt || "Image inspector"}
+            className="fixed inset-0 z-[100] bg-[#090A0D]/95 flex flex-col text-[#F2F4F0] pt-safe px-safe pb-safe"
+          >
           {/* Top Opaque Telemetry Header */}
           <div className="chrome-cap-strip shrink-0">
             <span className="dymo-punch truncate">
@@ -76,15 +86,16 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
               <button
                 type="button"
                 onClick={() => setZoomed((v) => !v)}
-                className="dymo-punch hover:bg-[var(--signal-volt)] hover:text-[#090A0D] text-[0.625rem] font-bold uppercase tracking-[0.08em]"
+                className="dymo-punch tap hover:bg-[var(--signal-volt)] hover:text-[#090A0D] text-[0.625rem] font-bold uppercase tracking-[0.08em]"
               >
                 {zoomed ? "[FIT]" : "[ZOOM 2X]"}
               </button>
               <button
+                ref={closeButtonRef}
                 type="button"
                 onClick={closeLightbox}
                 aria-label="Close image inspector"
-                className="px-2 py-0.5 border border-[#090A0D] bg-[var(--signal-crimson)] text-[#F2F4F0] hover:bg-[#090A0D] hover:text-[var(--signal-crimson)] text-[0.625rem] font-bold uppercase tracking-[0.08em]"
+                className="tap px-2 py-0.5 border border-[#090A0D] bg-[var(--signal-crimson)] text-[#F2F4F0] hover:bg-[#090A0D] hover:text-[var(--signal-crimson)] text-[0.625rem] font-bold uppercase tracking-[0.08em]"
               >
                 CLOSE [X]
               </button>
@@ -148,7 +159,8 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
               [ESC] CLOSE · TAP IMAGE TO {zoomed ? "FIT" : "ZOOM"}
             </div>
           </div>
-        </div>
+          </div>
+        </DialogSurface>
       )}
     </ImageLightboxContext.Provider>
   );

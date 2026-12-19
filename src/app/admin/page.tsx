@@ -491,7 +491,7 @@ export default function AdminPage() {
 
   if (forbidden) {
     return (
-      <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-center justify-center p-6">
+      <div className="min-h-[100dvh] safe-page-6 bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-center justify-center">
         <div className="max-w-md w-full swiss-grid">
           <div className="swiss-cell swiss-cell--panel p-0 bg-[var(--bg-panel)]">
             <div className="chrome-cap-strip">
@@ -519,7 +519,7 @@ export default function AdminPage() {
 
   return (
     <JobsPollerProvider value={adminJobsPoller}>
-      <div className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <div className="min-h-[100dvh] pt-safe px-safe pb-safe bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <HeimdallCompletionDock
         tickets={tickets}
         onDismiss={dismissTicket}

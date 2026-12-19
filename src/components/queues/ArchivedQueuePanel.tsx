@@ -2,7 +2,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HeimdallActionBusy } from "@/components/ui/HeimdallLoader";
+import { DialogSurface } from "@/components/ui/DialogSurface";
 import { useImageLightbox } from "@/components/ui/ImageLightbox";
+import { useDialogSurface } from "@/hooks/useDialogSurface";
 import type { ArchivedCombination, DayMode, Garment } from "@/types";
 
 interface ArchivedQueuePanelProps {
@@ -41,6 +43,10 @@ export function ArchivedQueuePanel({
   onUpdateReason,
 }: ArchivedQueuePanelProps) {
   const { openLightbox } = useImageLightbox();
+  const { surfaceRef } = useDialogSurface<HTMLElement>({
+    open: variant === "drawer",
+    onClose: onClose ?? (() => {}),
+  });
   const [query, setQuery] = useState("");
   const [modeFilter, setModeFilter] = useState<"all" | DayMode>("all");
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -423,16 +429,24 @@ export function ArchivedQueuePanel({
 
   if (variant === "drawer") {
     return (
-      <div className="fixed inset-0 z-50 flex justify-end bg-[#090A0D]/80">
-        <div
-          className="fixed inset-0"
-          onClick={onClose}
-          aria-hidden="true"
-        />
-        <aside className="relative z-10 w-full max-w-[32.5rem] h-full border-l border-[var(--border-strong)] bg-[var(--bg-canvas)]">
-          {content}
-        </aside>
-      </div>
+      <DialogSurface>
+        <div className="fixed inset-0 z-50 flex justify-end bg-[#090A0D]/80">
+          <div
+            className="fixed inset-0"
+            onClick={onClose}
+            aria-hidden="true"
+          />
+          <aside
+            ref={surfaceRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Archived combinations"
+            className="relative z-10 w-full max-w-[32.5rem] h-full border-l border-[var(--border-strong)] bg-[var(--bg-canvas)] pt-safe pb-safe px-safe"
+          >
+            {content}
+          </aside>
+        </div>
+      </DialogSurface>
     );
   }
 

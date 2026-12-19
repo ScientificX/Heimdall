@@ -1,3 +1,5 @@
+import type { LookbookRenderMeta } from "./lookbook";
+
 export type JobPoolName =
   | "cv_sidecar"
   | "imgen_gateway"
@@ -103,4 +105,30 @@ export interface TenantJobPoolSummary {
   queued: number;
   waitingExternal: number;
   paused: number;
+}
+
+export type RenderJobType =
+  | "lookbook.render"
+  | "bake_queue.flush"
+  | "triptych.run"
+  | "antigravity.bake";
+
+export interface RenderBatchItem {
+  signatureHash: string;
+  lookbookId: string | null;
+  title: string;
+  filePath: string | null;
+  createdAt: string | null;
+  renderMeta: LookbookRenderMeta | null;
+  unavailable: boolean;
+}
+
+export interface RenderBatch {
+  jobId: string;
+  jobType: RenderJobType;
+  status: JobStatus;
+  completedAtMs: number | null;
+  requestedCount: number;
+  renderedCount: number;
+  items: RenderBatchItem[];
 }

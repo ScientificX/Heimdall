@@ -4,6 +4,7 @@ import {
   DEFAULT_ROUTE_STATE,
   formatRouteDocumentTitle,
   normalizeOutfitHashParam,
+  normalizeRenderJobIdParam,
   parseRouteFromSearch,
   serializeRouteToSearch,
 } from "@/shared/url-router";
@@ -84,6 +85,36 @@ describe("url-router", () => {
     assert.equal(inherited.route.closetQuery, "linen");
   });
 
+  it("parses the cross-portal rendered job id and ignores invalid values", () => {
+    const jobId = "job_mxrgowpm_c1f1a3";
+    assert.equal(normalizeRenderJobIdParam(jobId), jobId);
+    assert.equal(normalizeRenderJobIdParam(`  ${jobId}  `), jobId);
+    assert.equal(normalizeRenderJobIdParam("bad/id"), null);
+    assert.equal(normalizeRenderJobIdParam("abc"), null);
+    assert.equal(normalizeRenderJobIdParam("a".repeat(81)), null);
+
+    const onQueues = parseRouteFromSearch(`?tab=queues&queue=bake&rendered=${jobId}`);
+    assert.equal(onQueues.route.tab, "queues");
+    assert.equal(onQueues.route.queueView, "bake");
+    assert.equal(onQueues.route.renderedJob, jobId);
+
+    const onToday = parseRouteFromSearch(`?outfit=a1b2c3d4e5f6a7&rendered=${jobId}`);
+    assert.equal(onToday.route.tab, "today");
+    assert.equal(onToday.route.view, "deck");
+    assert.equal(onToday.route.outfit, "a1b2c3d4e5f6a7");
+    assert.equal(onToday.route.renderedJob, jobId);
+
+    const invalid = parseRouteFromSearch("?tab=queues&rendered=bad%2Fid&queue=bake");
+    assert.equal(invalid.route.renderedJob, null);
+    assert.equal(invalid.route.tab, "queues");
+    assert.equal(invalid.route.queueView, "bake");
+
+    const inherited = parseRouteFromSearch("tab=closet&panel=cpw", {
+      renderedJob: jobId,
+    });
+    assert.equal(inherited.route.renderedJob, jobId);
+  });
+
   it("serializes canonical queries and formats route document titles", () => {
     assert.equal(serializeRouteToSearch(DEFAULT_ROUTE_STATE), "");
 
@@ -145,6 +176,24 @@ describe("url-router", () => {
       "?tab=queues&queue=bake"
     );
 
+    const renderedJob = "job_mxrgowpm_c1f1a3";
+    assert.equal(
+      serializeRouteToSearch({
+        ...DEFAULT_ROUTE_STATE,
+        renderedJob,
+      }),
+      `?rendered=${renderedJob}`
+    );
+    assert.equal(
+      serializeRouteToSearch({
+        ...DEFAULT_ROUTE_STATE,
+        tab: "queues",
+        queueView: "bake",
+        renderedJob,
+      }),
+      `?tab=queues&queue=bake&rendered=${renderedJob}`
+    );
+
     assert.equal(formatRouteDocumentTitle(DEFAULT_ROUTE_STATE), "Heimdall · Today");
     assert.equal(formatRouteDocumentTitle({ ...DEFAULT_ROUTE_STATE, tab: "week" }), "Heimdall · 5-Day & Trip");
     assert.equal(formatRouteDocumentTitle({ ...DEFAULT_ROUTE_STATE, tab: "laundry" }), "Heimdall · Laundry Hub");
@@ -181,6 +230,15 @@ describe("url-router", () => {
     assert.equal(
       formatRouteDocumentTitle({ ...DEFAULT_ROUTE_STATE, locked: ["g1"], mode: "zero_iron_rush" }),
       "Heimdall · Zero-Iron Rush (Pinned)"
+    );
+    assert.equal(
+      formatRouteDocumentTitle({
+        ...DEFAULT_ROUTE_STATE,
+        tab: "queues",
+        queueView: "bake",
+        renderedJob,
+      }),
+      "Heimdall · Just Rendered"
     );
   });
 });

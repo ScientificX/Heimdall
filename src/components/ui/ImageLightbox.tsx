@@ -14,11 +14,13 @@ export interface LightboxImage {
 interface ImageLightboxContextValue {
   openLightbox: (img: LightboxImage) => void;
   closeLightbox: () => void;
+  isOpen: boolean;
 }
 
 const ImageLightboxContext = createContext<ImageLightboxContextValue>({
   openLightbox: () => {},
   closeLightbox: () => {},
+  isOpen: false,
 });
 
 export function useImageLightbox(): ImageLightboxContextValue {
@@ -55,7 +57,7 @@ export function ImageLightboxProvider({ children }: { children: React.ReactNode 
   }, [active, closeLightbox]);
 
   return (
-    <ImageLightboxContext.Provider value={{ openLightbox, closeLightbox }}>
+    <ImageLightboxContext.Provider value={{ openLightbox, closeLightbox, isOpen: Boolean(active) }}>
       {children}
 
       {active && (

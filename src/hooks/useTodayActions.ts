@@ -24,6 +24,7 @@ import { useAtelierRouter } from "@/hooks/useAtelierRouter";
 import { useCompletionTickets } from "@/hooks/useCompletionTickets";
 import { useHeimdallTheme } from "@/hooks/useHeimdallTheme";
 import { resolveMobileSlideIndex } from "@/shared/deck-selection";
+import { extractRenderJobId, formatRenderCompletionAction } from "@/shared/render-completion";
 import {
   type ActiveTab,
   parseRouteFromSearch,
@@ -61,6 +62,16 @@ import type { AppStatePayload, NotifyOptions } from "@/hooks/today-types";
 
 export function useTodayActions(props: { byId: Map<string, Garment>; fetchFullState: (opts?: { m?: DayMode; locks?: string[]; temp?: string; rain?: string; outfit?: string | null; }) => Promise<void>; flushLastRenderedRef: React.RefObject<number>; flushStartedAtRef: React.RefObject<number>; isAdmin: boolean; jobsPoller: UseJobsPollerResult; navigate: (patchOrUpdater: Partial<AtelierRouteState> | ((prev: AtelierRouteState) => AtelierRouteState), opts?: { replace?: boolean; scrollTop?: boolean; }) => void; notify: (msg: string, opts?: NotifyOptions) => void; pendingDesktopScrollRef: React.RefObject<{ hash: string; prevIdx: number; baselineOutfits: ScoredOutfit[] | null; } | null>; postAction: (payload: Record<string, unknown>, successMsg?: string, optimisticUpdater?: (prev: AppStatePayload) => AppStatePayload, meta?: { category?: string; tone?: CompletionTone; handleErrorLocally?: boolean; }) => Promise<any>; resolvedImgenEngine: "live_gateway" | "antigravity_direct"; routeRef: React.RefObject<AtelierRouteState>; setActiveFlushJobId: React.Dispatch<React.SetStateAction<string | null>>; setFlushingProgress: React.Dispatch<React.SetStateAction<{ done: number; total: number; activeHash?: string; } | null>>; setMobileSlideHash: React.Dispatch<React.SetStateAction<string | null>>; setMobileSlideIdx: React.Dispatch<React.SetStateAction<number>>; setState: React.Dispatch<React.SetStateAction<AppStatePayload | null>>; state: AppStatePayload; tab: ActiveTab; todayOutfits: ScoredOutfit[]; todayView: TodayViewMode; }) {
   const { byId, fetchFullState, flushLastRenderedRef, flushStartedAtRef, isAdmin, jobsPoller, navigate, notify, pendingDesktopScrollRef, postAction, resolvedImgenEngine, routeRef, setActiveFlushJobId, setFlushingProgress, setMobileSlideHash, setMobileSlideIdx, setState, state, tab, todayOutfits, todayView } = props;
+
+  const justRenderedAction = (
+    response: unknown
+  ): Pick<NotifyOptions, "actionLabel" | "onAction"> => {
+    const jobId = extractRenderJobId(response);
+    const actionLabel = jobId ? formatRenderCompletionAction(1) : null;
+    return jobId && actionLabel
+      ? { actionLabel, onAction: () => navigate({ renderedJob: jobId }) }
+      : {};
+  };
 
   const anchorActiveOutfit = (o: ScoredOutfit) => {
     if (tab === "today" && todayView === "deck") {
@@ -336,6 +347,7 @@ export function useTodayActions(props: { byId: Map<string, Garment>; fetchFullSt
         tone: "done",
         category: "LOOKBOOK",
         durationMs: renderElapsed,
+        ...justRenderedAction(res),
       });
     } else {
       const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
@@ -387,6 +399,7 @@ export function useTodayActions(props: { byId: Map<string, Garment>; fetchFullSt
         tone: "done",
         category: "LOOKBOOK",
         durationMs: renderElapsed,
+        ...justRenderedAction(res),
       });
     } else {
       const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);
@@ -471,6 +484,7 @@ export function useTodayActions(props: { byId: Map<string, Garment>; fetchFullSt
         tone: "done",
         category: "LOOKBOOK",
         durationMs: renderElapsed,
+        ...justRenderedAction(res),
       });
     } else {
       const canInspect = state?.currentUser?.role === "admin" && Boolean(res.traceId);

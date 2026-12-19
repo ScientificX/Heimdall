@@ -59,7 +59,7 @@ describe("design-system and API tenancy static invariants", () => {
   it("verifies authentication and runWithTenant wrappers across all src/app/api routes", () => {
     const apiRoot = path.join(REPO_ROOT, "src/app/api");
     const routes = collectFiles(apiRoot, (rel) => rel.endsWith("/route.ts"));
-    assert.equal(routes.length, 17);
+    assert.equal(routes.length, 18);
 
     const publicAuthRoutes = new Set([
       "src/app/api/auth/login/route.ts",

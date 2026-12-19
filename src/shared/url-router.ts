@@ -21,6 +21,7 @@ export interface AtelierRouteState {
   closetAnalytics: ClosetAnalyticsTab;
   closetQuery: string;
   queueView: QueueTab;
+  renderedJob: string | null;
 }
 
 export const DEFAULT_ROUTE_STATE: AtelierRouteState = {
@@ -39,14 +40,22 @@ export const DEFAULT_ROUTE_STATE: AtelierRouteState = {
   closetAnalytics: "orphans",
   closetQuery: "",
   queueView: "all",
+  renderedJob: null,
 };
 
 const OUTFIT_HASH_RE = /^[a-zA-Z0-9_-]{6,64}$/;
+const RENDER_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 
 export function normalizeOutfitHashParam(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   return OUTFIT_HASH_RE.test(trimmed) ? trimmed : null;
+}
+
+export function normalizeRenderJobIdParam(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return RENDER_JOB_ID_RE.test(trimmed) ? trimmed : null;
 }
 
 const VALID_TABS = new Set<ActiveTab>(["today", "week", "laundry", "closet", "queues", "config"]);
@@ -100,6 +109,7 @@ export function parseRouteFromSearch(
     locked: Array.isArray(base?.locked)
       ? Array.from(new Set(base.locked.map((s) => String(s).trim()).filter(Boolean)))
       : [],
+    renderedJob: normalizeRenderJobIdParam(base?.renderedJob),
   };
 
   const rawTab = params.get("tab") as ActiveTab | null;
@@ -220,6 +230,12 @@ export function parseRouteFromSearch(
         ? "all"
         : safeBase.queueView;
 
+  const rawRendered = params.get("rendered");
+  const renderedJob =
+    rawRendered !== null
+      ? normalizeRenderJobIdParam(rawRendered)
+      : safeBase.renderedJob;
+
   return {
     route: {
       tab,
@@ -237,6 +253,7 @@ export function parseRouteFromSearch(
       closetAnalytics,
       closetQuery,
       queueView,
+      renderedJob,
     },
     hasExplicitView,
     hasExplicitPhotos,
@@ -298,11 +315,16 @@ export function serializeRouteToSearch(route: AtelierRouteState): string {
     }
   }
 
+  if (route.renderedJob) {
+    params.set("rendered", route.renderedJob);
+  }
+
   const qs = params.toString();
   return qs ? `?${qs}` : "";
 }
 
 export function formatRouteDocumentTitle(route: AtelierRouteState): string {
+  if (route.renderedJob) return "Heimdall · Just Rendered";
   if (route.tab === "week") return "Heimdall · 5-Day & Trip";
   if (route.tab === "laundry") return "Heimdall · Laundry Hub";
   if (route.tab === "closet") {
@@ -335,4 +357,3 @@ export function formatRouteDocumentTitle(route: AtelierRouteState): string {
   }
   return route.mode === "office_smart" ? "Heimdall · Today" : `Heimdall · ${modeTitle}`;
 }
-

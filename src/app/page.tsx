@@ -13,6 +13,7 @@ import {
   type CompletionTicket,
   type CompletionTone,
 } from "@/components/ui/HeimdallLoader";
+import { JustRenderedView } from "@/components/ui/JustRenderedView";
 import { LaundryHub } from "@/components/laundry/LaundryHub";
 import { LookDeckCycler } from "@/components/today/LookDeckCycler";
 import { OutfitCard } from "@/components/today/OutfitCard";
@@ -26,6 +27,11 @@ import { useHeimdallTheme } from "@/hooks/useHeimdallTheme";
 import { useTodayActions } from "@/hooks/useTodayActions";
 import type { AppStatePayload, NotifyOptions } from "@/hooks/today-types";
 import { resolveMobileSlideIndex } from "@/shared/deck-selection";
+import { describeJobTransitionNotice } from "@/shared/job-status";
+import {
+  formatRenderCompletionAction,
+  getRenderCompletionSummary,
+} from "@/shared/render-completion";
 import {
   type ActiveTab,
   parseRouteFromSearch,
@@ -67,7 +73,7 @@ const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string;
 
 export default function HomePage() {
   const { route, routeRef, navigate, applyConfigDefaults } = useAtelierRouter();
-  const { tab, mode, view: todayView, locked: lockedIds } = route;
+  const { tab, mode, view: todayView, locked: lockedIds, renderedJob } = route;
   const requestedOutfitHash = tab === "today" && todayView === "deck" ? route.outfit : null;
   const [tempOverride, setTempOverride] = useState<string>("");
   const [rainOverride, setRainOverride] = useState<"" | "true" | "false">("");
@@ -501,7 +507,25 @@ export default function HomePage() {
   const lastAgDoneRef = useRef<Map<string, number>>(new Map());
 
   const handlePolledJobTransition = useCallback(
-    (job: PublicJobSummary, prevStatus: string) => {
+    (job: PublicJobSummary, prevPhase: string) => {
+      // A delayed credit settlement: the terminal outcome was already reported
+      // when the job left the active phase. Only surface the refund now.
+      if (prevPhase === "refund_pending") {
+        const notice = describeJobTransitionNotice(job, prevPhase);
+        if (notice) {
+          notify(notice.message, { tone: notice.tone, category: notice.category });
+          mutationEpochRef.current += 1;
+          clearTodayCaches();
+          void fetchFullState();
+        }
+        return;
+      }
+
+      const refundSuffix =
+        job.refundState === "done" && job.refundOutcome === "refunded"
+          ? " (1 credit refunded)"
+          : "";
+
       if (job.type === "bake_queue.flush") {
         setActiveFlushJobId((cur) => (cur === job.id ? null : cur));
         setFlushingProgress(null);
@@ -532,31 +556,44 @@ export default function HomePage() {
           resObj.stoppedReason ||
           resObj.failed?.[0]?.reason ||
           "Could not flush bake queue via Gateway.";
+        const actionLabel = formatRenderCompletionAction(renderedCount);
 
         if (job.status === "completed" && renderedCount > 0 && failedCount === 0) {
           notify(`Rendered ${renderedCount}/${requestedTotal} queued looks via Gateway!`, {
             tone: "done",
             category: "BAKE",
             durationMs: flushElapsed,
+            ...(actionLabel
+              ? {
+                  actionLabel,
+                  onAction: () => navigate({ renderedJob: job.id }),
+                }
+              : {}),
           });
         } else if (renderedCount > 0) {
           notify(
-            `Rendered ${renderedCount}/${requestedTotal} looks (${lastError || "remaining stayed queued"})`,
+            `Rendered ${renderedCount}/${requestedTotal} looks (${lastError || "remaining stayed queued"})${refundSuffix}`,
             {
               tone: "queued",
               category: "BAKE",
               durationMs: flushElapsed,
+              ...(actionLabel
+                ? {
+                    actionLabel,
+                    onAction: () => navigate({ renderedJob: job.id }),
+                  }
+                : {}),
             }
           );
         } else if (job.status === "cancelled") {
-          notify("Bake queue flush cancelled.", {
+          notify(`Bake queue flush cancelled.${refundSuffix}`, {
             tone: "queued",
             category: "BAKE",
             durationMs: flushElapsed,
           });
         } else {
           const canInspect = isAdminUser && Boolean(job.traceId);
-          notify(lastError, {
+          notify(`${lastError}${refundSuffix}`, {
             tone: "fault",
             category: "BAKE",
             durationMs: flushElapsed,
@@ -577,26 +614,52 @@ export default function HomePage() {
         mutationEpochRef.current += 1;
         clearTodayCaches();
         void fetchFullState();
+        const summary = getRenderCompletionSummary(job);
+        const renderedCount = summary?.renderedCount ?? 0;
+        const actionLabel = formatRenderCompletionAction(renderedCount);
         if (job.status === "completed") {
-          notify("New 1:1 full-body lookbook baked & ready!", {
-            tone: "done",
-            category: "LOOKBOOK",
-            actionLabel: "View Today",
-            onAction: () => navigate({ tab: "today" }, { scrollTop: true }),
-          });
-        } else if (job.status === "failed" || (job.status === "cancelled" && prevStatus !== "cancelled")) {
+          notify(
+            renderedCount > 1
+              ? `${renderedCount} full-body lookbooks baked & ready!`
+              : "New 1:1 full-body lookbook baked & ready!",
+            {
+              tone: "done",
+              category: "LOOKBOOK",
+              ...(actionLabel
+                ? {
+                    actionLabel,
+                    onAction: () => navigate({ renderedJob: job.id }),
+                  }
+                : {}),
+            }
+          );
+        } else if (job.status === "failed" || job.status === "cancelled") {
           const canInspect = isAdminUser && Boolean(job.traceId);
-          notify(job.errorMessage || "Antigravity bake job failed.", {
-            tone: "fault",
-            category: "BAKE",
-            actionLabel: canInspect ? "Inspect Trace" : undefined,
-            onAction: canInspect
-              ? () =>
-                  window.location.assign(
-                    `/admin?tab=observability&trace=${encodeURIComponent(job.traceId)}`
-                  )
-              : undefined,
-          });
+          const inspectTrace = () =>
+            window.location.assign(
+              `/admin?tab=observability&trace=${encodeURIComponent(job.traceId)}`
+            );
+          notify(
+            `${job.errorMessage || "Antigravity bake job failed."}${
+              renderedCount > 0 ? ` (${renderedCount} rendered)` : ""
+            }${refundSuffix}`,
+            {
+              tone: "fault",
+              category: "BAKE",
+              ...(actionLabel
+                ? {
+                    actionLabel,
+                    onAction: () => navigate({ renderedJob: job.id }),
+                    ...(canInspect
+                      ? { secondaryLabel: "Inspect Trace", onSecondary: inspectTrace }
+                      : {}),
+                  }
+                : {
+                    actionLabel: canInspect ? "Inspect Trace" : undefined,
+                    onAction: canInspect ? inspectTrace : undefined,
+                  }),
+            }
+          );
         }
         return;
       }
@@ -611,6 +674,61 @@ export default function HomePage() {
         mutationEpochRef.current += 1;
         clearTodayCaches();
         void fetchFullState();
+      }
+
+      if (job.type === "triptych.run") {
+        const summary = getRenderCompletionSummary(job);
+        const renderedCount = summary?.renderedCount ?? 0;
+        const actionLabel = formatRenderCompletionAction(renderedCount);
+        const action = actionLabel
+          ? {
+              actionLabel,
+              onAction: () => navigate({ renderedJob: job.id }),
+            }
+          : {};
+        if (job.status === "completed") {
+          notify(
+            renderedCount > 0
+              ? `Baked ${renderedCount} full-body 9:16 lookbook${
+                  renderedCount === 1 ? "" : "s"
+                } via triptych!`
+              : "Triptych job completed.",
+            {
+              tone: "done",
+              category: "LOOKBOOK",
+              ...action,
+            }
+          );
+        } else if (job.status === "paused") {
+          notify(
+            `Triptych paused after ${renderedCount} lookbook${
+              renderedCount === 1 ? "" : "s"
+            } — ${job.errorMessage || "render quota reached"}`,
+            {
+              tone: "queued",
+              category: "LOOKBOOK",
+              ...action,
+            }
+          );
+        }
+      }
+
+      const notice = describeJobTransitionNotice(job, prevPhase);
+      if (notice) {
+        const summary = getRenderCompletionSummary(job);
+        const actionLabel = summary
+          ? formatRenderCompletionAction(summary.renderedCount)
+          : null;
+        notify(notice.message, {
+          tone: notice.tone,
+          category: notice.category,
+          ...(actionLabel
+            ? {
+                actionLabel,
+                onAction: () => navigate({ renderedJob: job.id }),
+              }
+            : {}),
+        });
       }
     },
     [clearTodayCaches, fetchFullState, isAdminUser, navigate, notify]
@@ -861,6 +979,14 @@ export default function HomePage() {
       <div className="h-[100dvh] flex flex-col overflow-hidden md:h-auto md:min-h-screen md:block md:overflow-visible md:pb-12 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       {/* Bottom-Right Thermal Dispatch Completion Dock */}
       <HeimdallCompletionDock tickets={tickets} onDismiss={dismissTicket} />
+
+      {renderedJob && (
+        <JustRenderedView
+          key={renderedJob}
+          jobId={renderedJob}
+          onClose={() => navigate({ renderedJob: null }, { replace: true })}
+        />
+      )}
 
       {/* Full-Bleed Orthogonal 1px Structural Command Header */}
       <header className="relative shrink-0 md:sticky md:top-0 z-30 border-b border-[var(--border-grid)] bg-[var(--bg-canvas)]">
@@ -1999,6 +2125,7 @@ export default function HomePage() {
             onToggleTheme={toggleTheme}
             hasGeminiKey={state.hasGeminiKey}
             todayLiveRendersCount={state.todayLiveRendersCount || 0}
+            nightlyScheduler={state.nightlyScheduler}
             archivedCombinations={archivedCombinations}
             garmentsById={byId}
             studioCutoutDefault={config.features.studioCutoutView}

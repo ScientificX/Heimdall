@@ -21,6 +21,7 @@ import { loadConfig, loadGlobalConfig, saveConfig, saveGlobalConfig, saveSystemS
 import {
   getAllGarments,
   getAllLookbooks,
+  getDb,
   insertGarmentsBatch,
   saveLookbookEntry,
 } from "@/lib/db";
@@ -482,19 +483,24 @@ describe("job-queue, job-handlers, and bake-queue", () => {
         payload: { slotIds: { baseTop: "missing", trousers: "g_tr", footwear: "g_sh" } },
       }).job;
 
-      const makeCtx = (job: typeof dummyJob): JobHandlerContext => ({
-        job,
-        user: alice,
-        spoolDir: getJobSpoolDir(job.id),
-        updateProgress: (patch) => {
-          if (patch.checkpoint !== undefined) job.checkpoint = patch.checkpoint;
-          if (patch.result !== undefined) job.result = patch.result;
-        },
-        updateCheckpoint: (cp) => {
-          job.checkpoint = cp;
-        },
-        isCancelRequested: () => false,
-      });
+      const makeCtx = (job: typeof dummyJob): JobHandlerContext => {
+        getJobsDb()
+          .prepare("UPDATE jobs SET status = 'running' WHERE id = ? AND status = 'queued'")
+          .run(job.id);
+        return {
+          job,
+          user: alice,
+          spoolDir: getJobSpoolDir(job.id),
+          updateProgress: (patch) => {
+            if (patch.checkpoint !== undefined) job.checkpoint = patch.checkpoint;
+            if (patch.result !== undefined) job.result = patch.result;
+          },
+          updateCheckpoint: (cp) => {
+            job.checkpoint = cp;
+          },
+          isCancelRequested: () => false,
+        };
+      };
 
       await assert.rejects(
         () => handleLookbookRenderJob(makeCtx(dummyJob)),
@@ -858,27 +864,32 @@ describe("job-queue, job-handlers, and bake-queue", () => {
         return jsonResponse({ error: "unexpected " + url }, 500);
       });
 
-      const makeRunner = (job: ReturnType<typeof enqueueJob>["job"]): JobHandlerContext => ({
-        job,
-        user: alice,
-        spoolDir: getJobSpoolDir(job.id),
-        updateProgress: (p) => {
-          if (p.checkpoint !== undefined) job.checkpoint = p.checkpoint;
-          if (p.result !== undefined) job.result = p.result;
-          getJobsDb().prepare("UPDATE jobs SET checkpoint_json = ? WHERE id = ?").run(
-            JSON.stringify(job.checkpoint),
-            job.id
-          );
-        },
-        updateCheckpoint: (cp) => {
-          job.checkpoint = cp;
-          getJobsDb().prepare("UPDATE jobs SET checkpoint_json = ? WHERE id = ?").run(
-            JSON.stringify(cp),
-            job.id
-          );
-        },
-        isCancelRequested: () => false,
-      });
+      const makeRunner = (job: ReturnType<typeof enqueueJob>["job"]): JobHandlerContext => {
+        getJobsDb()
+          .prepare("UPDATE jobs SET status = 'running' WHERE id = ? AND status = 'queued'")
+          .run(job.id);
+        return {
+          job,
+          user: alice,
+          spoolDir: getJobSpoolDir(job.id),
+          updateProgress: (p) => {
+            if (p.checkpoint !== undefined) job.checkpoint = p.checkpoint;
+            if (p.result !== undefined) job.result = p.result;
+            getJobsDb().prepare("UPDATE jobs SET checkpoint_json = ? WHERE id = ?").run(
+              JSON.stringify(job.checkpoint),
+              job.id
+            );
+          },
+          updateCheckpoint: (cp) => {
+            job.checkpoint = cp;
+            getJobsDb().prepare("UPDATE jobs SET checkpoint_json = ? WHERE id = ?").run(
+              JSON.stringify(cp),
+              job.id
+            );
+          },
+          isCancelRequested: () => false,
+        };
+      };
 
       try {
         // 1) Happy path: 5 items = 1 triptych + 2 singles = 3 credits (3 Gemini calls)
@@ -899,6 +910,14 @@ describe("job-queue, job-handlers, and bake-queue", () => {
         const r1 = await handleBakeQueueFlushJob(makeRunner(flushJob));
         assert.equal(r1.outcome, "requeue");
         if (r1.outcome === "requeue") flushJob.checkpoint = r1.checkpoint!;
+        assert.equal(geminiCalls, 1);
+        assert.equal(getTodayRenderUsage(alice.id).sharedCount, 1, "one triptych consumes one credit");
+        assert.equal(
+          (getDb().prepare("SELECT COUNT(*) AS cnt FROM committed_reservations").get() as {
+            cnt: number;
+          }).cnt,
+          1
+        );
         const r2 = await handleBakeQueueFlushJob(makeRunner(flushJob));
         assert.equal(r2.outcome, "requeue");
         if (r2.outcome === "requeue") flushJob.checkpoint = r2.checkpoint!;
@@ -1863,6 +1882,9 @@ describe("job-queue, job-handlers, and bake-queue", () => {
       updatedAtMs: 2500,
       startedAtMs: 1200,
       finishedAtMs: 2500,
+      refundState: "none",
+      refundOutcome: null,
+      refundAttempts: 0,
     };
 
     const doneMany = formatLogBackfillJobOutcome(baseJob);

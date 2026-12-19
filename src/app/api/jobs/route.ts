@@ -83,8 +83,9 @@ export async function GET(req: NextRequest) {
       ...(scopeAll ? {} : { userSlug: auth.user.slug }),
       type: typeFilter,
       statuses,
+      includeRefundPending: statusRaw === "active",
       limit,
-    }).map(toPublicJobSummary);
+    }).map((job) => toPublicJobSummary(job, { includeRefundError: scopeAll }));
 
     const pools = scopeAll
       ? getPoolStats()

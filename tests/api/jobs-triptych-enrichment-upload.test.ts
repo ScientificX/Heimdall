@@ -135,6 +135,40 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
     );
     assert.equal(retried.status, 200);
     assert.equal((await retried.json()).transitioned, true);
+
+    // A terminal job with a pending refund is still surfaced by status=active
+    // and cannot be retried while its credit settlement is stuck.
+    const pJob = enqueueJob({ user: alice, type: "t.pending_refund", pool: "io_local" }).job;
+    getJobsDb()
+      .prepare(
+        `UPDATE jobs
+         SET status = 'failed', refund_state = 'pending', reservation_key = 'resv:api_pending:1'
+         WHERE id = ?`
+      )
+      .run(pJob.id);
+    const activeWithPending = await (
+      await jobsGET(makeRequest("/api/jobs?status=active", { cookie: aliceCookie }))
+    ).json();
+    assert.equal(activeWithPending.jobs.some((j: { id: string }) => j.id === pJob.id), true);
+    assert.equal(
+      activeWithPending.jobs.find((j: { id: string }) => j.id === pJob.id).refundState,
+      "pending"
+    );
+
+    const authModule = require("@/lib/core/auth") as Record<string, unknown>;
+    const originalRefund = authModule.refundRenderCreditByKey;
+    authModule.refundRenderCreditByKey = () => {
+      throw new Error("users.db busy");
+    };
+    try {
+      const blockedRetry = await jobActionPOST(
+        makeJsonRequest(`/api/jobs/${pJob.id}`, { action: "retry" }, { cookie: aliceCookie }),
+        { params: Promise.resolve({ id: pJob.id }) }
+      );
+      assert.equal(blockedRetry.status, 409);
+    } finally {
+      authModule.refundRenderCreditByKey = originalRefund;
+    }
   });
 
   it("handles GET/POST /api/triptych including abort 499, resume conflicts, and malformed JSON bugs", async () => {

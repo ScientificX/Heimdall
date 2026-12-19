@@ -1,4 +1,5 @@
 import type { PublicJobSummary } from "../types";
+import { ACTIVE_JOB_STATUSES } from "./job-status";
 
 export type BackfillTicketTone = "done" | "queued" | "warn" | "fault";
 export type BackfillDiagTone = "ok" | "queued" | "warn" | "error";
@@ -12,12 +13,11 @@ export interface LogBackfillNotice {
   durationMs?: number;
 }
 
-const ACTIVE_STATUS_SET = new Set(["queued", "running", "waiting_external"]);
 const TERMINAL_OR_PAUSED_STATUS_SET = new Set(["completed", "failed", "cancelled", "paused"]);
 
 /** Returns true when a job status represents active/in-progress work. */
 export function isActiveJobStatus(status: string): boolean {
-  return ACTIVE_STATUS_SET.has(status);
+  return ACTIVE_JOB_STATUSES.has(status as PublicJobSummary["status"]);
 }
 
 /** Returns true when a job has reached a terminal or paused state. */

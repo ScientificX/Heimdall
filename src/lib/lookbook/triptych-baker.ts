@@ -3,8 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   getTodayRenderUsage,
-  releaseReservedRenderCredit,
-  tryReserveRenderCredit,
 } from "../core/auth";
 import { getBakeQueue } from "./bake-queue";
 import {
@@ -20,6 +18,7 @@ import {
   getArchivedCombinationFilter,
   getDbRevision,
   getPairwiseAffinityMap,
+  hasCommittedReservation,
   type LookbookEntry,
 } from "../db";
 import {
@@ -34,15 +33,19 @@ import {
 } from "../enrichment/client";
 import {
   assertSpoolBudget,
+  confirmJobRenderCredit,
   enqueueJob,
   FatalJobError,
   getJob,
+  getJobReservationKey,
   getJobSpoolDir,
   JobConflictError,
   type JobHandlerContext,
   type JobStageOutcome,
   listJobs,
   PauseJobError,
+  releaseJobRenderCredit,
+  reserveJobRenderCredit,
   resolveSpoolRelPath,
   resumeJob,
   RetryableJobError,
@@ -169,8 +172,6 @@ interface TriptychJobCheckpoint {
   creditsCharged: number;
   unlockedCalibrationLanes: StyleLaneId[];
   activeTripletIndex: number | null;
-  reservedCreditDate?: string;
-  creditSource?: "shared" | "byok";
   refMode?: "direct_cards" | "panel_boards";
   panelBoardSpoolPaths?: string[];
   usedBackdropIds?: string[];
@@ -227,17 +228,6 @@ function unlinkSafe(absPath: string | null | undefined): void {
   } catch {
     // ignore missing file
   }
-}
-
-function refundCheckpointCreditIfToday(userId: string, cp: TriptychJobCheckpoint): void {
-  if (!cp.reservedCreditDate) return;
-  const todayUtc = new Date().toISOString().slice(0, 10);
-  if (cp.reservedCreditDate === todayUtc && isMultiUserInitialized()) {
-    const source: "shared" | "byok" = cp.creditSource === "byok" ? "byok" : "shared";
-    releaseReservedRenderCredit(userId, source, cp.reservedCreditDate);
-  }
-  delete cp.reservedCreditDate;
-  delete cp.creditSource;
 }
 
 export function jobRecordToTriptychJob(job: JobRecord): TriptychJobRecord {
@@ -379,16 +369,6 @@ export function prepareTriptychJobForResume(
     cp.activeTripletIndex = null;
     clearActiveTripletTransientFields(cp);
     delete cp.lastError;
-    const todayUtc = new Date().toISOString().slice(0, 10);
-    if (cp.reservedCreditDate && cp.reservedCreditDate !== todayUtc) {
-      delete cp.reservedCreditDate;
-      delete cp.creditSource;
-    }
-    try {
-      fs.rmSync(getJobSpoolDir(jobId), { recursive: true, force: true });
-    } catch {
-      // ignore cleanup error
-    }
 
     const res = resumeJob(jobId, {
       userSlug: user.slug,
@@ -399,7 +379,15 @@ export function prepareTriptychJobForResume(
       checkpoint: cp as unknown as Record<string, unknown>,
       progressLabel: `Resuming (${cp.completedTriplets || 0}/${triplets.length})`,
     });
-    return res ? jobRecordToTriptychJob(res.job) : null;
+    if (!res) return null;
+    // resumeJob() settles a pending refund first and throws 409 if it cannot;
+    // only after that is it safe to discard the old spool files.
+    try {
+      fs.rmSync(getJobSpoolDir(jobId), { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+    return jobRecordToTriptychJob(res.job);
   });
 }
 
@@ -506,8 +494,15 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       ? user.dailyRenderQuota
       : cfg.integrations.dailyAutoRenderCap;
 
-    if (!cp.reservedCreditDate && isMultiUserInitialized()) {
-      const resv = tryReserveRenderCredit(user.id, creditSource, effectiveCap);
+    if (isMultiUserInitialized() && !getJobReservationKey(job.id)) {
+      const resv = reserveJobRenderCredit({
+        jobId: job.id,
+        userId: user.id,
+        userSlug: user.slug,
+        source: creditSource,
+        effectiveCap,
+        tripletIndex: triplet.tripletIndex,
+      });
       if (!resv.reserved) {
         const msg = `Daily shared render quota reached (${resv.usedAfter}/${effectiveCap}). Resume tomorrow or add a personal Gemini BYOK key.`;
         triplet.status = "quota_paused";
@@ -519,8 +514,6 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
           checkpoint: cp as unknown as Record<string, unknown>,
         });
       }
-      cp.reservedCreditDate = resv.usageDate;
-      cp.creditSource = creditSource;
     }
 
     cp.activeTripletIndex = triplet.tripletIndex;
@@ -621,7 +614,6 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
         progressLabel: `Triplet ${triplet.tripletIndex + 1}/${triplets.length}: Rendering 16:9`,
       };
     } catch (err) {
-      refundCheckpointCreditIfToday(user.id, cp);
       for (const p of boardAbsPaths) unlinkSafe(p);
       clearActiveTripletTransientFields(cp);
       cp.activeTripletIndex = null;
@@ -659,7 +651,7 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       };
     }
 
-    if (isMultiUserInitialized() && !cp.reservedCreditDate) {
+    if (isMultiUserInitialized() && !getJobReservationKey(job.id)) {
       triplet.status = "planned";
       delete triplet.error;
       clearActiveTripletTransientFields(cp);
@@ -704,7 +696,6 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
     }
 
     if (spoolInvalid) {
-      refundCheckpointCreditIfToday(user.id, cp);
       for (const p of boardAbsPaths) unlinkSafe(p);
       if (cp.recipeSpoolPath) {
         try {
@@ -917,7 +908,6 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
         progressLabel: `Triplet ${triplet.tripletIndex + 1}/${triplets.length}: Slicing & saving`,
       };
     } catch (err) {
-      refundCheckpointCreditIfToday(user.id, cp);
       for (const p of boardAbsPaths) unlinkSafe(p);
       unlinkSafe(rawAbsPath);
       clearActiveTripletTransientFields(cp);
@@ -943,6 +933,7 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
   }
 
   if (job.stage === "slice") {
+    const sliceReservationKey = getJobReservationKey(job.id);
     const triplet =
       (cp.activeTripletIndex !== null
         ? triplets.find((t) => t.tripletIndex === cp.activeTripletIndex)
@@ -956,7 +947,7 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       };
     }
 
-    if (isMultiUserInitialized() && !cp.reservedCreditDate) {
+    if (isMultiUserInitialized() && !sliceReservationKey) {
       triplet.status = "planned";
       delete triplet.error;
       clearActiveTripletTransientFields(cp);
@@ -973,6 +964,83 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       };
     }
 
+    if (sliceReservationKey && hasCommittedReservation(sliceReservationKey)) {
+      // Crash after the DB commit proof was written but before the job stage
+      // was persisted. The lookbooks already exist; confirm instead of
+      // re-slicing, re-uploading, or refunding an already-saved render.
+      confirmJobRenderCredit(job.id);
+      const committedLookbooks = getAllLookbooks();
+      for (const panel of triplet.panels) {
+        const lb =
+          committedLookbooks.find((entry) => entry.signatureHash === panel.signatureHash) ||
+          committedLookbooks.find((entry) => entry.id === `trip_${panel.signatureHash}`);
+        if (lb) panel.lookbookUrl = lb.filePath;
+      }
+      const recoveredSettings = resolveEffectiveRenderSettings(cfg, user);
+      const usedCreditSource: "shared" | "byok" =
+        recoveredSettings.keySource === "byok" ? "byok" : "shared";
+      const rawSpoolRel = cp.rawSpoolPath;
+      triplet.status = "done";
+      triplet.creditSource = usedCreditSource;
+      triplet.completedAt = new Date().toISOString();
+      clearActiveTripletTransientFields(cp);
+      delete cp.lastError;
+      cp.activeTripletIndex = null;
+      cp.completedTriplets = triplets.filter((t) => t.status === "done").length;
+      cp.generatedLookbooksCount = cp.completedTriplets * 3;
+      cp.creditsCharged += 1;
+      const recoveredLaneCounts = computeLaneLookbookCounts(
+        getAllGarments(),
+        getAllLookbooks()
+      );
+      cp.unlockedCalibrationLanes = STYLE_LANE_IDS.filter(
+        (l) => (recoveredLaneCounts.get(l) || 0) >= 2
+      );
+      logInfo({
+        traceId,
+        jobId: job.id,
+        category: "imgen.gateway",
+        event: "triptych.triplet_recovered",
+        ok: true,
+        meta: {
+          jobId: job.id,
+          tripletIndex: triplet.tripletIndex,
+          creditSource: usedCreditSource,
+          lookbooksSaved: 3,
+        },
+      });
+      const hasMore = triplets.some((t) => t.status !== "done");
+      const cleanupSpoolFiles = rawSpoolRel ? [rawSpoolRel] : undefined;
+      if (hasMore) {
+        return {
+          outcome: "requeue",
+          stage: "compose",
+          pool: "cv_sidecar",
+          priority: 80,
+          maxAttempts: 1,
+          checkpoint: cp as unknown as Record<string, unknown>,
+          progressDone: cp.completedTriplets,
+          progressTotal: triplets.length,
+          progressLabel: `Triplet ${cp.completedTriplets}/${triplets.length} saved`,
+          ...(cleanupSpoolFiles ? { cleanupSpoolFiles } : {}),
+        };
+      }
+      return {
+        outcome: "completed",
+        checkpoint: cp as unknown as Record<string, unknown>,
+        result: {
+          completedTriplets: cp.completedTriplets,
+          generatedLookbooksCount: cp.generatedLookbooksCount,
+          creditsCharged: cp.creditsCharged,
+          unlockedCalibrationLanes: cp.unlockedCalibrationLanes,
+        },
+        progressDone: cp.completedTriplets,
+        progressTotal: triplets.length,
+        progressLabel: `Baked ${cp.generatedLookbooksCount} lookbooks`,
+        ...(cleanupSpoolFiles ? { cleanupSpoolFiles } : {}),
+      };
+    }
+
     let rawAbsPath: string | null = null;
     if (cp.rawSpoolPath) {
       try {
@@ -982,7 +1050,6 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       }
     }
     if (!rawAbsPath || !fs.existsSync(rawAbsPath)) {
-      refundCheckpointCreditIfToday(user.id, cp);
       clearActiveTripletTransientFields(cp);
       cp.activeTripletIndex = null;
       const msg = "Generated triptych spool file missing; credit refunded.";
@@ -1096,13 +1163,15 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
         };
       });
       const dequeueHashes = validatedPanels.map((vp) => vp.panelMeta.signatureHash);
+      const rawSpoolRel = cp.rawSpoolPath;
       const { supersededFilePaths } = commitLookbooksAndDequeueBatch(lbEntries, dequeueHashes, {
         replaceMatching: true,
+        ...(sliceReservationKey ? { reservationKey: sliceReservationKey } : {}),
       });
       dbCommitted = true;
-      const usedCreditSource: "shared" | "byok" = cp.creditSource === "byok" ? "byok" : "shared";
-      delete cp.reservedCreditDate;
-      delete cp.creditSource;
+      confirmJobRenderCredit(job.id);
+      const usedCreditSource: "shared" | "byok" =
+        resolveEffectiveRenderSettings(cfg, user).keySource === "byok" ? "byok" : "shared";
       if (supersededFilePaths.length > 0) {
         await cleanupSupersededLookbookMedia(user.slug, supersededFilePaths, traceId);
       }
@@ -1121,7 +1190,6 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       clearActiveTripletTransientFields(cp);
       delete cp.lastError;
       cp.activeTripletIndex = null;
-      unlinkSafe(rawAbsPath);
 
       cp.completedTriplets = triplets.filter((t) => t.status === "done").length;
       cp.generatedLookbooksCount = cp.completedTriplets * 3;
@@ -1149,6 +1217,7 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       });
 
       const hasMore = triplets.some((t) => t.status !== "done");
+      const cleanupSpoolFiles = rawSpoolRel ? [rawSpoolRel] : undefined;
       if (hasMore) {
         return {
           outcome: "requeue",
@@ -1160,6 +1229,7 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
           progressDone: cp.completedTriplets,
           progressTotal: triplets.length,
           progressLabel: `Triplet ${cp.completedTriplets}/${triplets.length} saved`,
+          ...(cleanupSpoolFiles ? { cleanupSpoolFiles } : {}),
         };
       }
 
@@ -1175,6 +1245,7 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
         progressDone: cp.completedTriplets,
         progressTotal: triplets.length,
         progressLabel: `Baked ${cp.generatedLookbooksCount} lookbooks`,
+        ...(cleanupSpoolFiles ? { cleanupSpoolFiles } : {}),
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Triptych slice failed";
@@ -1196,7 +1267,6 @@ export async function handleTriptychJob(ctx: JobHandlerContext): Promise<JobStag
       }
 
       if (!dbCommitted) {
-        refundCheckpointCreditIfToday(user.id, cp);
         unlinkSafe(rawAbsPath);
         clearActiveTripletTransientFields(cp);
         cp.activeTripletIndex = null;
@@ -1242,11 +1312,7 @@ export async function runSingleTriptychTriplet(opts: {
   progressDone: number;
   progressTotal: number;
   tripletLabel: string;
-  onProgress?: (patch: {
-    label: string;
-    reservedCreditDate?: string;
-    creditSource?: "shared" | "byok";
-  }) => void;
+  onProgress?: (patch: { label: string }) => void;
 }): Promise<
   | {
       ok: true;
@@ -1311,11 +1377,7 @@ export async function runSingleTriptychTriplet(opts: {
   const emitProgress = (rawLabel?: string) => {
     const cleanLabel = rawLabel ? `${opts.tripletLabel}: ${rawLabel}` : opts.tripletLabel;
     if (opts.onProgress) {
-      opts.onProgress({
-        label: cleanLabel,
-        reservedCreditDate: latestCp.reservedCreditDate,
-        creditSource: latestCp.creditSource,
-      });
+      opts.onProgress({ label: cleanLabel });
     } else {
       opts.ctx.updateProgress({
         done: opts.progressDone,
@@ -1347,7 +1409,7 @@ export async function runSingleTriptychTriplet(opts: {
   try {
     while (true) {
       if (opts.ctx.isCancelRequested()) {
-        refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+        releaseJobRenderCredit(opts.ctx.job.id, "CANCELLED");
         emitProgress("Cancelled");
         return {
           ok: false,
@@ -1363,13 +1425,26 @@ export async function runSingleTriptychTriplet(opts: {
           syntheticJob.checkpoint = outcome.checkpoint;
           captureFromCp(outcome.checkpoint);
         }
+        const outcomeCleanupSpoolFiles =
+          "cleanupSpoolFiles" in outcome ? outcome.cleanupSpoolFiles : undefined;
+        const cleanupOutcomeSpoolFiles = (files: string[] | undefined) => {
+          for (const rel of files || []) {
+            try {
+              unlinkSafe(resolveSpoolRelPath(rel));
+            } catch {
+              // ignore
+            }
+          }
+        };
         if (outcome.outcome === "requeue") {
           syntheticJob.stage = outcome.stage;
           syntheticJob.attempts = 1;
           syntheticJob.maxAttempts = outcome.maxAttempts ?? 1;
+          cleanupOutcomeSpoolFiles(outcomeCleanupSpoolFiles);
           emitProgress(outcome.progressLabel);
           continue;
         }
+        cleanupOutcomeSpoolFiles(outcomeCleanupSpoolFiles);
         emitProgress(outcome.progressLabel);
         const doneTriplet = latestCp.triplets?.[0];
         return {
@@ -1394,7 +1469,7 @@ export async function runSingleTriptychTriplet(opts: {
             syntheticJob.attempts += 1;
             continue;
           }
-          refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+          releaseJobRenderCredit(opts.ctx.job.id, err.code);
           emitProgress(err.message);
           return {
             ok: false,
@@ -1420,7 +1495,7 @@ export async function runSingleTriptychTriplet(opts: {
             syntheticJob.checkpoint = err.checkpoint;
             captureFromCp(err.checkpoint);
           }
-          refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+          releaseJobRenderCredit(opts.ctx.job.id, err.code);
           emitProgress(err.message);
           return {
             ok: false,
@@ -1429,7 +1504,7 @@ export async function runSingleTriptychTriplet(opts: {
             fatal: FATAL_TRIPTYCH_PREFLIGHT_CODES.has(err.code),
           };
         }
-        refundCheckpointCreditIfToday(opts.ctx.user.id, latestCp);
+        releaseJobRenderCredit(opts.ctx.job.id, "TRIPTYCH_ERROR");
         const msg = err instanceof Error ? err.message : "Triptych packing execution failed";
         emitProgress(msg);
         return {

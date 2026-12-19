@@ -1262,6 +1262,20 @@ export async function dispatchMultimodalImageRender(opts: {
  * Config-flagged live full-body lookbook generator supporting Official Gemini API and CLIProxyAPI.
  * Uses authoritative admin global config for shared gateway renders and personal Gemini BYOK when present.
  */
+export interface LookbookCreditReservation {
+  reserved: boolean;
+  usedAfter: number;
+  usageDate?: string;
+  reservationKey?: string | null;
+}
+
+export interface LookbookCreditControl {
+  reserve: (source: "shared" | "byok") => LookbookCreditReservation;
+  confirm: () => void;
+  release: () => void;
+  releaseOnError?: boolean;
+}
+
 export async function generateLiveLookbookIfEnabled(
   slots: OutfitSlots,
   traceId?: string,
@@ -1270,6 +1284,7 @@ export async function generateLiveLookbookIfEnabled(
     excludeBackdropIds?: string[];
     rotationSalt?: string;
     replaceExisting?: boolean;
+    credit?: LookbookCreditControl;
   }
 ): Promise<{
   ok: boolean;
@@ -1320,9 +1335,13 @@ export async function generateLiveLookbookIfEnabled(
   const keySource = settings.keySource;
   const creditSource: "shared" | "byok" = keySource === "byok" ? "byok" : "shared";
   let reservedCreditDate: string | null = null;
+  let creditReservationKey: string | null = null;
+  let creditOpen = false;
 
   const effectiveCap = tenant.dailyRenderQuota;
-  const reservation = tryReserveRenderCredit(tenant.id, creditSource, effectiveCap);
+  const reservation: LookbookCreditReservation = opts?.credit
+    ? opts.credit.reserve(creditSource)
+    : tryReserveRenderCredit(tenant.id, creditSource, effectiveCap);
   if (!reservation.reserved) {
     const reason = `Daily shared render limit reached (${reservation.usedAfter}/${effectiveCap}). Add a personal Gemini BYOK key in Settings to keep rendering.`;
     logWarn({
@@ -1336,7 +1355,25 @@ export async function generateLiveLookbookIfEnabled(
     });
     return { ok: false, reason };
   }
-  reservedCreditDate = reservation.usageDate;
+  creditOpen = true;
+  if (opts?.credit) {
+    creditReservationKey = reservation.reservationKey ?? null;
+  } else {
+    reservedCreditDate = reservation.usageDate ?? null;
+  }
+
+  const releaseCreditOnFailure = () => {
+    if (!creditOpen) return;
+    creditOpen = false;
+    if (opts?.credit) {
+      if (opts.credit.releaseOnError !== false) opts.credit.release();
+      return;
+    }
+    if (reservedCreditDate) {
+      releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);
+      reservedCreditDate = null;
+    }
+  };
 
   try {
     const store = getMediaStore();
@@ -1404,10 +1441,7 @@ export async function generateLiveLookbookIfEnabled(
     });
 
     if (!renderRes.ok || !renderRes.data || !renderRes.mimeType) {
-      if (reservedCreditDate && tenant) {
-        releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);
-        reservedCreditDate = null;
-      }
+      releaseCreditOnFailure();
       return {
         ok: false,
         provider: renderRes.provider,
@@ -1419,10 +1453,7 @@ export async function generateLiveLookbookIfEnabled(
     const imgBuf = Buffer.from(renderRes.data, "base64");
     const magic = detectImageMagic(imgBuf);
     if (!magic) {
-      if (reservedCreditDate && tenant) {
-        releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);
-        reservedCreditDate = null;
-      }
+      releaseCreditOnFailure();
       return {
         ok: false,
         provider: renderRes.provider,
@@ -1473,8 +1504,10 @@ export async function generateLiveLookbookIfEnabled(
 
     const { supersededFilePaths } = commitLookbooksAndDequeueBatch([entry], [hash], {
       replaceMatching: Boolean(opts?.replaceExisting),
+      reservationKey: opts?.credit ? creditReservationKey : undefined,
     });
-    reservedCreditDate = null;
+    creditOpen = false;
+    if (opts?.credit) opts.credit.confirm();
     if (supersededFilePaths.length > 0) {
       await cleanupSupersededLookbookMedia(activeSlug, supersededFilePaths, traceId);
     }
@@ -1499,10 +1532,7 @@ export async function generateLiveLookbookIfEnabled(
 
     return { ok: true, filePath: apiUrl, provider, model, backdropId: backdrop.id, renderMeta };
   } catch (err) {
-    if (reservedCreditDate && tenant) {
-      releaseReservedRenderCredit(tenant.id, creditSource, reservedCreditDate);
-      reservedCreditDate = null;
-    }
+    releaseCreditOnFailure();
     throw err;
   }
 }

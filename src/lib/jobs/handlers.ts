@@ -28,6 +28,7 @@ import {
 } from "../enrichment/jobs";
 import { tagSingleGarment } from "../enrichment/tagger";
 import {
+  confirmJobRenderCredit,
   cleanupSpoolDir,
   FatalJobError,
   hasExternalJobReconciler,
@@ -36,8 +37,10 @@ import {
   type JobHandlerContext,
   type JobStageOutcome,
   PauseJobError,
+  releaseJobRenderCredit,
   registerExternalJobReconciler,
   registerJobHandler,
+  reserveJobRenderCredit,
   resolveSpoolRelPath,
 } from "./queue";
 import { listLogDates, logInfo, logWarn, pruneOldLogs, readLocalLogsForDate } from "../observability/logger";
@@ -115,8 +118,6 @@ interface BakeFlushCheckpoint {
   requestedTotal?: number;
   useProfileRef?: boolean;
   packSummary?: Record<string, unknown>;
-  reservedCreditDate?: string;
-  creditSource?: "shared" | "byok";
 }
 
 export async function handleLookbookRenderJob(
@@ -150,6 +151,23 @@ export async function handleLookbookRenderJob(
     excludeBackdropIds: Array.isArray(payload.excludeBackdropIds)
       ? payload.excludeBackdropIds.map((id) => String(id)).filter(Boolean)
       : undefined,
+    credit: {
+      reserve: (source) =>
+        reserveJobRenderCredit({
+          jobId: ctx.job.id,
+          userId: ctx.user.id,
+          userSlug: ctx.user.slug,
+          source,
+          effectiveCap: ctx.user.dailyRenderQuota,
+        }),
+      confirm: () => {
+        confirmJobRenderCredit(ctx.job.id);
+      },
+      release: () => {
+        releaseJobRenderCredit(ctx.job.id, "lookbook_render_failed");
+      },
+      releaseOnError: false,
+    },
   });
   if (!res.ok) {
     ctx.updateProgress({
@@ -273,14 +291,7 @@ export async function handleBakeQueueFlushJob(
       progressDone: doneBefore,
       progressTotal: requestedTotal,
       tripletLabel,
-      onProgress: ({ label, reservedCreditDate, creditSource }) => {
-        if (reservedCreditDate) {
-          activeSnapshot.reservedCreditDate = reservedCreditDate;
-          activeSnapshot.creditSource = creditSource || "shared";
-        } else {
-          delete activeSnapshot.reservedCreditDate;
-          delete activeSnapshot.creditSource;
-        }
+      onProgress: ({ label }) => {
         ctx.updateProgress({
           done: doneBefore,
           total: requestedTotal,
@@ -290,9 +301,6 @@ export async function handleBakeQueueFlushJob(
         });
       },
     });
-
-    delete activeSnapshot.reservedCreditDate;
-    delete activeSnapshot.creditSource;
 
     if (tripletRes.ok) {
       for (const entry of tripletRes.rendered) {
@@ -539,6 +547,23 @@ export async function handleBakeQueueFlushJob(
     const res = await generateLiveLookbookIfEnabled(slots, ctx.job.traceId, {
       dayMode: normalizeDayMode(item.dayMode),
       excludeBackdropIds: usedBackdropIds,
+      credit: {
+        reserve: (source) =>
+          reserveJobRenderCredit({
+            jobId: ctx.job.id,
+            userId: ctx.user.id,
+            userSlug: ctx.user.slug,
+            source,
+            effectiveCap: ctx.user.dailyRenderQuota,
+          }),
+        confirm: () => {
+          confirmJobRenderCredit(ctx.job.id);
+        },
+        release: () => {
+          releaseJobRenderCredit(ctx.job.id, "bake_flush_single_failed");
+        },
+        releaseOnError: true,
+      },
     });
     if (res.ok) {
       if (res.backdropId && !usedBackdropIds.includes(res.backdropId)) {

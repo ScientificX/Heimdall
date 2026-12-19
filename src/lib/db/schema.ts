@@ -120,6 +120,11 @@ export function initializeSchema(db: DatabaseSync): void {
       queued_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS committed_reservations (
+      reservation_key TEXT PRIMARY KEY,
+      committed_at_ms INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS enrichment_batches (
       id TEXT PRIMARY KEY,
       user_slug TEXT NOT NULL,

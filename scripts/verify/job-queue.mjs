@@ -174,6 +174,7 @@ async function main() {
       "idx_jobs_lease",
       "idx_jobs_external_poll",
       "idx_jobs_active_idem",
+      "idx_jobs_refund_pending",
     ]) {
       assert.ok(indexes.includes(idxName), `Missing index ${idxName}`);
     }
@@ -991,6 +992,86 @@ async function main() {
     assert.equal(qMod.hasJobHandler("lookbook.render"), true);
     assert.equal(qMod.hasJobHandler("bake_queue.flush"), true);
     console.log("[PASS] 16. Phase 2 bake_queue migration, zero-rev-bump invariance, & default handlers");
+
+    // -----------------------------------------------------------------------
+    // 17. HD-035 keyed credit ledger + refund_state settlement
+    // -----------------------------------------------------------------------
+    const ledgerJobsDb = qMod.getJobsDb();
+    const ledgerColumns = ledgerJobsDb
+      .prepare("PRAGMA table_info(jobs)")
+      .all()
+      .map((c) => c.name);
+    for (const col of [
+      "reservation_key",
+      "reservation_source",
+      "reservation_seq",
+      "refund_state",
+      "refund_attempts",
+      "refund_error",
+      "refund_outcome",
+    ]) {
+      assert.ok(ledgerColumns.includes(col), `Missing jobs column ${col}`);
+    }
+    const ledgerUsersDb = authMod.getUsersDb();
+    const ledgerTables = ledgerUsersDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'render_credit_reservations'")
+      .all();
+    assert.equal(ledgerTables.length, 1, "users.db must have render_credit_reservations");
+
+    const ledgerJob = qMod.enqueueJob({
+      user: alice,
+      type: "test.ledger",
+      pool: "io_local",
+      maxAttempts: 1,
+    }).job;
+    ledgerJobsDb
+      .prepare(
+        "UPDATE jobs SET status = 'running', attempts = 1, lease_owner = 'verify', lease_expires_at_ms = ? WHERE id = ?"
+      )
+      .run(Date.now() + 60_000, ledgerJob.id);
+    const usageBeforeLedger = authMod.getTodayRenderUsage(alice.id).sharedCount;
+    const ledgerRes = qMod.reserveJobRenderCredit({
+      jobId: ledgerJob.id,
+      userId: alice.id,
+      userSlug: alice.slug,
+      source: "shared",
+      effectiveCap: alice.dailyRenderQuota,
+    });
+    assert.equal(ledgerRes.reserved, true);
+    assert.equal(
+      authMod.getTodayRenderUsage(alice.id).sharedCount,
+      usageBeforeLedger + 1,
+      "Keyed reservation must increment render_usage in lockstep"
+    );
+    assert.equal(qMod.getJob(ledgerJob.id).reservationKey, ledgerRes.reservationKey);
+    assert.equal(qMod.getJob(ledgerJob.id).refundState, "none");
+
+    ledgerJobsDb
+      .prepare(
+        "UPDATE jobs SET status = 'failed', refund_state = 'pending', error_code = 'VERIFY', finished_at_ms = ?, updated_at_ms = ? WHERE id = ?"
+      )
+      .run(Date.now(), Date.now(), ledgerJob.id);
+    const listedPending = qMod.listJobs({
+      userSlug: alice.slug,
+      statuses: ["queued", "running", "waiting_external", "paused"],
+      includeRefundPending: true,
+    });
+    assert.ok(
+      listedPending.some((j) => j.id === ledgerJob.id),
+      "status=active union must include refund_state=pending rows"
+    );
+    assert.equal(qMod.settlePendingRefundsOnce(), 1);
+    const settledLedger = qMod.getJob(ledgerJob.id);
+    assert.equal(settledLedger.refundState, "done");
+    assert.equal(settledLedger.refundOutcome, "refunded");
+    assert.equal(settledLedger.reservationKey, null);
+    assert.equal(authMod.getTodayRenderUsage(alice.id).sharedCount, usageBeforeLedger);
+    assert.equal(
+      qMod.settleJobCredit(ledgerJob.id),
+      null,
+      "Settlement must be one-shot; a duplicate call is a no-op"
+    );
+    console.log("[PASS] 17. HD-035 TCC ledger, refund_state settlement, and active-status union");
 
     console.log("ALL JOB QUEUE VERIFICATION CHECKS PASSED.");
   } finally {

@@ -10,9 +10,8 @@ import React, {
   useState,
 } from "react";
 import type { JobPoolStats, PublicJobSummary, TenantJobPoolSummary } from "@/types";
+import { ACTIVE_JOB_STATUSES, isJobInFlight, jobPhase } from "@/shared/job-status";
 
-const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "waiting_external"]);
-const TERMINAL_OR_PAUSED_STATUSES = new Set(["completed", "failed", "cancelled", "paused"]);
 const DEFAULT_POLL_INTERVAL_MS = 2000;
 
 export interface UseJobsPollerOptions {
@@ -20,7 +19,7 @@ export interface UseJobsPollerOptions {
   scope?: "all" | "mine";
   limit?: number;
   intervalMs?: number;
-  onJobTransition?: (job: PublicJobSummary, prevStatus: string) => void;
+  onJobTransition?: (job: PublicJobSummary, prevPhase: string) => void;
 }
 
 export interface UseJobsPollerResult {
@@ -66,7 +65,7 @@ export function useJobsPoller(options: UseJobsPollerOptions = {}): UseJobsPoller
   const onTransitionRef = useRef(onJobTransition);
   onTransitionRef.current = onJobTransition;
 
-  const prevStatusesRef = useRef<Map<string, string>>(new Map());
+  const prevPhasesRef = useRef<Map<string, string>>(new Map());
   const timerIdRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortCtrlRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(false);
@@ -95,7 +94,7 @@ export function useJobsPoller(options: UseJobsPollerOptions = {}): UseJobsPoller
     abortCtrlRef.current = ctrl;
     const seq = ++reqSeqRef.current;
 
-    if (prevStatusesRef.current.size === 0) {
+    if (prevPhasesRef.current.size === 0) {
       setLoading(true);
     }
 
@@ -129,27 +128,28 @@ export function useJobsPoller(options: UseJobsPollerOptions = {}): UseJobsPoller
 
       setError(null);
       const nextJobs = data.jobs;
-      const prevMap = prevStatusesRef.current;
+      const prevMap = prevPhasesRef.current;
       const nextMap = new Map<string, string>();
 
       for (const job of nextJobs) {
-        nextMap.set(job.id, job.status);
-        const prev = prevMap.get(job.id);
+        const nextPhase = jobPhase(job);
+        nextMap.set(job.id, nextPhase);
+        const prevPhase = prevMap.get(job.id);
         if (
-          prev &&
-          ACTIVE_JOB_STATUSES.has(prev) &&
-          TERMINAL_OR_PAUSED_STATUSES.has(job.status)
+          prevPhase &&
+          prevPhase !== nextPhase &&
+          (prevPhase === "active" || prevPhase === "refund_pending")
         ) {
           try {
-            onTransitionRef.current?.(job, prev);
+            onTransitionRef.current?.(job, prevPhase);
           } catch {
             // keep poller resilient to subscriber errors
           }
         }
       }
-      prevStatusesRef.current = nextMap;
+      prevPhasesRef.current = nextMap;
 
-      const nextHasActive = nextJobs.some((j) => ACTIVE_JOB_STATUSES.has(j.status));
+      const nextHasActive = nextJobs.some((j) => isJobInFlight(j));
       hasActiveRef.current = nextHasActive;
       scheduleNextPoll = nextHasActive;
       setJobs(nextJobs);

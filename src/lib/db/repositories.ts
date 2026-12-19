@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isValidSignatureHash } from "../antigravity/security";
-import { getDataDir, loadConfig, saveConfig } from "../core/config";
+import { getDataDir, getUserDataDir, loadConfig, saveConfig, validateUserSlug } from "../core/config";
 import { logError, logInfo } from "../observability/logger";
 import { CALIBRATION_LANE_ORDER } from "../../shared/taste-lanes";
 import type {
@@ -22,12 +22,16 @@ import type {
   VisionRetagQueueState,
 } from "../../types";
 import {
+  getTenantDbPool,
   invalidateContextCaches,
+  MAX_OPEN_TENANT_DBS,
+  nextTenantRevision,
   safeJsonParse,
   type TenantDbContext,
 } from "./context";
 import { getDb, getDbRevision, getTenantContext, invalidateDbCache } from "./pool";
 import { rowToGarment } from "./rows";
+import { initializeSchema } from "./schema";
 import type { LookbookEntry } from "./types";
 
 export function advanceLaundryTimers(force = false): void {
@@ -434,7 +438,7 @@ export function appendLookbookToSeedCatalog(entry: LookbookEntry): void {
 export function commitLookbooksAndDequeueBatch(
   entries: LookbookEntry[],
   signatureHashesToDequeue: string[],
-  options?: { replaceMatching?: boolean }
+  options?: { replaceMatching?: boolean; reservationKey?: string | null }
 ): { supersededIds: string[]; supersededFilePaths: string[] } {
   if (entries.length === 0 && signatureHashesToDequeue.length === 0) {
     return { supersededIds: [], supersededFilePaths: [] };
@@ -458,6 +462,12 @@ export function commitLookbooksAndDequeueBatch(
   try {
     if (normalized.length > 0) {
       result = upsertLookbooksInTx(db, normalized, Boolean(options?.replaceMatching));
+      if (options?.reservationKey) {
+        db.prepare(
+          `INSERT OR IGNORE INTO committed_reservations (reservation_key, committed_at_ms)
+           VALUES (?, ?)`
+        ).run(options.reservationKey, Date.now());
+      }
     }
     for (const hash of signatureHashesToDequeue) {
       if (hash) delQueue.run(hash);
@@ -480,6 +490,81 @@ export function commitLookbooksAndDequeueBatch(
   }
   invalidateContextCaches(ctx);
   return result;
+}
+
+export function hasCommittedReservation(reservationKey: string): boolean {
+  if (!reservationKey) return false;
+  try {
+    const row = getDb()
+      .prepare(
+        "SELECT 1 AS hit FROM committed_reservations WHERE reservation_key = ? LIMIT 1"
+      )
+      .get(reservationKey) as { hit?: number } | undefined;
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Recovery-safe commit-proof lookup for a possibly inactive tenant.
+ * Never creates a tenant directory or DB, never runs seed catalog sync, and
+ * reuses the shared TenantDbPool so `closeAllTenantDbs()` still owns cleanup.
+ */
+export function hasCommittedReservationForSlug(
+  slug: string,
+  reservationKey: string
+): boolean {
+  if (!reservationKey) return false;
+  const cleanSlug = validateUserSlug(slug);
+  const dataDir = path.resolve(getUserDataDir(cleanSlug));
+  const dbPath = path.join(dataDir, "wardrobe.db");
+  if (!fs.existsSync(dbPath)) return false;
+
+  const pool = getTenantDbPool();
+  let ctx = pool.get(dataDir);
+  if (ctx) {
+    pool.delete(dataDir);
+    pool.set(dataDir, ctx);
+  } else {
+    if (pool.size >= MAX_OPEN_TENANT_DBS) {
+      const oldestKey = pool.keys().next().value;
+      if (oldestKey) {
+        const oldest = pool.get(oldestKey);
+        pool.delete(oldestKey);
+        try {
+          oldest?.db.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const db = new DatabaseSync(dbPath);
+    initializeSchema(db);
+    ctx = {
+      dataDir,
+      db,
+      revision: nextTenantRevision(),
+      lastSeedMtimeMs: 0,
+      lastTimerCheckMs: 0,
+      garmentsCache: null,
+      lookbooksCache: null,
+      affinityCache: null,
+      archivedCache: null,
+    };
+    pool.set(dataDir, ctx);
+  }
+
+  try {
+    const row = ctx.db
+      .prepare(
+        "SELECT 1 AS hit FROM committed_reservations WHERE reservation_key = ? LIMIT 1"
+      )
+      .get(reservationKey) as { hit?: number } | undefined;
+    return Boolean(row);
+  } catch {
+    return false;
+  }
 }
 
 export function deleteLookbook(target: {

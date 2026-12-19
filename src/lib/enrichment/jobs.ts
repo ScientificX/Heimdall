@@ -19,6 +19,8 @@ import {
 import {
   cleanupSpoolDir,
   FatalJobError,
+  findLatestJobByIdempotencyKey,
+  getJobsDbPath,
   JobConflictError,
   type JobHandlerContext,
   type JobStageOutcome,
@@ -98,12 +100,70 @@ function rowToBatch(
   };
 }
 
+export function reconcileStaleCommittingBatch(
+  userSlug: string,
+  batchId: string
+): boolean {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT status FROM enrichment_batches WHERE id = ?")
+    .get(batchId) as { status?: string } | undefined;
+  if (!row || String(row.status) !== "committing") return false;
+
+  try {
+    if (fs.existsSync(getJobsDbPath())) {
+      const job = findLatestJobByIdempotencyKey(userSlug, `enr-commit:${batchId}`);
+      if (job && (job.status === "queued" || job.status === "running")) return false;
+    }
+  } catch (err) {
+    logWarn({
+      category: "wardrobe.mutations",
+      event: "enrichment.commit_recovery_guard_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      meta: { batchId, userSlug },
+    });
+    return false;
+  }
+
+  const updated = db
+    .prepare(
+      `UPDATE enrichment_batches
+       SET status = 'awaiting_review',
+           stage_label = 'Ready for review (recovered after interrupted commit)',
+           updated_at = ?
+       WHERE id = ? AND status = 'committing'`
+    )
+    .run(new Date().toISOString(), batchId);
+  if (Number(updated.changes || 0) !== 1) return false;
+  logInfo({
+    category: "wardrobe.mutations",
+    event: "enrichment.commit_recovered",
+    ok: true,
+    meta: { batchId, userSlug },
+  });
+  return true;
+}
+
 export function listEnrichmentJobs(): EnrichmentJobRecord[] {
   const db = getDb();
-  const batches = db
+  let batches = db
     .prepare("SELECT * FROM enrichment_batches ORDER BY created_at DESC, rowid DESC")
     .all() as Record<string, unknown>[];
   if (batches.length === 0) return [];
+
+  let reconciled = false;
+  for (const b of batches) {
+    if (String(b.status) === "committing") {
+      reconciled =
+        reconcileStaleCommittingBatch(String(b.user_slug || ""), String(b.id)) || reconciled;
+    }
+  }
+  if (reconciled) {
+    batches = db
+      .prepare("SELECT * FROM enrichment_batches ORDER BY created_at DESC, rowid DESC")
+      .all() as Record<string, unknown>[];
+  }
 
   const allItems = db
     .prepare("SELECT * FROM enrichment_draft_items ORDER BY batch_id ASC, sort_order ASC")
@@ -121,10 +181,18 @@ export function listEnrichmentJobs(): EnrichmentJobRecord[] {
 export function getEnrichmentJob(jobId: string): EnrichmentJobRecord | null {
   if (!ENRICHMENT_JOB_ID_RE.test(String(jobId || ""))) return null;
   const db = getDb();
-  const batch = db
+  let batch = db
     .prepare("SELECT * FROM enrichment_batches WHERE id = ?")
     .get(jobId) as Record<string, unknown> | undefined;
   if (!batch) return null;
+  if (String(batch.status) === "committing") {
+    if (reconcileStaleCommittingBatch(String(batch.user_slug || ""), jobId)) {
+      batch = db
+        .prepare("SELECT * FROM enrichment_batches WHERE id = ?")
+        .get(jobId) as Record<string, unknown> | undefined;
+      if (!batch) return null;
+    }
+  }
   const items = db
     .prepare("SELECT * FROM enrichment_draft_items WHERE batch_id = ? ORDER BY sort_order ASC")
     .all(jobId) as Record<string, unknown>[];
@@ -1570,6 +1638,15 @@ export async function commitEnrichmentJob(
   const db = getDb();
   const nowIso = new Date().toISOString();
 
+  {
+    const pre = db
+      .prepare("SELECT status, user_slug FROM enrichment_batches WHERE id = ?")
+      .get(jobId) as { status?: string; user_slug?: string } | undefined;
+    if (pre && String(pre.status) === "committing") {
+      reconcileStaleCommittingBatch(String(pre.user_slug || ""), jobId);
+    }
+  }
+
   let included: EnrichmentItemDraft[] = [];
 
   db.exec("BEGIN IMMEDIATE");
@@ -1632,12 +1709,11 @@ export async function commitEnrichmentJob(
   const store = getMediaStore();
   const garmentsToInsert: Garment[] = [];
   const itemToGarmentId: Array<{ itemId: string; garmentId: string }> = [];
-  const batchStamp = Date.now().toString(36);
 
   try {
     for (let i = 0; i < included.length; i++) {
       const it = included[i];
-      const garmentId = `enr_${batchStamp}_${i}_${crypto.randomBytes(2).toString("hex")}`;
+      const garmentId = `enr_${jobId}_${it.itemId}`;
       const cardRel = `garments/cards/${garmentId}.webp`;
       const cutoutRel = `garments/cutouts/${garmentId}.webp`;
 

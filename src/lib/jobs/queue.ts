@@ -2,7 +2,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { getUserById, releaseReservedRenderCredit } from "../core/auth";
+import {
+  confirmRenderCreditByKey,
+  getUserById,
+  listReservedRenderCredits,
+  pruneResolvedRenderCredits,
+  refundRenderCreditByKey,
+  releaseReservedRenderCredit,
+  reserveRenderCreditByKey,
+} from "../core/auth";
 import {
   getJobSpoolRootDir,
   getRootDataDir,
@@ -14,11 +22,15 @@ import {
 } from "../core/config";
 import { logDebug, logError, logInfo, logWarn, sanitizeTraceId } from "../observability/logger";
 import { getCurrentTenant, runWithTenant } from "../core/tenant-context";
+import { hasCommittedReservationForSlug } from "../db";
+import { isJobSettled } from "../../shared/job-status";
 import type {
   AuthUser,
   JobPoolName,
   JobPoolStats,
   JobRecord,
+  JobRefundOutcome,
+  JobRefundState,
   JobStatus,
   PublicJobSummary,
   TenantJobPoolSummary,
@@ -113,6 +125,7 @@ export type JobStageOutcome =
       progressTotal?: number;
       progressLabel?: string;
       resetAttempts?: boolean;
+      cleanupSpoolFiles?: string[];
     }
   | {
       outcome: "waiting_external";
@@ -132,6 +145,7 @@ export type JobStageOutcome =
       progressDone?: number;
       progressTotal?: number;
       progressLabel?: string;
+      cleanupSpoolFiles?: string[];
     };
 
 export interface JobHandlerContext {
@@ -223,6 +237,7 @@ export type ExternalJobReconcilerOutcome =
       progressDone?: number;
       progressTotal?: number;
       progressLabel?: string;
+      cleanupSpoolFiles?: string[];
     };
 
 export interface ExternalJobReconcilerContext {
@@ -254,6 +269,7 @@ interface JobQueueSingletonState {
   wakeScheduled: boolean;
   lastLeaseSweepMs: number;
   lastExternalSweepMs: number;
+  lastRefundSweepMs: number;
   lastRetentionSweepMs: number;
   inFlight: Map<string, InFlightSlot>;
   lastStartedByPoolTenant: Map<string, number>;
@@ -283,6 +299,7 @@ function getQueueState(): JobQueueSingletonState {
       wakeScheduled: false,
       lastLeaseSweepMs: 0,
       lastExternalSweepMs: 0,
+      lastRefundSweepMs: 0,
       lastRetentionSweepMs: 0,
       inFlight: new Map(),
       lastStartedByPoolTenant: new Map(),
@@ -300,6 +317,9 @@ function getQueueState(): JobQueueSingletonState {
   }
   if (typeof g[JOB_QUEUE_GLOBAL]!.lastExternalSweepMs !== "number") {
     g[JOB_QUEUE_GLOBAL]!.lastExternalSweepMs = 0;
+  }
+  if (typeof g[JOB_QUEUE_GLOBAL]!.lastRefundSweepMs !== "number") {
+    g[JOB_QUEUE_GLOBAL]!.lastRefundSweepMs = 0;
   }
   return g[JOB_QUEUE_GLOBAL]!;
 }
@@ -384,10 +404,33 @@ function rowToJob(r: Record<string, unknown>): JobRecord {
       r.started_at_ms !== null && r.started_at_ms !== undefined ? Number(r.started_at_ms) : null,
     finishedAtMs:
       r.finished_at_ms !== null && r.finished_at_ms !== undefined ? Number(r.finished_at_ms) : null,
+    reservationKey: r.reservation_key ? String(r.reservation_key) : null,
+    reservationSource:
+      r.reservation_source === "byok"
+        ? "byok"
+        : r.reservation_source === "shared"
+          ? "shared"
+          : null,
+    refundState:
+      r.refund_state === "pending" || r.refund_state === "done"
+        ? (r.refund_state as JobRefundState)
+        : "none",
+    refundOutcome:
+      r.refund_outcome === "refunded" ||
+      r.refund_outcome === "refunded_stale" ||
+      r.refund_outcome === "confirmed" ||
+      r.refund_outcome === "noop"
+        ? (r.refund_outcome as JobRefundOutcome)
+        : null,
+    refundAttempts: Number(r.refund_attempts ?? 0),
+    refundError: r.refund_error ? String(r.refund_error) : null,
   };
 }
 
-export function toPublicJobSummary(job: JobRecord): PublicJobSummary {
+export function toPublicJobSummary(
+  job: JobRecord,
+  opts?: { includeRefundError?: boolean }
+): PublicJobSummary {
   return {
     id: job.id,
     userId: job.userId,
@@ -415,6 +458,10 @@ export function toPublicJobSummary(job: JobRecord): PublicJobSummary {
     updatedAtMs: job.updatedAtMs,
     startedAtMs: job.startedAtMs,
     finishedAtMs: job.finishedAtMs,
+    refundState: job.refundState,
+    refundOutcome: job.refundOutcome,
+    refundAttempts: job.refundAttempts,
+    ...(opts?.includeRefundError ? { refundError: job.refundError } : {}),
   };
 }
 
@@ -476,7 +523,14 @@ export function getJobsDb(): DatabaseSync {
       created_at_ms       INTEGER NOT NULL,
       updated_at_ms       INTEGER NOT NULL,
       started_at_ms       INTEGER,
-      finished_at_ms      INTEGER
+      finished_at_ms      INTEGER,
+      reservation_key     TEXT,
+      reservation_source  TEXT,
+      reservation_seq     INTEGER NOT NULL DEFAULT 0,
+      refund_state        TEXT NOT NULL DEFAULT 'none',
+      refund_attempts     INTEGER NOT NULL DEFAULT 0,
+      refund_error        TEXT,
+      refund_outcome      TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_jobs_claim
@@ -492,6 +546,27 @@ export function getJobsDb(): DatabaseSync {
       ON jobs(user_slug, idempotency_key)
       WHERE idempotency_key IS NOT NULL
         AND status IN ('queued', 'running', 'waiting_external', 'paused');
+  `);
+
+  const jobCols = db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[];
+  const jobColSet = new Set(jobCols.map((c) => c.name));
+  const migrations: Array<[string, string]> = [
+    ["reservation_key", "TEXT"],
+    ["reservation_source", "TEXT"],
+    ["reservation_seq", "INTEGER NOT NULL DEFAULT 0"],
+    ["refund_state", "TEXT NOT NULL DEFAULT 'none'"],
+    ["refund_attempts", "INTEGER NOT NULL DEFAULT 0"],
+    ["refund_error", "TEXT"],
+    ["refund_outcome", "TEXT"],
+  ];
+  for (const [col, ddl] of migrations) {
+    if (!jobColSet.has(col)) {
+      db.exec(`ALTER TABLE jobs ADD COLUMN ${col} ${ddl}`);
+    }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_jobs_refund_pending
+      ON jobs(updated_at_ms) WHERE refund_state = 'pending';
   `);
 
   state.db = db;
@@ -530,6 +605,7 @@ export function closeJobQueue(): void {
   state.wakeScheduled = false;
   state.lastLeaseSweepMs = 0;
   state.lastExternalSweepMs = 0;
+  state.lastRefundSweepMs = 0;
   state.lastRetentionSweepMs = 0;
   state.bootId = makeBootId();
 }
@@ -583,65 +659,448 @@ function extractAndStripReservedCredit(
   };
 }
 
-function maybeRefundReservedCreditAfterCommit(opts: {
-  userId: string;
-  userSlug: string;
-  jobId: string;
-  traceId: string;
-  reservedCreditDate: string;
-  creditSource: "shared" | "byok";
-  reason: string;
-}): void {
-  const todayUtc = new Date().toISOString().slice(0, 10);
-  if (opts.reservedCreditDate === todayUtc) {
+type TerminalSqlValue = string | number | null;
+
+interface TerminalWriteFields {
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  checkpointJson?: string;
+  resultJson?: string | null;
+  progressDone?: number;
+  progressTotal?: number;
+  progressLabel?: string;
+  cancelRequested?: boolean;
+  guardSql?: string;
+  guardParams?: TerminalSqlValue[];
+}
+
+function jobRowNeedsSettlement(row: Record<string, unknown>): boolean {
+  if (row.reservation_key) return true;
+  const cp = safeJsonParse<Record<string, unknown>>(row.checkpoint_json, {});
+  return Boolean(extractAndStripReservedCredit(cp));
+}
+
+/**
+ * The single terminal writer for failed/cancelled outcomes.
+ * Persist the outcome and the durable refund intent in one UPDATE. The
+ * reservation key / legacy checkpoint credit fields stay on the row until
+ * settleJobCredit() resolves them.
+ */
+function writeTerminalJob(
+  db: DatabaseSync,
+  row: Record<string, unknown>,
+  target: "failed" | "cancelled",
+  fields: TerminalWriteFields
+): { job: JobRecord; needsSettlement: boolean } | null {
+  const checkpointJson =
+    fields.checkpointJson !== undefined
+      ? fields.checkpointJson
+      : String(row.checkpoint_json ?? "{}");
+  const needsSettlement = jobRowNeedsSettlement({
+    ...row,
+    checkpoint_json: checkpointJson,
+  });
+  const now = Date.now();
+  const sets = [
+    "status = ?",
+    "error_code = ?",
+    "error_message = ?",
+    "checkpoint_json = ?",
+    "lease_owner = NULL",
+    "lease_expires_at_ms = NULL",
+    "next_poll_at_ms = NULL",
+    "finished_at_ms = ?",
+    "updated_at_ms = ?",
+    "refund_state = ?",
+  ];
+  const params: TerminalSqlValue[] = [
+    target,
+    fields.errorCode ?? null,
+    fields.errorMessage ?? null,
+    checkpointJson,
+    now,
+    now,
+    needsSettlement ? "pending" : "none",
+  ];
+  if (fields.resultJson !== undefined) {
+    sets.push("result_json = ?");
+    params.push(fields.resultJson);
+  }
+  if (fields.progressDone !== undefined) {
+    sets.push("progress_done = ?");
+    params.push(Math.max(0, Math.round(fields.progressDone)));
+  }
+  if (fields.progressTotal !== undefined) {
+    sets.push("progress_total = ?");
+    params.push(Math.max(0, Math.round(fields.progressTotal)));
+  }
+  if (fields.progressLabel !== undefined) {
+    sets.push("progress_label = ?");
+    params.push(String(fields.progressLabel).slice(0, 200));
+  }
+  if (fields.cancelRequested !== undefined) {
+    sets.push("cancel_requested = ?");
+    params.push(fields.cancelRequested ? 1 : 0);
+  }
+  params.push(String(row.id));
+  if (fields.guardSql) {
+    params.push(...(fields.guardParams ?? []));
+  }
+  const guard = fields.guardSql ? ` AND (${fields.guardSql})` : "";
+  const updated = db
+    .prepare(`UPDATE jobs SET ${sets.join(", ")} WHERE id = ?${guard} RETURNING *`)
+    .get(...params) as Record<string, unknown> | undefined;
+  if (!updated) return null;
+  return { job: rowToJob(updated), needsSettlement };
+}
+
+function cleanupStageSpoolFiles(files: string[] | undefined): void {
+  if (!files || files.length === 0) return;
+  for (const rel of files) {
     try {
-      releaseReservedRenderCredit(opts.userId, opts.creditSource, opts.reservedCreditDate);
-      logInfo({
-        traceId: opts.traceId,
-        jobId: opts.jobId,
+      fs.unlinkSync(resolveSpoolRelPath(rel));
+    } catch {
+      // ignore missing/invalid stage cleanup paths
+    }
+  }
+}
+
+function refundOutcomeFromLedgerOutcome(outcome: string): JobRefundOutcome {
+  switch (outcome) {
+    case "committed":
+    case "already_committed":
+      return "confirmed";
+    case "refunded":
+      return "refunded";
+    case "refunded_stale":
+      return "refunded_stale";
+    case "already_refunded":
+      return "refunded";
+    default:
+      return "noop";
+  }
+}
+
+/**
+ * Idempotently settle a terminal job's credit reservation.
+ * Safe to call from any terminal path or from the boot / 5 s sweeps.
+ */
+export function settleJobCredit(jobId: string): JobRecord | null {
+  if (!JOB_ID_RE.test(jobId)) return null;
+  const db = getJobsDb();
+  const before = getJob(jobId);
+  if (!before || before.refundState !== "pending") return null;
+
+  let outcome: JobRefundOutcome = "noop";
+  let cleanedCheckpoint: Record<string, unknown> | null = null;
+
+  try {
+    const legacy = extractAndStripReservedCredit(before.checkpoint);
+    if (legacy) cleanedCheckpoint = legacy.cleanedCheckpoint;
+    if (before.reservationKey) {
+      if (hasCommittedReservationForSlug(before.userSlug, before.reservationKey)) {
+        outcome = refundOutcomeFromLedgerOutcome(
+          confirmRenderCreditByKey(before.reservationKey)
+        );
+      } else {
+        outcome = refundOutcomeFromLedgerOutcome(
+          refundRenderCreditByKey(before.reservationKey)
+        );
+      }
+    } else if (legacy) {
+      if (legacy.reservedCreditDate === new Date().toISOString().slice(0, 10)) {
+        releaseReservedRenderCredit(
+          before.userId,
+          legacy.creditSource,
+          legacy.reservedCreditDate
+        );
+        outcome = "refunded";
+      } else {
+        outcome = "refunded_stale";
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    try {
+      db.prepare(
+        `UPDATE jobs
+         SET refund_attempts = refund_attempts + 1, refund_error = ?, updated_at_ms = ?
+         WHERE id = ? AND refund_state = 'pending'`
+      ).run(sanitizeErrorMessage(msg), Date.now(), jobId);
+    } catch {
+      // ignore secondary DB failure
+    }
+    logError({
+      traceId: before.traceId,
+      jobId: before.id,
+      category: "jobs",
+      event: "job.credit_settle_failed",
+      ok: false,
+      error: msg,
+      meta: {
+        userSlug: before.userSlug,
+        reservationKey: before.reservationKey,
+        refundAttempts: before.refundAttempts + 1,
+      },
+    });
+    return null;
+  }
+
+  const now = Date.now();
+  const checkpointJson = cleanedCheckpoint
+    ? JSON.stringify(cleanedCheckpoint)
+    : JSON.stringify(before.checkpoint ?? {});
+  let updated: Record<string, unknown> | undefined;
+  try {
+    updated = withImmediateTx(db, () =>
+      db
+        .prepare(
+          `UPDATE jobs
+           SET refund_state = 'done',
+               refund_outcome = ?,
+               reservation_key = NULL,
+               reservation_source = NULL,
+               refund_error = NULL,
+               checkpoint_json = ?,
+               updated_at_ms = ?
+           WHERE id = ? AND refund_state = 'pending'
+           RETURNING *`
+        )
+        .get(outcome, checkpointJson, now, jobId) as Record<string, unknown> | undefined
+    );
+  } catch (err) {
+    logError({
+      traceId: before.traceId,
+      jobId: before.id,
+      category: "jobs",
+      event: "job.credit_settle_failed",
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      meta: { userSlug: before.userSlug, outcome },
+    });
+    return null;
+  }
+  if (!updated) return getJob(jobId);
+
+  const job = rowToJob(updated);
+  logInfo({
+    traceId: job.traceId,
+    jobId: job.id,
+    category: "jobs",
+    event: "job.credit_settled",
+    ok: true,
+    meta: {
+      userSlug: job.userSlug,
+      outcome,
+      usageDate: before.reservationKey ? undefined : before.checkpoint?.reservedCreditDate,
+      reservationKey: before.reservationKey,
+    },
+  });
+  notifyWaiters(job);
+  return job;
+}
+
+export function settlePendingRefundsOnce(limit = 50): number {
+  const db = getJobsDb();
+  const capped = Math.max(1, Math.min(500, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT id FROM jobs
+       WHERE refund_state = 'pending'
+       ORDER BY updated_at_ms ASC
+       LIMIT ?`
+    )
+    .all(capped) as Array<{ id: string }>;
+  let settled = 0;
+  for (const r of rows) {
+    try {
+      const job = settleJobCredit(String(r.id));
+      if (job && job.refundState === "done") settled += 1;
+    } catch (err) {
+      logError({
+        jobId: String(r.id),
         category: "jobs",
-        event: "job.credit_refunded",
+        event: "job.credit_settle_failed",
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return settled;
+}
+
+/**
+ * Boot-only reconciliation for ledger rows that no longer belong to an active
+ * or pending job (crash between the two stores, deleted jobs, key mismatch).
+ */
+export function reconcileOrphanedReservedCreditsOnce(limit = 100): number {
+  const rows = listReservedRenderCredits(limit);
+  let reconciled = 0;
+  for (const row of rows) {
+    const job = getJob(row.jobId);
+    const orphaned =
+      !job ||
+      (TERMINAL_STATUSES.has(job.status) && job.refundState !== "pending") ||
+      job.reservationKey !== row.reservationKey;
+    if (!orphaned) continue;
+    try {
+      const committed = hasCommittedReservationForSlug(row.userSlug, row.reservationKey);
+      if (committed) {
+        confirmRenderCreditByKey(row.reservationKey);
+      } else {
+        refundRenderCreditByKey(row.reservationKey);
+      }
+      reconciled += 1;
+      logInfo({
+        traceId: job?.traceId,
+        jobId: row.jobId,
+        category: "jobs",
+        event: "job.credit_orphan_reconciled",
         ok: true,
         meta: {
-          userId: opts.userId,
-          userSlug: opts.userSlug,
-          creditSource: opts.creditSource,
-          usageDate: opts.reservedCreditDate,
-          reason: opts.reason,
+          userSlug: row.userSlug,
+          reservationKey: row.reservationKey,
+          committed,
+          jobMissing: !job,
         },
       });
     } catch (err) {
       logError({
-        traceId: opts.traceId,
-        jobId: opts.jobId,
+        traceId: job?.traceId,
+        jobId: row.jobId,
         category: "jobs",
-        event: "job.credit_refund_failed",
+        event: "job.credit_orphan_reconcile_failed",
         ok: false,
         error: err instanceof Error ? err.message : String(err),
-        meta: {
-          userId: opts.userId,
-          userSlug: opts.userSlug,
-          usageDate: opts.reservedCreditDate,
-        },
+        meta: { userSlug: row.userSlug, reservationKey: row.reservationKey },
       });
     }
-  } else {
-    logWarn({
-      traceId: opts.traceId,
-      jobId: opts.jobId,
-      category: "jobs",
-      event: "job.credit_refund_skipped_stale",
-      ok: false,
-      meta: {
-        userId: opts.userId,
-        userSlug: opts.userSlug,
-        creditSource: opts.creditSource,
-        reservedCreditDate: opts.reservedCreditDate,
-        todayUtc,
-        reason: opts.reason,
-      },
-    });
   }
+  return reconciled;
+}
+
+export function getJobReservationKey(jobId: string): string | null {
+  if (!JOB_ID_RE.test(jobId)) return null;
+  const row = getJobsDb()
+    .prepare("SELECT reservation_key FROM jobs WHERE id = ?")
+    .get(jobId) as { reservation_key?: string | null } | undefined;
+  return row?.reservation_key ? String(row.reservation_key) : null;
+}
+
+export function reserveJobRenderCredit(opts: {
+  jobId: string;
+  userId: string;
+  userSlug: string;
+  source: "shared" | "byok";
+  effectiveCap: number;
+  tripletIndex?: number | null;
+}): {
+  reserved: boolean;
+  alreadyExists: boolean;
+  usedAfter: number;
+  usageDate: string;
+  reservationKey: string | null;
+} {
+  if (!JOB_ID_RE.test(opts.jobId)) {
+    throw new Error(`Invalid job ID '${opts.jobId}'`);
+  }
+  const db = getJobsDb();
+  let key = "";
+  let source = opts.source;
+  withImmediateTx(db, () => {
+    const row = db.prepare("SELECT * FROM jobs WHERE id = ?").get(opts.jobId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) throw new Error(`Job '${opts.jobId}' not found`);
+    if (String(row.status) !== "running") {
+      throw new Error(`Cannot reserve credit for job '${opts.jobId}' while status is '${row.status}'`);
+    }
+    if (String(row.user_id) !== opts.userId || String(row.user_slug) !== opts.userSlug) {
+      throw new Error(`Job '${opts.jobId}' does not belong to the requesting tenant`);
+    }
+    if (row.reservation_key) {
+      key = String(row.reservation_key);
+      source =
+        row.reservation_source === "byok"
+          ? "byok"
+          : row.reservation_source === "shared"
+            ? "shared"
+            : opts.source;
+    } else {
+      const seq = Number(row.reservation_seq ?? 0) + 1;
+      key = `resv:${opts.jobId}:${seq}`;
+      db.prepare(
+        `UPDATE jobs
+         SET reservation_seq = ?, reservation_key = ?, reservation_source = ?, updated_at_ms = ?
+         WHERE id = ?`
+      ).run(seq, key, opts.source, Date.now(), opts.jobId);
+      source = opts.source;
+    }
+  });
+
+  const res = reserveRenderCreditByKey({
+    reservationKey: key,
+    userId: opts.userId,
+    userSlug: opts.userSlug,
+    jobId: opts.jobId,
+    tripletIndex: opts.tripletIndex ?? null,
+    source,
+    effectiveCap: opts.effectiveCap,
+  });
+  if (!res.reserved && !res.alreadyExists) {
+    db.prepare(
+      `UPDATE jobs
+       SET reservation_key = NULL, reservation_source = NULL, updated_at_ms = ?
+       WHERE id = ? AND reservation_key = ?`
+    ).run(Date.now(), opts.jobId, key);
+  }
+  return { ...res, reservationKey: res.reserved ? key : null };
+}
+
+export function confirmJobRenderCredit(jobId: string): string | null {
+  const key = getJobReservationKey(jobId);
+  if (!key) return null;
+  const outcome = confirmRenderCreditByKey(key);
+  getJobsDb()
+    .prepare(
+      `UPDATE jobs
+       SET reservation_key = NULL, reservation_source = NULL, updated_at_ms = ?
+       WHERE id = ? AND reservation_key = ?`
+    )
+    .run(Date.now(), jobId, key);
+  return outcome;
+}
+
+export function releaseJobRenderCredit(jobId: string, reason: string): string | null {
+  const job = getJob(jobId);
+  if (!job || !job.reservationKey) return null;
+  const key = job.reservationKey;
+  const committed = hasCommittedReservationForSlug(job.userSlug, key);
+  const outcome = committed
+    ? confirmRenderCreditByKey(key)
+    : refundRenderCreditByKey(key);
+  getJobsDb()
+    .prepare(
+      `UPDATE jobs
+       SET reservation_key = NULL, reservation_source = NULL, updated_at_ms = ?
+       WHERE id = ? AND reservation_key = ?`
+    )
+    .run(Date.now(), jobId, key);
+  logInfo({
+    traceId: job.traceId,
+    jobId: job.id,
+    category: "jobs",
+    event: "job.credit_released",
+    ok: true,
+    meta: {
+      userSlug: job.userSlug,
+      reservationKey: key,
+      outcome,
+      committed,
+      reason,
+    },
+  });
+  return outcome;
 }
 
 export function registerJobHandler(type: string, handler: JobHandler): void {
@@ -674,14 +1133,14 @@ export function hasExternalJobReconciler(type: string): boolean {
 }
 
 function notifyWaiters(job: JobRecord): void {
-  const isTerminalOrPaused = WAIT_DONE_STATUSES.has(job.status);
-  if (!isTerminalOrPaused && job.status !== "waiting_external") return;
+  const isSettledOrPaused = isJobSettled(job) || job.status === "paused";
+  if (!isSettledOrPaused && job.status !== "waiting_external") return;
   const waiters = getQueueState().waiters;
   const set = waiters.get(job.id);
   if (!set || set.size === 0) return;
   const toFire: WaiterEntry[] = [];
   for (const entry of set) {
-    if (isTerminalOrPaused || entry.stopOnWaitingExternal) {
+    if (isSettledOrPaused || entry.stopOnWaitingExternal) {
       toFire.push(entry);
       set.delete(entry);
     }
@@ -732,6 +1191,8 @@ export function ensureJobSchedulerStarted(): void {
 
   if (state.recoveredBootDbPath !== state.dbPath) {
     recoverStaleRunningJobs({ isBoot: true });
+    reconcileOrphanedReservedCreditsOnce();
+    settlePendingRefundsOnce();
     pruneTerminalJobsAndSpools();
     state.recoveredBootDbPath = state.dbPath;
   }
@@ -785,6 +1246,19 @@ function onFallbackTick(): void {
         error: err instanceof Error ? err.message : String(err),
       });
     });
+  }
+  if (now - state.lastRefundSweepMs >= EXTERNAL_SWEEP_INTERVAL_MS) {
+    state.lastRefundSweepMs = now;
+    try {
+      settlePendingRefundsOnce();
+    } catch (err) {
+      logError({
+        category: "jobs",
+        event: "job.credit_refund_sweep_failed",
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   if (now - state.lastRetentionSweepMs >= RETENTION_SWEEP_INTERVAL_MS) {
     state.lastRetentionSweepMs = now;
@@ -1027,14 +1501,16 @@ export function waitForJob(
     opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs)
       ? Math.max(100, Math.round(opts.timeoutMs))
       : DEFAULT_WAIT_TIMEOUT_MS;
-  const isReady = (s: JobStatus) =>
-    WAIT_DONE_STATUSES.has(s) || (Boolean(opts?.stopOnWaitingExternal) && s === "waiting_external");
+  const isReady = (job: JobRecord) =>
+    isJobSettled(job) ||
+    job.status === "paused" ||
+    (Boolean(opts?.stopOnWaitingExternal) && job.status === "waiting_external");
 
   const current = getJob(jobId);
   if (!current) {
     return Promise.reject(new Error(`Job '${jobId}' not found`));
   }
-  if (isReady(current.status)) {
+  if (isReady(current)) {
     return Promise.resolve(current);
   }
 
@@ -1072,7 +1548,7 @@ export function waitForJob(
     set.add(entry);
 
     const recheck = getJob(jobId);
-    if (recheck && isReady(recheck.status)) {
+    if (recheck && isReady(recheck)) {
       settled = true;
       clearTimeout(timer);
       set.delete(entry);
@@ -1122,6 +1598,7 @@ export function listJobs(opts?: {
   userSlug?: string;
   type?: string;
   statuses?: JobStatus[];
+  includeRefundPending?: boolean;
   limit?: number;
 }): JobRecord[] {
   const db = getJobsDb();
@@ -1138,8 +1615,14 @@ export function listJobs(opts?: {
   }
   if (opts?.statuses && opts.statuses.length > 0) {
     const placeholders = opts.statuses.map(() => "?").join(", ");
-    where.push(`status IN (${placeholders})`);
+    where.push(
+      opts.includeRefundPending
+        ? `(status IN (${placeholders}) OR refund_state = 'pending')`
+        : `status IN (${placeholders})`
+    );
     params.push(...opts.statuses);
+  } else if (opts?.includeRefundPending) {
+    where.push("refund_state = 'pending'");
   }
 
   const limit = Math.max(1, Math.min(200, Math.round(opts?.limit ?? 50)));
@@ -1249,6 +1732,21 @@ function requeuePausedOrFailedJob(
   const now = Date.now();
   const cleanSlug = opts?.userSlug ? validateUserSlug(opts.userSlug) : null;
 
+  const pre = getJob(jobId);
+  if (
+    pre &&
+    (!cleanSlug || pre.userSlug === cleanSlug) &&
+    pre.refundState === "pending"
+  ) {
+    settleJobCredit(jobId);
+    const after = getJob(jobId);
+    if (after && after.refundState === "pending") {
+      throw new JobConflictError(
+        "Job is still settling its render credit; retry shortly."
+      );
+    }
+  }
+
   const res = withImmediateTx(db, () => {
     const row = db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId) as
       | Record<string, unknown>
@@ -1259,6 +1757,11 @@ function requeuePausedOrFailedJob(
     const status = String(row.status) as JobStatus;
     if (status !== "paused" && status !== "failed") {
       return { job: rowToJob(row), transitioned: false };
+    }
+    if (String(row.refund_state || "none") === "pending") {
+      throw new JobConflictError(
+        "Job is still settling its render credit; retry shortly."
+      );
     }
 
     const nextStage = opts?.stage ? String(opts.stage) : String(row.stage);
@@ -1316,6 +1819,10 @@ function requeuePausedOrFailedJob(
                lease_owner = NULL,
                lease_expires_at_ms = NULL,
                finished_at_ms = NULL,
+               refund_state = 'none',
+               refund_attempts = 0,
+               refund_error = NULL,
+               refund_outcome = NULL,
                updated_at_ms = ?
            WHERE id = ? AND status IN ('paused', 'failed')
            RETURNING *`
@@ -1395,7 +1902,13 @@ export function cancelJob(
   const now = Date.now();
   const cleanSlug = opts?.userSlug ? validateUserSlug(opts.userSlug) : null;
 
-  const outcome = withImmediateTx(db, () => {
+  const outcome = withImmediateTx(db, (): {
+    job: JobRecord;
+    cancelled: boolean;
+    cancelRequested: boolean;
+    alreadyTerminal: boolean;
+    needsSettlement: boolean;
+  } | null => {
     const row = db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId) as
       | Record<string, unknown>
       | undefined;
@@ -1408,7 +1921,8 @@ export function cancelJob(
         job: rowToJob(row),
         cancelled: false,
         cancelRequested: Boolean(row.cancel_requested),
-        refund: null as ExtractedCredit | null,
+        alreadyTerminal: true,
+        needsSettlement: jobRowNeedsSettlement(row),
       };
     }
 
@@ -1423,33 +1937,21 @@ export function cancelJob(
         job: rowToJob(updated),
         cancelled: false,
         cancelRequested: true,
-        refund: null as ExtractedCredit | null,
+        alreadyTerminal: false,
+        needsSettlement: false,
       };
     }
 
-    const cp = safeJsonParse<Record<string, unknown>>(row.checkpoint_json, {});
-    const credit = extractAndStripReservedCredit(cp);
-    const nextCpJson = JSON.stringify(credit ? credit.cleanedCheckpoint : cp);
+    const written = writeTerminalJob(db, row, "cancelled", {
+      errorCode: "CANCELLED",
+      errorMessage: row.error_message
+        ? String(row.error_message)
+        : "Cancelled by user",
+      cancelRequested: true,
+      guardSql: "status IN ('queued', 'paused', 'waiting_external')",
+    });
 
-    const updated = db
-      .prepare(
-        `UPDATE jobs
-         SET status = 'cancelled',
-             cancel_requested = 1,
-             error_code = 'CANCELLED',
-             error_message = COALESCE(error_message, 'Cancelled by user'),
-             checkpoint_json = ?,
-             lease_owner = NULL,
-             lease_expires_at_ms = NULL,
-             next_poll_at_ms = NULL,
-             finished_at_ms = ?,
-             updated_at_ms = ?
-         WHERE id = ? AND status IN ('queued', 'paused', 'waiting_external')
-         RETURNING *`
-      )
-      .get(nextCpJson, now, now, jobId) as Record<string, unknown> | undefined;
-
-    if (!updated) {
+    if (!written) {
       const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId) as Record<
         string,
         unknown
@@ -1458,56 +1960,58 @@ export function cancelJob(
         job: rowToJob(fresh),
         cancelled: false,
         cancelRequested: Boolean(fresh.cancel_requested),
-        refund: null as ExtractedCredit | null,
+        alreadyTerminal: false,
+        needsSettlement: false,
       };
     }
 
     return {
-      job: rowToJob(updated),
+      job: written.job,
       cancelled: true,
       cancelRequested: true,
-      refund: credit,
+      alreadyTerminal: false,
+      needsSettlement: written.needsSettlement,
     };
   });
 
   if (!outcome) return null;
+  let job = outcome.job;
+
+  if (outcome.alreadyTerminal) {
+    if (job.refundState === "pending") {
+      job = settleJobCredit(job.id) ?? getJob(job.id) ?? job;
+    }
+    return { job, cancelled: false, cancelRequested: job.cancelRequested };
+  }
 
   if (outcome.cancelled) {
-    if (outcome.refund) {
-      maybeRefundReservedCreditAfterCommit({
-        userId: outcome.job.userId,
-        userSlug: outcome.job.userSlug,
-        jobId: outcome.job.id,
-        traceId: outcome.job.traceId,
-        reservedCreditDate: outcome.refund.reservedCreditDate,
-        creditSource: outcome.refund.creditSource,
-        reason: "job_cancelled",
-      });
-    }
-    cleanupSpoolDir(outcome.job.id, "jobs");
-    cleanupSpoolDir(outcome.job.id, "uploads");
+    cleanupSpoolDir(job.id, "jobs");
+    cleanupSpoolDir(job.id, "uploads");
     logInfo({
-      traceId: outcome.job.traceId,
-      jobId: outcome.job.id,
+      traceId: job.traceId,
+      jobId: job.id,
       category: "jobs",
       event: "job.cancelled",
       ok: true,
-      meta: { userSlug: outcome.job.userSlug, type: outcome.job.type },
+      meta: { userSlug: job.userSlug, type: job.type },
     });
-    notifyWaiters(outcome.job);
+    if (outcome.needsSettlement) {
+      job = settleJobCredit(job.id) ?? getJob(job.id) ?? job;
+    }
+    notifyWaiters(job);
   } else if (outcome.cancelRequested) {
     logInfo({
-      traceId: outcome.job.traceId,
-      jobId: outcome.job.id,
+      traceId: job.traceId,
+      jobId: job.id,
       category: "jobs",
       event: "job.cancel_requested",
       ok: true,
-      meta: { userSlug: outcome.job.userSlug, type: outcome.job.type },
+      meta: { userSlug: job.userSlug, type: job.type },
     });
   }
 
   return {
-    job: outcome.job,
+    job,
     cancelled: outcome.cancelled,
     cancelRequested: outcome.cancelRequested,
   };
@@ -1643,54 +2147,22 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
   const handler = state.handlers.get(job.type);
 
   if (!handler) {
-    const now = Date.now();
-    let refund: ExtractedCredit | null = null;
     let failedJob: JobRecord | null = null;
     withImmediateTx(db, () => {
       const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(job.id) as
         | Record<string, unknown>
         | undefined;
       if (!fresh || fresh.status !== "running" || fresh.lease_owner !== state.bootId) return;
-      const cp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
-      refund = extractAndStripReservedCredit(cp);
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'failed',
-               error_code = 'NO_HANDLER',
-               error_message = ?,
-               checkpoint_json = ?,
-               lease_owner = NULL,
-               lease_expires_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'running' AND lease_owner = ?
-           RETURNING *`
-        )
-        .get(
-          `No handler registered for job type '${job.type}'`,
-          JSON.stringify(refund ? refund.cleanedCheckpoint : cp),
-          now,
-          now,
-          job.id,
-          state.bootId
-        ) as Record<string, unknown> | undefined;
-      if (updated) failedJob = rowToJob(updated);
+      const written = writeTerminalJob(db, fresh, "failed", {
+        errorCode: "NO_HANDLER",
+        errorMessage: `No handler registered for job type '${job.type}'`,
+        guardSql: "status = 'running' AND lease_owner = ?",
+        guardParams: [state.bootId],
+      });
+      if (written) failedJob = written.job;
     });
     if (failedJob) {
       const fj = failedJob as JobRecord;
-      if (refund) {
-        const rf = refund as ExtractedCredit;
-        maybeRefundReservedCreditAfterCommit({
-          userId: fj.userId,
-          userSlug: fj.userSlug,
-          jobId: fj.id,
-          traceId: fj.traceId,
-          reservedCreditDate: rf.reservedCreditDate,
-          creditSource: rf.creditSource,
-          reason: "no_handler",
-        });
-      }
       cleanupSpoolDir(fj.id, "jobs");
       cleanupSpoolDir(fj.id, "uploads");
       logError({
@@ -1702,61 +2174,31 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
         error: fj.errorMessage || "NO_HANDLER",
         meta: { type: fj.type, stage: fj.stage },
       });
-      notifyWaiters(fj);
+      const after = settleJobCredit(fj.id) ?? getJob(fj.id) ?? fj;
+      notifyWaiters(after);
     }
     return;
   }
 
   const user = getUserById(job.userId);
   if (!user || user.status !== "active" || user.slug !== job.userSlug) {
-    const now = Date.now();
-    let refund: ExtractedCredit | null = null;
     let cancelledJob: JobRecord | null = null;
     withImmediateTx(db, () => {
       const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(job.id) as
         | Record<string, unknown>
         | undefined;
       if (!fresh || fresh.status !== "running" || fresh.lease_owner !== state.bootId) return;
-      const cp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
-      refund = extractAndStripReservedCredit(cp);
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'cancelled',
-               cancel_requested = 1,
-               error_code = 'USER_INACTIVE',
-               error_message = 'Tenant account is disabled or deleted.',
-               checkpoint_json = ?,
-               lease_owner = NULL,
-               lease_expires_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'running' AND lease_owner = ?
-           RETURNING *`
-        )
-        .get(
-          JSON.stringify(refund ? refund.cleanedCheckpoint : cp),
-          now,
-          now,
-          job.id,
-          state.bootId
-        ) as Record<string, unknown> | undefined;
-      if (updated) cancelledJob = rowToJob(updated);
+      const written = writeTerminalJob(db, fresh, "cancelled", {
+        errorCode: "USER_INACTIVE",
+        errorMessage: "Tenant account is disabled or deleted.",
+        cancelRequested: true,
+        guardSql: "status = 'running' AND lease_owner = ?",
+        guardParams: [state.bootId],
+      });
+      if (written) cancelledJob = written.job;
     });
     if (cancelledJob) {
       const cj = cancelledJob as JobRecord;
-      if (refund) {
-        const rf = refund as ExtractedCredit;
-        maybeRefundReservedCreditAfterCommit({
-          userId: cj.userId,
-          userSlug: cj.userSlug,
-          jobId: cj.id,
-          traceId: cj.traceId,
-          reservedCreditDate: rf.reservedCreditDate,
-          creditSource: rf.creditSource,
-          reason: "user_inactive",
-        });
-      }
       cleanupSpoolDir(cj.id, "jobs");
       cleanupSpoolDir(cj.id, "uploads");
       logWarn({
@@ -1768,62 +2210,34 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
         error: "USER_INACTIVE",
         meta: { userId: cj.userId, userSlug: cj.userSlug },
       });
-      notifyWaiters(cj);
+      const after = settleJobCredit(cj.id) ?? getJob(cj.id) ?? cj;
+      notifyWaiters(after);
     }
     return;
   }
 
   if (job.cancelRequested) {
-    const now = Date.now();
-    let refund: ExtractedCredit | null = null;
     let cancelledJob: JobRecord | null = null;
     withImmediateTx(db, () => {
       const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(job.id) as
         | Record<string, unknown>
         | undefined;
       if (!fresh || fresh.status !== "running" || fresh.lease_owner !== state.bootId) return;
-      const cp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
-      refund = extractAndStripReservedCredit(cp);
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'cancelled',
-               error_code = 'CANCELLED',
-               error_message = 'Cancelled by user',
-               checkpoint_json = ?,
-               lease_owner = NULL,
-               lease_expires_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'running' AND lease_owner = ?
-           RETURNING *`
-        )
-        .get(
-          JSON.stringify(refund ? refund.cleanedCheckpoint : cp),
-          now,
-          now,
-          job.id,
-          state.bootId
-        ) as Record<string, unknown> | undefined;
-      if (updated) cancelledJob = rowToJob(updated);
+      const written = writeTerminalJob(db, fresh, "cancelled", {
+        errorCode: "CANCELLED",
+        errorMessage: "Cancelled by user",
+        cancelRequested: true,
+        guardSql: "status = 'running' AND lease_owner = ?",
+        guardParams: [state.bootId],
+      });
+      if (written) cancelledJob = written.job;
     });
     if (cancelledJob) {
       const cj = cancelledJob as JobRecord;
-      if (refund) {
-        const rf = refund as ExtractedCredit;
-        maybeRefundReservedCreditAfterCommit({
-          userId: cj.userId,
-          userSlug: cj.userSlug,
-          jobId: cj.id,
-          traceId: cj.traceId,
-          reservedCreditDate: rf.reservedCreditDate,
-          creditSource: rf.creditSource,
-          reason: "job_cancelled_before_start",
-        });
-      }
       cleanupSpoolDir(cj.id, "jobs");
       cleanupSpoolDir(cj.id, "uploads");
-      notifyWaiters(cj);
+      const after = settleJobCredit(cj.id) ?? getJob(cj.id) ?? cj;
+      notifyWaiters(after);
     }
     return;
   }
@@ -1920,13 +2334,13 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
 
   type PostCommitEffect =
     | { kind: "none" }
-    | { kind: "completed"; job: JobRecord }
-    | { kind: "requeued"; job: JobRecord }
+    | { kind: "completed"; job: JobRecord; cleanupSpoolFiles?: string[] }
+    | { kind: "requeued"; job: JobRecord; cleanupSpoolFiles?: string[] }
     | { kind: "waiting_external"; job: JobRecord }
     | { kind: "paused"; job: JobRecord }
     | { kind: "retry_scheduled"; job: JobRecord; delayMs: number }
-    | { kind: "failed"; job: JobRecord; refund: ExtractedCredit | null; reason: string }
-    | { kind: "cancelled"; job: JobRecord; refund: ExtractedCredit | null; reason: string };
+    | { kind: "failed"; job: JobRecord; reason: string }
+    | { kind: "cancelled"; job: JobRecord; reason: string };
 
   const effect: PostCommitEffect = withImmediateTx(db, () => {
     const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(job.id) as
@@ -1943,32 +2357,20 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
         : null;
     const cancelRequested = Boolean(fresh.cancel_requested);
 
-    const finalizeCancelled = (cpToClean: Record<string, unknown>, reason: string): PostCommitEffect => {
-      const credit = extractAndStripReservedCredit(cpToClean);
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'cancelled',
-               cancel_requested = 1,
-               error_code = 'CANCELLED',
-               error_message = 'Cancelled by user',
-               checkpoint_json = ?,
-               lease_owner = NULL,
-               lease_expires_at_ms = NULL,
-               next_poll_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'running' AND lease_owner = ?
-           RETURNING *`
-        )
-        .get(
-          JSON.stringify(credit ? credit.cleanedCheckpoint : cpToClean),
-          now,
-          now,
-          job.id,
-          state.bootId
-        ) as Record<string, unknown>;
-      return { kind: "cancelled", job: rowToJob(updated), refund: credit, reason };
+    const finalizeCancelled = (
+      cpToClean: Record<string, unknown>,
+      reason: string
+    ): PostCommitEffect => {
+      const written = writeTerminalJob(db, fresh, "cancelled", {
+        errorCode: "CANCELLED",
+        errorMessage: "Cancelled by user",
+        cancelRequested: true,
+        checkpointJson: JSON.stringify(cpToClean),
+        guardSql: "status = 'running' AND lease_owner = ?",
+        guardParams: [state.bootId],
+      });
+      if (!written) return { kind: "none" };
+      return { kind: "cancelled", job: written.job, reason };
     };
 
     if (stageOutcome) {
@@ -2018,7 +2420,13 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
             job.id,
             state.bootId
           ) as Record<string, unknown>;
-        return { kind: "completed", job: rowToJob(updated) };
+        return {
+          kind: "completed",
+          job: rowToJob(updated),
+          ...(stageOutcome.cleanupSpoolFiles
+            ? { cleanupSpoolFiles: stageOutcome.cleanupSpoolFiles }
+            : {}),
+        };
       }
 
       if (stageOutcome.outcome === "requeue") {
@@ -2097,7 +2505,13 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
             job.id,
             state.bootId
           ) as Record<string, unknown>;
-        return { kind: "requeued", job: rowToJob(updated) };
+        return {
+          kind: "requeued",
+          job: rowToJob(updated),
+          ...(stageOutcome.cleanupSpoolFiles
+            ? { cleanupSpoolFiles: stageOutcome.cleanupSpoolFiles }
+            : {}),
+        };
       }
 
       // waiting_external
@@ -2221,34 +2635,17 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
           ) as Record<string, unknown>;
         return { kind: "retry_scheduled", job: rowToJob(updated), delayMs };
       }
-      const credit = extractAndStripReservedCredit(nextCp);
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'failed',
-               error_code = ?,
-               error_message = ?,
-               checkpoint_json = ?,
-               lease_owner = NULL,
-               lease_expires_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'running' AND lease_owner = ?
-           RETURNING *`
-        )
-        .get(
-          stageError.code,
-          sanitizeErrorMessage(stageError.message),
-          JSON.stringify(credit ? credit.cleanedCheckpoint : nextCp),
-          now,
-          now,
-          job.id,
-          state.bootId
-        ) as Record<string, unknown>;
+      const written = writeTerminalJob(db, fresh, "failed", {
+        errorCode: stageError.code,
+        errorMessage: sanitizeErrorMessage(stageError.message),
+        checkpointJson: JSON.stringify(nextCp),
+        guardSql: "status = 'running' AND lease_owner = ?",
+        guardParams: [state.bootId],
+      });
+      if (!written) return { kind: "none" };
       return {
         kind: "failed",
-        job: rowToJob(updated),
-        refund: credit,
+        job: written.job,
         reason: "retry_exhausted",
       };
     }
@@ -2262,34 +2659,17 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
     const errMsg = sanitizeErrorMessage(
       stageError instanceof Error ? stageError.message : String(stageError)
     );
-    const credit = extractAndStripReservedCredit(fatalCp);
-    const updated = db
-      .prepare(
-        `UPDATE jobs
-         SET status = 'failed',
-             error_code = ?,
-             error_message = ?,
-             checkpoint_json = ?,
-             lease_owner = NULL,
-             lease_expires_at_ms = NULL,
-             finished_at_ms = ?,
-             updated_at_ms = ?
-         WHERE id = ? AND status = 'running' AND lease_owner = ?
-         RETURNING *`
-      )
-      .get(
-        errCode,
-        errMsg,
-        JSON.stringify(credit ? credit.cleanedCheckpoint : fatalCp),
-        now,
-        now,
-        job.id,
-        state.bootId
-      ) as Record<string, unknown>;
+    const written = writeTerminalJob(db, fresh, "failed", {
+      errorCode: errCode,
+      errorMessage: errMsg,
+      checkpointJson: JSON.stringify(fatalCp),
+      guardSql: "status = 'running' AND lease_owner = ?",
+      guardParams: [state.bootId],
+    });
+    if (!written) return { kind: "none" };
     return {
       kind: "failed",
-      job: rowToJob(updated),
-      refund: credit,
+      job: written.job,
       reason: errCode.toLowerCase(),
     };
   });
@@ -2298,6 +2678,7 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
     case "completed":
       cleanupSpoolDir(effect.job.id, "jobs");
       cleanupSpoolDir(effect.job.id, "uploads");
+      cleanupStageSpoolFiles(effect.cleanupSpoolFiles);
       logInfo({
         traceId: effect.job.traceId,
         jobId: effect.job.id,
@@ -2310,6 +2691,7 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
       notifyWaiters(effect.job);
       break;
     case "requeued":
+      cleanupStageSpoolFiles(effect.cleanupSpoolFiles);
       logDebug({
         traceId: effect.job.traceId,
         jobId: effect.job.id,
@@ -2375,17 +2757,6 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
       }
       break;
     case "failed":
-      if (effect.refund) {
-        maybeRefundReservedCreditAfterCommit({
-          userId: effect.job.userId,
-          userSlug: effect.job.userSlug,
-          jobId: effect.job.id,
-          traceId: effect.job.traceId,
-          reservedCreditDate: effect.refund.reservedCreditDate,
-          creditSource: effect.refund.creditSource,
-          reason: effect.reason,
-        });
-      }
       cleanupSpoolDir(effect.job.id, "jobs");
       cleanupSpoolDir(effect.job.id, "uploads");
       logWarn({
@@ -2398,20 +2769,9 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
         error: effect.job.errorMessage || undefined,
         meta: { type: effect.job.type, stage: effect.job.stage, errorCode: effect.job.errorCode },
       });
-      notifyWaiters(effect.job);
+      notifyWaiters(settleJobCredit(effect.job.id) ?? getJob(effect.job.id) ?? effect.job);
       break;
     case "cancelled":
-      if (effect.refund) {
-        maybeRefundReservedCreditAfterCommit({
-          userId: effect.job.userId,
-          userSlug: effect.job.userSlug,
-          jobId: effect.job.id,
-          traceId: effect.job.traceId,
-          reservedCreditDate: effect.refund.reservedCreditDate,
-          creditSource: effect.refund.creditSource,
-          reason: effect.reason,
-        });
-      }
       cleanupSpoolDir(effect.job.id, "jobs");
       cleanupSpoolDir(effect.job.id, "uploads");
       logInfo({
@@ -2423,7 +2783,7 @@ async function executeClaimedJob(initialJob: JobRecord, slot: InFlightSlot): Pro
         durationMs: stageDurationMs,
         meta: { type: effect.job.type, reason: effect.reason },
       });
-      notifyWaiters(effect.job);
+      notifyWaiters(settleJobCredit(effect.job.id) ?? getJob(effect.job.id) ?? effect.job);
       break;
     case "none":
       break;
@@ -2439,7 +2799,6 @@ export function recoverStaleRunningJobs(opts?: { isBoot?: boolean }): {
   const db = getJobsDb();
   const now = Date.now();
 
-  const refunds: Array<{ job: JobRecord; refund: ExtractedCredit; reason: string }> = [];
   const failedJobs: JobRecord[] = [];
   const requeuedJobs: JobRecord[] = [];
 
@@ -2469,33 +2828,13 @@ export function recoverStaleRunningJobs(opts?: { isBoot?: boolean }): {
       const missingSpools = findMissingSpoolPaths(payload, cp);
 
       if (missingSpools.length > 0) {
-        const credit = extractAndStripReservedCredit(cp);
-        const updated = db
-          .prepare(
-            `UPDATE jobs
-             SET status = 'failed',
-                 error_code = 'SPOOL_MISSING',
-                 error_message = ?,
-                 checkpoint_json = ?,
-                 lease_owner = NULL,
-                 lease_expires_at_ms = NULL,
-                 finished_at_ms = ?,
-                 updated_at_ms = ?
-             WHERE id = ? AND status = 'running'
-             RETURNING *`
-          )
-          .get(
-            `Spool file missing after restart (${missingSpools[0]})`,
-            JSON.stringify(credit ? credit.cleanedCheckpoint : cp),
-            now,
-            now,
-            id
-          ) as Record<string, unknown> | undefined;
-        if (updated) {
-          const job = rowToJob(updated);
-          failedJobs.push(job);
-          if (credit) refunds.push({ job, refund: credit, reason: "recovery_spool_missing" });
-        }
+        const written = writeTerminalJob(db, r, "failed", {
+          errorCode: "SPOOL_MISSING",
+          errorMessage: `Spool file missing after restart (${missingSpools[0]})`,
+          checkpointJson: JSON.stringify(cp),
+          guardSql: "status = 'running'",
+        });
+        if (written) failedJobs.push(written.job);
         continue;
       }
 
@@ -2516,47 +2855,17 @@ export function recoverStaleRunningJobs(opts?: { isBoot?: boolean }): {
           requeuedJobs.push(rowToJob(updated));
         }
       } else {
-        const credit = extractAndStripReservedCredit(cp);
-        const updated = db
-          .prepare(
-            `UPDATE jobs
-             SET status = 'failed',
-                 error_code = 'LEASE_EXPIRED',
-                 error_message = 'Job lease expired after worker interruption.',
-                 checkpoint_json = ?,
-                 lease_owner = NULL,
-                 lease_expires_at_ms = NULL,
-                 finished_at_ms = ?,
-                 updated_at_ms = ?
-             WHERE id = ? AND status = 'running'
-             RETURNING *`
-          )
-          .get(
-            JSON.stringify(credit ? credit.cleanedCheckpoint : cp),
-            now,
-            now,
-            id
-          ) as Record<string, unknown> | undefined;
-        if (updated) {
-          const job = rowToJob(updated);
-          failedJobs.push(job);
-          if (credit) refunds.push({ job, refund: credit, reason: "recovery_lease_expired" });
-        }
+        const written = writeTerminalJob(db, r, "failed", {
+          errorCode: "LEASE_EXPIRED",
+          errorMessage: "Job lease expired after worker interruption.",
+          checkpointJson: JSON.stringify(cp),
+          guardSql: "status = 'running'",
+        });
+        if (written) failedJobs.push(written.job);
       }
     }
   });
 
-  for (const item of refunds) {
-    maybeRefundReservedCreditAfterCommit({
-      userId: item.job.userId,
-      userSlug: item.job.userSlug,
-      jobId: item.job.id,
-      traceId: item.job.traceId,
-      reservedCreditDate: item.refund.reservedCreditDate,
-      creditSource: item.refund.creditSource,
-      reason: item.reason,
-    });
-  }
   for (const job of failedJobs) {
     cleanupSpoolDir(job.id, "jobs");
     cleanupSpoolDir(job.id, "uploads");
@@ -2569,7 +2878,7 @@ export function recoverStaleRunningJobs(opts?: { isBoot?: boolean }): {
       error: job.errorMessage || undefined,
       meta: { errorCode: job.errorCode, isBoot },
     });
-    notifyWaiters(job);
+    notifyWaiters(settleJobCredit(job.id) ?? getJob(job.id) ?? job);
   }
   for (const job of requeuedJobs) {
     logInfo({
@@ -2616,6 +2925,7 @@ export function pruneTerminalJobsAndSpools(): {
              ) AS rn
            FROM jobs
            WHERE status IN ('completed', 'failed', 'cancelled')
+             AND refund_state != 'pending'
          )
          DELETE FROM jobs
          WHERE id IN (
@@ -2628,7 +2938,9 @@ export function pruneTerminalJobsAndSpools(): {
 
     const activeRows = db
       .prepare(
-        `SELECT id FROM jobs WHERE status IN ('queued', 'running', 'waiting_external', 'paused')`
+        `SELECT id FROM jobs
+         WHERE status IN ('queued', 'running', 'waiting_external', 'paused')
+            OR refund_state = 'pending'`
       )
       .all() as Array<{ id: string }>;
     for (const r of activeRows) {
@@ -2664,6 +2976,8 @@ export function pruneTerminalJobsAndSpools(): {
     });
   }
 
+  pruneResolvedRenderCredits(cutoffMs);
+
   return { prunedRows, prunedSpoolDirs };
 }
 
@@ -2698,51 +3012,22 @@ async function reconcileSingleExternalJobRecord(
   const user = resolveExternalJobUser(initialJob);
   if (!user) {
     let cancelledJob: JobRecord | null = null;
-    let refund: ExtractedCredit | null = null;
     withImmediateTx(db, () => {
       const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(initialJob.id) as
         | Record<string, unknown>
         | undefined;
       if (!fresh || fresh.status !== "waiting_external") return;
-      const cp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
-      refund = extractAndStripReservedCredit(cp);
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'cancelled',
-               cancel_requested = 1,
-               error_code = 'USER_INACTIVE',
-               error_message = 'Tenant account is disabled or deleted.',
-               checkpoint_json = ?,
-               next_poll_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'waiting_external'
-           RETURNING *`
-        )
-        .get(
-          JSON.stringify(refund ? refund.cleanedCheckpoint : cp),
-          nowMs,
-          nowMs,
-          initialJob.id
-        ) as Record<string, unknown> | undefined;
-      if (updated) cancelledJob = rowToJob(updated);
+      const written = writeTerminalJob(db, fresh, "cancelled", {
+        errorCode: "USER_INACTIVE",
+        errorMessage: "Tenant account is disabled or deleted.",
+        cancelRequested: true,
+        guardSql: "status = 'waiting_external'",
+      });
+      if (written) cancelledJob = written.job;
     });
 
     if (cancelledJob) {
       const cj = cancelledJob as JobRecord;
-      if (refund) {
-        const rf = refund as ExtractedCredit;
-        maybeRefundReservedCreditAfterCommit({
-          userId: cj.userId,
-          userSlug: cj.userSlug,
-          jobId: cj.id,
-          traceId: cj.traceId,
-          reservedCreditDate: rf.reservedCreditDate,
-          creditSource: rf.creditSource,
-          reason: "user_inactive",
-        });
-      }
       cleanupSpoolDir(cj.id, "jobs");
       cleanupSpoolDir(cj.id, "uploads");
       logWarn({
@@ -2753,60 +3038,35 @@ async function reconcileSingleExternalJobRecord(
         ok: false,
         meta: { userSlug: cj.userSlug },
       });
-      notifyWaiters(cj);
+      cancelledJob = settleJobCredit(cj.id) ?? getJob(cj.id) ?? cj;
+      notifyWaiters(cancelledJob);
     }
     return cancelledJob;
   }
 
   if (initialJob.cancelRequested) {
     let cancelledJob: JobRecord | null = null;
-    let refund: ExtractedCredit | null = null;
     withImmediateTx(db, () => {
       const fresh = db.prepare("SELECT * FROM jobs WHERE id = ?").get(initialJob.id) as
         | Record<string, unknown>
         | undefined;
       if (!fresh || fresh.status !== "waiting_external") return;
-      const cp = safeJsonParse<Record<string, unknown>>(fresh.checkpoint_json, {});
-      refund = extractAndStripReservedCredit(cp);
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'cancelled',
-               cancel_requested = 1,
-               error_code = 'CANCELLED',
-               error_message = COALESCE(error_message, 'Cancelled by user'),
-               checkpoint_json = ?,
-               next_poll_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'waiting_external'
-           RETURNING *`
-        )
-        .get(
-          JSON.stringify(refund ? refund.cleanedCheckpoint : cp),
-          nowMs,
-          nowMs,
-          initialJob.id
-        ) as Record<string, unknown> | undefined;
-      if (updated) cancelledJob = rowToJob(updated);
+      const written = writeTerminalJob(db, fresh, "cancelled", {
+        errorCode: "CANCELLED",
+        errorMessage: fresh.error_message
+          ? String(fresh.error_message)
+          : "Cancelled by user",
+        cancelRequested: true,
+        guardSql: "status = 'waiting_external'",
+      });
+      if (written) cancelledJob = written.job;
     });
     if (cancelledJob) {
       const cj = cancelledJob as JobRecord;
-      if (refund) {
-        const rf = refund as ExtractedCredit;
-        maybeRefundReservedCreditAfterCommit({
-          userId: cj.userId,
-          userSlug: cj.userSlug,
-          jobId: cj.id,
-          traceId: cj.traceId,
-          reservedCreditDate: rf.reservedCreditDate,
-          creditSource: rf.creditSource,
-          reason: "cancelled_before_external_reconcile",
-        });
-      }
       cleanupSpoolDir(cj.id, "jobs");
       cleanupSpoolDir(cj.id, "uploads");
-      notifyWaiters(cj);
+      cancelledJob = settleJobCredit(cj.id) ?? getJob(cj.id) ?? cj;
+      notifyWaiters(cancelledJob);
     }
     return cancelledJob;
   }
@@ -2842,8 +3102,8 @@ async function reconcileSingleExternalJobRecord(
     | { kind: "requeued"; job: JobRecord }
     | { kind: "completed"; job: JobRecord }
     | { kind: "paused"; job: JobRecord }
-    | { kind: "failed"; job: JobRecord; refund: ExtractedCredit | null; reason: string }
-    | { kind: "cancelled"; job: JobRecord; refund: ExtractedCredit | null; reason: string }
+    | { kind: "failed"; job: JobRecord; reason: string }
+    | { kind: "cancelled"; job: JobRecord; reason: string }
     | { kind: "transient_error"; job: JobRecord; errorMessage: string };
 
   const effect: ExternalCommitEffect = withImmediateTx(db, () => {
@@ -2865,34 +3125,17 @@ async function reconcileSingleExternalJobRecord(
       reason: string,
       opts?: { errorCode?: string; errorMessage?: string; result?: Record<string, unknown> | null }
     ): ExternalCommitEffect => {
-      const credit = extractAndStripReservedCredit(baseCp);
-      const nextCp = credit ? credit.cleanedCheckpoint : baseCp;
       const nextRes = opts?.result !== undefined ? opts.result : freshResult;
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'cancelled',
-               cancel_requested = 1,
-               error_code = ?,
-               error_message = ?,
-               checkpoint_json = ?,
-               result_json = ?,
-               next_poll_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'waiting_external'
-           RETURNING *`
-        )
-        .get(
-          opts?.errorCode || "CANCELLED",
-          sanitizeErrorMessage(opts?.errorMessage || "Cancelled by user"),
-          JSON.stringify(nextCp),
-          nextRes === null ? null : JSON.stringify(nextRes),
-          commitNow,
-          commitNow,
-          initialJob.id
-        ) as Record<string, unknown>;
-      return { kind: "cancelled", job: rowToJob(updated), refund: credit, reason };
+      const written = writeTerminalJob(db, fresh, "cancelled", {
+        errorCode: opts?.errorCode || "CANCELLED",
+        errorMessage: sanitizeErrorMessage(opts?.errorMessage || "Cancelled by user"),
+        checkpointJson: JSON.stringify(baseCp),
+        resultJson: nextRes === null ? null : JSON.stringify(nextRes),
+        cancelRequested: true,
+        guardSql: "status = 'waiting_external'",
+      });
+      if (!written) return { kind: "noop" };
+      return { kind: "cancelled", job: written.job, reason };
     };
 
     if (reconcilerOutcome) {
@@ -3102,33 +3345,16 @@ async function reconcileSingleExternalJobRecord(
 
     if (reconcilerError instanceof FatalJobError) {
       const rawCp = reconcilerError.checkpoint ?? freshCp;
-      const credit = extractAndStripReservedCredit(rawCp);
-      const nextCp = credit ? credit.cleanedCheckpoint : rawCp;
-      const updated = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'failed',
-               error_code = ?,
-               error_message = ?,
-               checkpoint_json = ?,
-               next_poll_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ? AND status = 'waiting_external'
-           RETURNING *`
-        )
-        .get(
-          reconcilerError.code,
-          sanitizeErrorMessage(reconcilerError.message),
-          JSON.stringify(nextCp),
-          commitNow,
-          commitNow,
-          initialJob.id
-        ) as Record<string, unknown>;
+      const written = writeTerminalJob(db, fresh, "failed", {
+        errorCode: reconcilerError.code,
+        errorMessage: sanitizeErrorMessage(reconcilerError.message),
+        checkpointJson: JSON.stringify(rawCp),
+        guardSql: "status = 'waiting_external'",
+      });
+      if (!written) return { kind: "noop" };
       return {
         kind: "failed",
-        job: rowToJob(updated),
-        refund: credit,
+        job: written.job,
         reason: reconcilerError.code,
       };
     }
@@ -3193,17 +3419,6 @@ async function reconcileSingleExternalJobRecord(
       notifyWaiters(effect.job);
       return effect.job;
     case "failed":
-      if (effect.refund) {
-        maybeRefundReservedCreditAfterCommit({
-          userId: effect.job.userId,
-          userSlug: effect.job.userSlug,
-          jobId: effect.job.id,
-          traceId: effect.job.traceId,
-          reservedCreditDate: effect.refund.reservedCreditDate,
-          creditSource: effect.refund.creditSource,
-          reason: effect.reason,
-        });
-      }
       cleanupSpoolDir(effect.job.id, "jobs");
       cleanupSpoolDir(effect.job.id, "uploads");
       logWarn({
@@ -3214,20 +3429,12 @@ async function reconcileSingleExternalJobRecord(
         ok: false,
         error: effect.job.errorMessage || undefined,
       });
-      notifyWaiters(effect.job);
-      return effect.job;
-    case "cancelled":
-      if (effect.refund) {
-        maybeRefundReservedCreditAfterCommit({
-          userId: effect.job.userId,
-          userSlug: effect.job.userSlug,
-          jobId: effect.job.id,
-          traceId: effect.job.traceId,
-          reservedCreditDate: effect.refund.reservedCreditDate,
-          creditSource: effect.refund.creditSource,
-          reason: effect.reason,
-        });
+      {
+        const after = settleJobCredit(effect.job.id) ?? getJob(effect.job.id) ?? effect.job;
+        notifyWaiters(after);
+        return after;
       }
+    case "cancelled":
       cleanupSpoolDir(effect.job.id, "jobs");
       cleanupSpoolDir(effect.job.id, "uploads");
       logInfo({
@@ -3238,8 +3445,11 @@ async function reconcileSingleExternalJobRecord(
         ok: true,
         meta: { reason: effect.reason },
       });
-      notifyWaiters(effect.job);
-      return effect.job;
+      {
+        const after = settleJobCredit(effect.job.id) ?? getJob(effect.job.id) ?? effect.job;
+        notifyWaiters(after);
+        return after;
+      }
     case "transient_error":
       logWarn({
         traceId: effect.job.traceId,
@@ -3402,39 +3612,19 @@ export function mutateExternalJobRecord(
     }
 
     if (delta.status === "failed") {
-      const row = db
-        .prepare(
-          `UPDATE jobs
-           SET status = 'failed',
-               checkpoint_json = ?,
-               result_json = ?,
-               progress_done = ?,
-               progress_total = ?,
-               progress_label = ?,
-               error_code = ?,
-               error_message = ?,
-               next_poll_at_ms = NULL,
-               lease_owner = NULL,
-               lease_expires_at_ms = NULL,
-               finished_at_ms = ?,
-               updated_at_ms = ?
-           WHERE id = ?
-           RETURNING *`
-        )
-        .get(
-          JSON.stringify(nextCp),
-          nextRes === null ? null : JSON.stringify(nextRes),
-          nextDone,
-          nextTotal,
-          nextLabel,
-          delta.errorCode ?? "FAILED",
-          delta.errorMessage ? sanitizeErrorMessage(delta.errorMessage) : null,
-          now,
-          now,
-          jobId
-        ) as Record<string, unknown>;
-      updatedJob = rowToJob(row);
-      terminalJob = updatedJob;
+      const written = writeTerminalJob(db, fresh, "failed", {
+        errorCode: delta.errorCode ?? "FAILED",
+        errorMessage: delta.errorMessage ? sanitizeErrorMessage(delta.errorMessage) : null,
+        checkpointJson: JSON.stringify(nextCp),
+        resultJson: nextRes === null ? null : JSON.stringify(nextRes),
+        progressDone: nextDone,
+        progressTotal: nextTotal,
+        progressLabel: nextLabel,
+      });
+      if (written) {
+        updatedJob = written.job;
+        terminalJob = written.job;
+      }
       return;
     }
 
@@ -3466,7 +3656,11 @@ export function mutateExternalJobRecord(
     const tj = terminalJob as JobRecord;
     cleanupSpoolDir(tj.id, "jobs");
     cleanupSpoolDir(tj.id, "uploads");
-    notifyWaiters(tj);
+    if (tj.refundState === "pending") {
+      terminalJob = settleJobCredit(tj.id) ?? getJob(tj.id) ?? tj;
+      updatedJob = terminalJob;
+    }
+    notifyWaiters(terminalJob as JobRecord);
   }
   return updatedJob;
 }

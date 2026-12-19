@@ -38,6 +38,7 @@ import {
   resumeEnrichmentJob,
   retagEnrichmentJobItems,
   rotateEnrichmentItem,
+  updateEnrichmentBatchMeta,
   updateEnrichmentItem,
 } from "@/lib/enrichment/jobs";
 import {
@@ -51,7 +52,7 @@ import {
   tagContactSheetDetailed,
   tagSingleGarment,
 } from "@/lib/enrichment/tagger";
-import { JobConflictError } from "@/lib/jobs/queue";
+import { enqueueJob, getJobsDb, JobConflictError } from "@/lib/jobs/queue";
 import { getMediaStore } from "@/lib/core/media-store";
 import {
   enqueueAndRunScopedVisionRetag,
@@ -455,6 +456,23 @@ describe("enrichment-client, garment-tagger, enrichment-jobs, and retag-queue", 
       assert.equal(listEnrichmentJobs().length, 1);
       assert.equal(getEnrichmentJob(job.jobId)?.jobId, job.jobId);
 
+      // HD-035 Phase 2: a live commit job protects a `committing` batch; once
+      // that job is gone the next read lazily reconciles it to awaiting_review.
+      const commitProbe = enqueueJob({
+        user: admin,
+        type: "enrichment.commit",
+        pool: "io_local",
+        idempotencyKey: `enr-commit:${job.jobId}`,
+        payload: { batchId: job.jobId },
+      }).job;
+      getJobsDb().prepare("UPDATE jobs SET status = 'running' WHERE id = ?").run(commitProbe.id);
+      updateEnrichmentBatchMeta(job.jobId, { status: "committing" });
+      assert.equal(getEnrichmentJob(job.jobId)?.status, "committing");
+      getJobsDb().prepare("UPDATE jobs SET status = 'failed' WHERE id = ?").run(commitProbe.id);
+      const recoveredCommit = getEnrichmentJob(job.jobId);
+      assert.equal(recoveredCommit?.status, "awaiting_review");
+      assert.match(recoveredCommit?.stageLabel || "", /recovered after interrupted commit/);
+
       // Update draft, rotate, retag with VLM
       const edited = await updateEnrichmentItem(admin, job.jobId, "draft_1", { name: "Edited Chino" });
       assert.equal(edited.items[0].name, "Edited Chino");
@@ -470,6 +488,7 @@ describe("enrichment-client, garment-tagger, enrichment-jobs, and retag-queue", 
       const store = getMediaStore();
       const committed = await commitEnrichmentJob(admin, job.jobId);
       assert.equal(committed.garments.length, 1);
+      assert.equal(committed.garments[0].id, `enr_${job.jobId}_draft_1`);
       assert.equal(committed.job.status, "committed");
       assert.equal(getAllGarments().length, 1);
 

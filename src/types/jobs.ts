@@ -14,6 +14,10 @@ export type JobStatus =
   | "failed"
   | "cancelled";
 
+export type JobRefundState = "none" | "pending" | "done";
+
+export type JobRefundOutcome = "refunded" | "refunded_stale" | "confirmed" | "noop";
+
 export interface JobPoolLimitConfig {
   maxGlobal: number;
   maxPerTenant: number;
@@ -63,12 +67,24 @@ export interface JobRecord<
   updatedAtMs: number;
   startedAtMs: number | null;
   finishedAtMs: number | null;
+  reservationKey: string | null;
+  reservationSource: "shared" | "byok" | null;
+  refundState: JobRefundState;
+  refundOutcome: JobRefundOutcome | null;
+  refundAttempts: number;
+  refundError: string | null;
 }
 
 export type PublicJobSummary<TResult = Record<string, unknown>> = Omit<
   JobRecord<Record<string, unknown>, Record<string, unknown>, TResult>,
-  "payload" | "checkpoint" | "leaseOwner" | "externalRef"
->;
+  | "payload"
+  | "checkpoint"
+  | "leaseOwner"
+  | "externalRef"
+  | "reservationKey"
+  | "reservationSource"
+  | "refundError"
+> & { refundError?: string | null };
 
 export interface JobPoolStats {
   pool: JobPoolName;

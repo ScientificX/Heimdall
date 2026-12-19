@@ -9,6 +9,7 @@ import {
   buildCurrentUserPayload,
   buildSessionCookieHeader,
   checkRateLimit,
+  confirmRenderCreditByKey,
   createInvite,
   createSession,
   createUser,
@@ -25,13 +26,17 @@ import {
   incrementRenderUsage,
   inspectInviteCode,
   isSecureRequest,
+  listReservedRenderCredits,
   listAllUsers,
   listInvites,
   parseCookieHeader,
+  pruneResolvedRenderCredits,
   redeemInviteCode,
+  refundRenderCreditByKey,
   releaseReservedRenderCredit,
   requireAdminUser,
   requireAuthUser,
+  reserveRenderCreditByKey,
   resetRateLimitsForTests,
   revokeInvite,
   SESSION_COOKIE_NAME,
@@ -452,5 +457,97 @@ describe("auth", () => {
     const stats = getTenantStorageStats("alice");
     assert.equal(stats.dirBytes >= 128, true);
     assert.equal(stats.wardrobeDbExists, false);
+  });
+
+  it("keeps the render-credit ledger idempotent across reserve/confirm/refund and stale dates", () => {
+    const args = {
+      userId: "u0",
+      userSlug: "alice",
+      jobId: "job_ledger_0",
+      source: "shared" as const,
+      effectiveCap: 2,
+    };
+    // Single-user mode is a no-op ledger (legacy behavior preserved).
+    assert.equal(reserveRenderCreditByKey({ ...args, reservationKey: "resv:single:1" }).reserved, true);
+    assert.equal(confirmRenderCreditByKey("resv:single:1"), "noop_single_user");
+    assert.equal(refundRenderCreditByKey("resv:single:1"), "noop_single_user");
+
+    const user = createUser({ slug: "alice", displayName: "Alice", password: "password123" });
+    const base = { ...args, userId: user.id };
+    const first = reserveRenderCreditByKey({ ...base, reservationKey: "resv:job_a:1" });
+    assert.equal(first.reserved, true);
+    assert.equal(first.alreadyExists, false);
+    assert.equal(first.usedAfter, 1);
+    const today = first.usageDate;
+
+    const replay = reserveRenderCreditByKey({ ...base, reservationKey: "resv:job_a:1" });
+    assert.deepEqual(replay, { ...first, alreadyExists: true });
+    assert.equal(getTodayRenderUsage(user.id).sharedCount, 1);
+
+    const second = reserveRenderCreditByKey({ ...base, reservationKey: "resv:job_b:1" });
+    assert.equal(second.reserved, true);
+    assert.equal(second.usedAfter, 2);
+    const capHit = reserveRenderCreditByKey({ ...base, reservationKey: "resv:job_c:1" });
+    assert.equal(capHit.reserved, false);
+    assert.equal(capHit.usedAfter, 2);
+    assert.equal(getTodayRenderUsage(user.id).sharedCount, 2);
+
+    assert.equal(confirmRenderCreditByKey("resv:job_a:1"), "committed");
+    assert.equal(confirmRenderCreditByKey("resv:job_a:1"), "already_committed");
+    assert.equal(refundRenderCreditByKey("resv:job_a:1"), "already_committed");
+    assert.equal(getTodayRenderUsage(user.id).sharedCount, 2);
+
+    assert.equal(refundRenderCreditByKey("resv:job_b:1"), "refunded");
+    assert.equal(refundRenderCreditByKey("resv:job_b:1"), "already_refunded");
+    assert.equal(getTodayRenderUsage(user.id).sharedCount, 1);
+    const deadKey = reserveRenderCreditByKey({ ...base, reservationKey: "resv:job_b:1" });
+    assert.equal(deadKey.reserved, false);
+    assert.equal(deadKey.alreadyExists, false);
+    assert.equal(getTodayRenderUsage(user.id).sharedCount, 1);
+
+    const byok = reserveRenderCreditByKey({
+      ...base,
+      reservationKey: "resv:job_byok:1",
+      source: "byok",
+      effectiveCap: 0,
+    });
+    assert.equal(byok.reserved, true);
+    assert.equal(getTodayRenderUsage(user.id).byokCount, 1);
+    const fresh = reserveRenderCreditByKey({ ...base, reservationKey: "resv:job_d:1" });
+    assert.equal(fresh.reserved, true);
+    assert.equal(fresh.usedAfter, 2);
+
+    const reserved = listReservedRenderCredits(100);
+    assert.deepEqual(
+      reserved.map((r) => r.reservationKey).sort(),
+      ["resv:job_byok:1", "resv:job_d:1"]
+    );
+    assert.equal(pruneResolvedRenderCredits(Date.now() + 60_000), 2);
+    assert.equal(listReservedRenderCredits(100).length, 2);
+
+    const db = getUsersDb();
+    db.prepare(
+      `INSERT INTO render_credit_reservations (
+         reservation_key, user_id, user_slug, job_id, triplet_index,
+         source, usage_date, status, created_at_ms, updated_at_ms, resolved_at_ms
+       ) VALUES (?, ?, ?, ?, NULL, 'shared', ?, 'reserved', ?, ?, NULL)`
+    ).run("resv:stale:1", user.id, "alice", "job_stale", "2020-01-01", Date.now(), Date.now());
+    db.prepare(
+      `INSERT INTO render_usage (user_id, usage_date, shared_count, byok_count)
+       VALUES (?, '2020-01-01', 1, 0)`
+    ).run(user.id);
+    assert.equal(refundRenderCreditByKey("resv:stale:1"), "refunded_stale");
+    const staleUsage = db
+      .prepare("SELECT shared_count FROM render_usage WHERE user_id = ? AND usage_date = '2020-01-01'")
+      .get(user.id) as { shared_count: number };
+    assert.equal(Number(staleUsage.shared_count), 1);
+    assert.equal(getTodayRenderUsage(user.id).sharedCount, 2);
+    assert.equal(
+      (db.prepare("SELECT status FROM render_credit_reservations WHERE reservation_key = ?").get(
+        "resv:stale:1"
+      ) as { status: string }).status,
+      "refunded"
+    );
+    assert.equal(today.length, 10);
   });
 });

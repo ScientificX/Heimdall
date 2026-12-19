@@ -234,6 +234,18 @@ export function AdminJobQueuePanel({ active, onInspectTrace }: AdminJobQueuePane
                           >
                             {job.status}
                           </span>
+                          {job.refundState === "pending" && (
+                            <>
+                              <span className="ml-1 inline-block border border-[var(--signal-orange)] bg-[var(--signal-orange-tint)] px-1.5 py-0.5 font-mono text-[0.625rem] font-bold uppercase text-[var(--signal-orange)]">
+                                REFUND PENDING
+                              </span>
+                              {job.refundError && (
+                                <div className="mt-1 max-w-[180px] break-words font-mono text-[0.625rem] text-[var(--signal-crimson)]">
+                                  {job.refundError}
+                                </div>
+                              )}
+                            </>
+                          )}
                         </td>
                         <td className="py-2 px-3 font-mono text-[0.6875rem]">{job.priority}</td>
                         <td className="py-2 px-3 min-w-[150px]">

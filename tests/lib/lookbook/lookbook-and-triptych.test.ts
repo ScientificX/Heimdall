@@ -14,13 +14,14 @@ import {
   saveSystemSecretField,
   saveUserSecretField,
 } from "@/lib/core/config";
-import { getAllLookbooks, insertGarmentsBatch, saveLookbookEntry } from "@/lib/db";
+import { getAllLookbooks, getDb, insertGarmentsBatch, saveLookbookEntry } from "@/lib/db";
 import {
   enqueueJob,
   FatalJobError,
   getJob,
   getJobSpoolDir,
   JobConflictError,
+  reserveJobRenderCredit,
   type JobHandlerContext,
 } from "@/lib/jobs/queue";
 import {
@@ -532,6 +533,9 @@ describe("lookbook-gen and triptych-baker", () => {
       });
 
       const makeRunner = (job: ReturnType<typeof enqueueJob>["job"]) => {
+        jdb.prepare("UPDATE jobs SET status = 'running' WHERE id = ? AND status = 'queued'").run(
+          job.id
+        );
         const ctx: JobHandlerContext = {
           job,
           user: admin,
@@ -692,6 +696,58 @@ describe("lookbook-gen and triptych-baker", () => {
       assert.ok(directTriptych?.renderMeta);
       assert.equal(directTriptych!.renderMeta!.refMode, "direct_cards");
       assert.ok(directTriptych!.renderMeta!.backdropId);
+
+      // HD-035: a crash after the lookbook commit proof but before the stage
+      // result persisted must confirm the proof, hydrate URLs, and skip re-slicing.
+      const recoveredCheckpoint = structuredClone(directJob.checkpoint) as {
+        triplets: Array<{ status: string; panels: Array<{ lookbookUrl?: string | null }> }>;
+        completedTriplets: number;
+        generatedLookbooksCount: number;
+        creditsCharged: number;
+        activeTripletIndex: number | null;
+        [key: string]: unknown;
+      };
+      recoveredCheckpoint.activeTripletIndex = 0;
+      recoveredCheckpoint.triplets[0].status = "slicing";
+      recoveredCheckpoint.completedTriplets = 0;
+      recoveredCheckpoint.generatedLookbooksCount = 0;
+      recoveredCheckpoint.creditsCharged = 0;
+      for (const panel of recoveredCheckpoint.triplets[0].panels) panel.lookbookUrl = null;
+      delete recoveredCheckpoint.rawSpoolPath;
+
+      const recoveryJob = enqueueJob({
+        user: admin,
+        type: "triptych.run",
+        pool: "cv_sidecar",
+        stage: "slice",
+        payload: { stylePack: "menswear", source: "starter_mmu", useProfileRef: false, totalTriplets: 1 },
+        checkpoint: recoveredCheckpoint,
+      }).job;
+      const recoveryCtx = makeRunner(recoveryJob);
+      const recoveryRes = reserveJobRenderCredit({
+        jobId: recoveryJob.id,
+        userId: admin.id,
+        userSlug: admin.slug,
+        source: "shared",
+        effectiveCap: admin.dailyRenderQuota,
+      });
+      assert.equal(recoveryRes.reserved, true);
+      assert.equal(getTodayRenderUsage(admin.id).sharedCount, 3);
+      getDb()
+        .prepare(
+          "INSERT OR IGNORE INTO committed_reservations (reservation_key, committed_at_ms) VALUES (?, ?)"
+        )
+        .run(recoveryRes.reservationKey, Date.now());
+      const recoveryOutcome = await handleTriptychJob(recoveryCtx);
+      assert.equal(recoveryOutcome.outcome, "completed");
+      assert.equal(getTodayRenderUsage(admin.id).sharedCount, 3, "proof must confirm, not refund");
+      const recoveredCp = recoveryOutcome.checkpoint as unknown as typeof recoveredCheckpoint;
+      assert.equal(recoveredCp.triplets[0].status, "done");
+      assert.equal(
+        recoveredCp.triplets[0].panels.every((p) => Boolean(p.lookbookUrl)),
+        true
+      );
+      assert.equal(recoveredCp.creditsCharged, 1);
 
       // Preflight failures: CV worker offline, then disabled live gen
       fetchStub.restore();

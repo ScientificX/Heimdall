@@ -5,7 +5,7 @@
 - **Repo Baseline:** `3e339cf` (`main`)
 - **Backlog IDs:** `HD-043`
 - **Related / Supersedes:** [../ROADMAP_AND_BACKLOG.md](../ROADMAP_AND_BACKLOG.md), [../LOW_LEVEL_DESIGN.md](../LOW_LEVEL_DESIGN.md) (`simulatePurchaseUnlock()` baseline), [2026-12-18-outfit-ranking-stability-and-deep-linking.md](2026-12-18-outfit-ranking-stability-and-deep-linking.md), [2026-12-19-paint-first-today.md](2026-12-19-paint-first-today.md) (lazy non-Today views)
-- **Execution Order:** styling model baseline → purchase evaluation core → wardrobe need read model → Acquisition Desk shell and hardcode removal → manual offers and price decision → watches and price refresh → provider-backed scouting → feedback calibration
+- **Execution Order:** styling model baseline → purchase evaluation core → wardrobe need read model → Acquisition Desk shell and hardcode removal → manual offers and price decision → watches and price refresh → public-web source adapters → feedback calibration
 
 ---
 
@@ -39,6 +39,15 @@ The outcome we want is one workflow:
 
 > **Wardrobe evidence → acquisition need → real offer or user-supplied item → deterministic
 > marginal evaluation → a purchase decision with reasons and a price threshold.**
+
+**Feasibility update (2026-12-19).** A no-signup spike confirmed that public product pages are
+usable for the four initial sources: M&S Ireland, Charles Tyrwhitt (EU/IE), Zara Ireland, and
+Primark/Penneys Ireland. M&S, Charles Tyrwhitt and Primark work with direct HTTP plus public
+sitemaps. Zara's product page needs a JavaScript-capable browser: default headless-Chrome UA got
+403, while a clean headless Chrome session with a normal desktop Chrome UA and `en-IE` locale
+loaded the page and its full `ProductGroup` JSON-LD. Primark Ireland is browsable/catalogue-only
+with no online checkout. Affiliate feeds and account-gated merchant APIs are explicitly out of
+scope for this plan.
 
 ## 2. Locked Decisions & Non-Goals
 
@@ -81,9 +90,12 @@ The outcome we want is one workflow:
 6. **Offers are not Garment rows.** An owned/wishlist garment and a purchasable offer have different
    lifetimes and facts. One item can have several merchant offers. Offers carry provenance,
    timestamps, size/stock state, and an all-in price instead of overloading `Garment.costEur`.
-7. **Source integrations are explicit and opt-in.** Slice S4 starts with user-supplied items and
-   saved watches. Broader discovery uses approved feed/API providers with a defined adapter
-   boundary, not unrestricted scraping, a headless shopping agent, or automatic checkout.
+7. **Source adapters use public, no-signup web access.** Slice S4 starts with user-supplied items
+   and saved watches. Discovery uses public product pages and sitemaps through explicit
+   `OfferSource` adapters; no affiliate account, merchant API key, login, paid search API, or
+   automated checkout. Where direct HTTP is challenged, a dedicated browser may render the same
+   public product page (Zara) without user credentials. Source access is opt-in per installation,
+   and every source records its transport and whether an offer is actually purchasable online.
 8. **Feedback becomes data, not a hard-coded preference.** Dismissing a suggestion, saving a watch,
    purchasing, and later wearing the garment are recorded separately. They may change future need
    weights and wear estimates; they do not silently rewrite the evaluator.
@@ -104,6 +116,9 @@ The outcome we want is one workflow:
   it from recorded outcomes.
 - Affiliate optimization, advertising, promoted offers, currency speculation, or sending the
   user's wardrobe to a third party.
+- Signup-gated affiliate feeds, merchant/partner APIs, paid SERP APIs, authenticated scraping,
+  or a general-purpose web crawler. The initial source list is bounded and explicit; no account
+  credentials or auto-checkout are introduced.
 - Solving every hard-coded preset in the application. This plan removes the candidate-inventory
   hardcodes; unrelated benchmark and UI copy constants are out of scope.
 
@@ -140,14 +155,19 @@ The outcome we want is one workflow:
   `seed_catalog.json` (its `INSERT OR REPLACE` sync would resurrect/rewrite them) and do not use
   timestamps in deterministic evaluator keys. `HD-009`'s migration runner has not landed, so new
   schema setup must be idempotent alongside the existing schema initialization.
-- **Background work.** Provider refreshes are external, long-running work. They must use the durable
+- **Background work.** Source refreshes are external, long-running work. They must use the durable
   `jobs.db` queue and the existing tenant-aware scheduler, never detached promises in a request.
   New reads must not bloat the boot `/api/state` response (HD-041); the purchase view loads lazily.
 - **Security and freshness.** Fetching a user-supplied URL server-side requires SSRF defenses
   (scheme allowlist, private/link-local address rejection after DNS resolution, redirect and size
-  limits, timeouts), provider allowlists, rate limits, and sanitized logs. Stale stock or an
+  limits, timeouts), source host allowlists, rate limits, and sanitized logs. Stale stock or an
   invented sale price is a product failure. Unknown attributes need provenance/confidence, not
   fabricated defaults.
+- **Source fragility (verified 2026-12-19).** Public product pages for the four chosen retailers
+  are accessible without signup (Zara requires a browser-backed fetch), but extraction formats are
+  not contracted. M&S's JSON-LD currency contradicted its IE page, Charles Tyrwhitt has no Product
+  JSON-LD, Zara's default headless UA is blocked, and Primark Ireland has no online checkout.
+  Treat adapter schemas, transport and purchasability as versioned, testable source facts.
 - **Caching.** Any server cache for needs, offers, or evaluations must be tenant- and DB-revision
   aware and invalidate on evaluator/model/policy changes. Include evaluator/model/policy versions
   and calibration/input digests; do not let a process-global cache leak across tenants. Add cleanup to
@@ -202,7 +222,7 @@ Add `src/types/purchase.ts` and export it from `src/types/index.ts`:
   Missing/unknown attributes are explicit; do not synthesize them from a preset.
 - **`PurchaseOffer`** — `itemSpec`, merchant/source, source URL, currency, integer minor-unit price,
   shipping and known tax, size, stock/availability, condition, `observedAt`, `expiresAt`, and a
-  provider-issued identity/dedupe key. Multi-currency conversion is out of scope; compare only
+  source-issued identity/dedupe key. Multi-currency conversion is out of scope; compare only
   same-currency offers and never invent a shipping or tax amount.
 - **`PurchaseEvaluation`** — `evaluatorVersion`, `styleModelVersion`, `styleModelDigest`,
   `calibrationDigest`, `purchasePolicyVersion`, `inputDigest`, per-mode and union counts, the
@@ -237,31 +257,62 @@ and orphan diagnostics, and any explicit user brief. Candidate rules:
 Evidence must be visible and weak evidence must stay weak. A thin wardrobe or absent wear history
 should produce a low-confidence or empty state, not an authoritative product list. Rank needs by
 opportunity (how much demand and blocked supply they represent), not by a pre-chosen garment's
-score. Needs feed both the UI and provider queries; they do not mean "buy this exact thing."
+score. Needs feed both the UI and source discovery; they do not mean "buy this exact thing."
 
 Remove `gapOpportunities` as a separate bridge-based computation. Orphan diagnoses can remain, but
 their rescue pointer becomes a need key/evidence rather than a `presetKey` to `SIM_PRESETS`.
 
-### 4.3 Offers and active sourcing
+### 4.3 Offers and public-web sourcing
 
-Create `src/lib/purchasing/offers.ts`, `providers.ts`, and a database-backed service. The flow is:
+Create `src/lib/purchasing/offers.ts`, `sources.ts`, and a database-backed service. The initial
+no-signup source set is fixed and public: M&S Ireland, Charles Tyrwhitt (EU/IE), Zara Ireland, and
+Primark/Penneys Ireland. An adapter declares its transport (`http` or `browser`), whether it is
+enabled for the installation, and whether its offers are actually purchasable online. No adapter
+may authenticate, use user cookies, or buy anything.
 
-1. A need produces a search brief (role, acceptable attribute ranges, modes, user constraints) or
-   the user adds/saves an item.
-2. A source returns raw listings (manual item, saved search, or an approved provider adapter).
-   Normalize them into `PurchaseItemSpec` + `PurchaseOffer`, attach provenance, and record only
-   verified facts. Low-confidence attribute extraction is allowed but visible and can disqualify an
-   offer where a hard requirement is unknown.
-3. Match candidates to needs by evaluating them — not by keywords or a hard-coded "bridge" lookup.
-4. Record a price observation whenever a watched offer is seen. Deal quality compares the current
-   true all-in price with the user's reservation price and the observed price history for that item
-   and size. A merchant's crossed-out MSRP is not evidence of a deal.
-5. Watch refreshed offers on the durable queue; coalesce identical requests, respect timeouts and
-   rate limits, and mark stale/unavailable offers instead of leaving buy buttons active.
+**Mechanics observed on 2026-12-19 — re-probe these when an adapter changes.**
 
-Start with user-supplied items/URLs and saved watches. Provider adapters are an internal interface
-with one tested reference implementation (e.g. a feed/API fixture, not a hard-coded retailer)
-before adding any live integration. No automatic purchase and no unconstrained web crawling.
+| Source | Product URL discovery | Product read | Known fields and traps |
+| :--- | :--- | :--- | :--- |
+| **M&S Ireland** | IE sitemap index → per-category product sitemaps (men's sitemap ≈2,600 URLs) | Direct HTTP; server-rendered HTML | Product JSON-LD plus embedded page state. The IE JSON-LD reported `priceCurrency: GBP` while the visible/embedded price was EUR; read the locale's embedded currency/price and validate the visible symbol. Its robots rules disallow search/filter/account paths. |
+| **Charles Tyrwhitt EU/IE** | EU sitemap index → product sitemap, filtered to `en_IE` URLs | Direct HTTP; server-rendered HTML | Prices, `productPriceCurrency` (EUR), availability and variants are in markup, but there is no Product JSON-LD on samples. Needs a site-specific extractor. Its robots rules disallow search/account/cart paths. |
+| **Zara Ireland** | `sitemap-product-ie-en.xml.gz` (≈25,000 URLs; no price/image/lastmod fields) | **Headless Chrome**, desktop Chrome UA + `en-IE` locale, wait for the JS page; reuse the browser context across product URLs | Default headless UA returns 403; a normal desktop UA loaded the page. `ProductGroup` JSON-LD has name, description, images, material, and `hasVariant` entries with SKU, colour, size, image, variant URL, `priceCurrency: EUR`, price and availability. A warmed context loaded subsequent products. |
+| **Primark / Penneys Ireland** | en-IE sitemap index → product sitemap (≈9,800 URLs with `lastmod`) | Direct HTTP; server-rendered HTML | Product JSON-LD has EUR price, availability, colour and size lists. `purchasableOnline=false` for Ireland; this is a catalogue/store-stock source, not an online offer source. |
+
+Reference probes: [M&S IE sitemap](https://www.marksandspencer.com/ie/sitemap/sitemap_index.xml),
+[M&S sampled product](https://www.marksandspencer.com/ie/3-pack-cotton-blend-slim-fit-shirts/p/clp22288170),
+[Charles Tyrwhitt EU sitemap](https://www.charlestyrwhitt.com/eu/sitemap_index.xml),
+[Zara robots](https://www.zara.com/robots.txt),
+[Zara IE product sitemap](https://www.zara.com/sitemaps/sitemap-product-ie-en.xml.gz),
+[Zara sampled product](https://www.zara.com/ie/en/short-faux-fur-coat-p01255716.html),
+[Primark robots](https://www.primark.com/robots.txt), and
+[Primark IE sitemap](https://www.primark.com/en-ie/sitemap/sitemap.xml).
+
+Discovery without a search API is sitemap-first:
+
+1. Reduce the need to role terms, allowed attribute ranges and user constraints.
+2. Scan a source's public product sitemap — using `lastmod`/cursor where available, and a
+   previously-seen product-key set where not. Prefilter URL slugs/product titles against the need's
+   synonym set before fetching anything. Never crawl search, filter, cart, account or checkout URLs.
+3. For a shortlisted URL, call the adapter's `readProduct`: direct HTTP for M&S, Charles Tyrwhitt
+   and Primark; the browser-backed adapter for Zara. Parse JSON-LD first, then embedded app state
+   or page-specific markup; attach field-level source and confidence.
+4. Normalize into `PurchaseItemSpec` + `PurchaseOffer`. M&S must take the locale's EUR price and
+   validate it against the rendered symbol, not trust its contradictory JSON-LD currency. Where a
+   hard requirement is missing, mark it unknown instead of filling it.
+5. Deduplicate by source product/variant key, then evaluate only matched candidates. A source
+   hit is not a match until the deterministic evaluator says so.
+6. Record a price observation when an opening is seen again. "Deal" compares the current true
+   all-in price with the user's reservation price and observed price history for that variant, not
+   a sale badge. Keep `purchasableOnline=false` offers out of the online deal shortlist; they may
+   appear only in a future explicitly in-store catalogue mode.
+
+The Zara browser path belongs in the background job worker, not a request handler: one controlled
+browser context, bounded navigation and concurrency, a normal desktop UA/locale, and explicit
+failure/stale state if the challenge changes. An adapter failure must never appear as "no offers."
+Use public sitemaps only for discovery; do not scrape the sites' search pages. A small unit of
+work is one need → one sitemap candidate set → a bounded number of product reads → normalized
+offers → evaluation.
 
 ### 4.4 Correct the evaluator before ranking purchases
 
@@ -406,8 +457,8 @@ is only the masthead action described above.
 - Add a lazily loaded `GET /api/purchase` read route (needs, matched offers, freshness, evaluations)
   and route mutations through the existing `/api/actions` dispatcher (add/update offer, watch,
   dismiss need, feedback, refresh). Do not add purchase data to the boot `/api/state` payload.
-- Add a `purchase.refresh_offers` job handler and explicit refresh actions; periodic provider polling
-  is enabled only after a provider is configured. All tenant-owned lookups use the existing auth,
+- Add a `purchase.refresh_offers` job handler and explicit refresh actions; periodic source polling
+  is enabled only after a source adapter is configured. All tenant-owned lookups use the existing auth,
   `runWithTenant`, repository, and trace patterns.
 - If a local cache is used, include tenant, wardrobe DB revision, style-model version/digest,
   calibration digest, evaluator/policy versions, and a canonical input digest; clear it through the
@@ -428,7 +479,7 @@ any required version bump belong to the slice that introduces the behavior.
 | **S3** | Acquisition Desk; hard-coded candidate paths removed | S2 |
 | **S4** | Manual offers and fit/price decision | S3 |
 | **S5** | Watchlist, price observations, safe refresh | S4 |
-| **S6** | Opt-in provider-backed deal matching | S5 |
+| **S6** | Public-web source adapters: HTTP (M&S, CT), browser (Zara), catalogue-only (Primark) | S5 |
 | **S7** | Outcome feedback and calibrated policy versions | S4–S6 |
 
 ### S0 — Styling model baseline (no behavior change)
@@ -483,7 +534,7 @@ any required version bump belong to the slice that introduces the behavior.
 
 - Add `purchase_offers` and minimal repository/API support plus offer normalization. A user can
   add an item by form, screenshot, or watched URL metadata; unresolved attributes stay unknown.
-  No provider integration or background search.
+  No source-adapter integration or background discovery yet.
 - Evaluate a supplied offer against the selected need and render the offer rows with the inline
   decision sheet from §4.5: fit and current-offer decision separate, all-in cost, reservation
   price, wear range, overlap, freshness, size/stock, and unknown-price handling.
@@ -498,21 +549,37 @@ any required version bump belong to the slice that introduces the behavior.
   guard, and no network in the default test path. Notify only on a real reservation/freshness
   crossing; coalesce repeat checks and mark failures stale rather than hiding them.
 - **Exit:** saved offer shows observed price history and threshold transition; unchanged prices do
-  not alert; refresh retries/idempotency is tested; watch state is tenant-scoped; no provider or
-  automated discovery exists yet.
+  not alert; refresh retries/idempotency is tested; watch state is tenant-scoped; no source
+  adapter or automated discovery exists yet.
 
-### S6 — Opt-in provider-backed deal matching
+### S6 — Public-web source adapters
 
-- Define the `OfferProvider` boundary and implement one narrow source against a fixture; convert
-  needs into bounded queries, normalize results, deduplicate, and persist provenance. Add an
-  explicit opt-in first live provider only after its terms/privacy review. Enable tenant-scoped
-  scheduled refresh through the existing job queue.
+- Define the `OfferSource` contract: `discoverProductUrls(cursor)` from a public sitemap,
+  `readProduct(url)` via the declared transport, plus `transport` and `purchasableOnline`
+  metadata. Prefilter sitemap URLs by slug before product reads; never crawl search, filter,
+  account or cart URLs. Normalize snapshots, deduplicate by source product/variant key, attach
+  provenance, and persist through the existing job/queue path. No signup, login, API credential
+  or automatic checkout.
+- **S6a — HTTP adapters:** M&S Ireland and Charles Tyrwhitt EU/IE from their public product
+  sitemaps and server HTML. For M&S, parse the embedded locale price/currency and validate it
+  against the visible symbol (the JSON-LD's `priceCurrency: GBP` was wrong on sampled IE pages).
+  For Charles Tyrwhitt, implement the site-specific HTML extractor for `productPriceCurrency`,
+  price, availability and variants. Add saved-page fixture tests.
+- **S6b — Zara browser adapter:** run a bounded, tenant-scoped browser job using installed
+  Chromium with a normal desktop Chrome UA and `en-IE` locale; wait for JS, then read the
+  `ProductGroup` JSON-LD (`hasVariant` → SKU/colour/size/price/availability). Reuse one browser
+  context for product navigation and mark the source unavailable if the challenge changes. The
+  sitemap is discovery only; do not scrape Zara search pages. Do not use a user session or login.
+- **S6c — Primark / Penneys catalogue adapter (optional):** parse the en-IE product sitemap and
+  Product JSON-LD as already works over HTTP. Set `purchasableOnline=false`; keep it out of the
+  online deal shortlist and show it only in a future explicitly in-store catalogue mode.
 - Rank a small, diverse shortlist by marginal wardrobe value relative to all-in cost; show
   reasons and let the user watch an offer. A "deal" is a credible price below both reservation
   price and the observed price baseline, not a claimed discount.
-- **Exit:** fake-provider end-to-end tests pass; provider is disabled by default and can be
-  stopped/expired; no matching offers still yields the honest need-only state; no unapproved
-  scraping or auto-purchase.
+- **Exit:** saved-source fixtures and adapter contract tests pass for M&S, Charles Tyrwhitt and
+  Zara (and Primark if included); source failures surface as stale/unavailable rather than empty
+  results; sources are disabled by default and explicitly enabled; no matching offers still yields
+  the honest need-only state; no login or auto-purchase.
 
 ### S7 — Outcome feedback and calibrated policy versions
 
@@ -520,8 +587,8 @@ any required version bump belong to the slice that introduces the behavior.
   completed decisions against realized wears. Adjust wear estimates or purchase policy only via a
   version bump with golden evidence; never silently rewrite past evaluation digests.
 - **Exit:** feedback is stored separately from the decision; calibration/policy changes are
-  version-labelled and reproducible; docs and HD-043 status are current; live provider remains
-  explicitly opt-in.
+  version-labelled and reproducible; docs and HD-043 status are current; source activation remains
+  explicit and removable.
 
 ## 6. Verification & Test Plan
 
@@ -542,7 +609,14 @@ any required version bump belong to the slice that introduces the behavior.
   briefs survive; dismissed semantic keys stay dismissed; no production fixture names appear.
 - **Offer and pricing tests**: multi-offer item, all-in cost including known shipping/tax, stale and
   out-of-stock exclusion, size mismatch, unknown fields, price history, and reservation-price
-  transitions. Use a local fake provider and `stubFetch`; no live network.
+  transitions. Use saved source fixtures and `stubFetch`; no live network in the default suite.
+- **Source adapter tests:** saved snapshots for M&S, Charles Tyrwhitt, Zara `ProductGroup` and
+  Primark. Assert M&S reads the locale's EUR state (not its contradictory JSON-LD GBP), Charles
+  Tyrwhitt extracts `productPriceCurrency`/availability/price, Zara expands every `hasVariant` into
+  variants with SKU/size/colour/price/stock, and Primark is marked catalogue-only. Cover sitemap
+  `lastmod`/seen-URL cursors, slug prefiltering, failed reads marked unavailable, and deduplication.
+  Keep the browser-backed Zara path behind its transport boundary in tests; it must not run in the
+  default no-network test suite.
 - **API and tenant tests**: `401`, invalid `400`, cross-tenant isolation, happy paths for read,
   watch/add/dismiss/refresh/feedback; no purchase state leaks through `/api/state` boot; new route
   count and auth invariants updated. Durable job idempotency/retry tests where refresh is used.
@@ -566,7 +640,8 @@ any required version bump belong to the slice that introduces the behavior.
   `StylingModel` version/digest contract, the three separately versioned inputs, and where scoring
   provenance is emitted and cached.
 - [`docs/HIGH_LEVEL_DESIGN.md`](../HIGH_LEVEL_DESIGN.md): add the need → offer → evaluation →
-  decision flow, the versioned style-model boundary, provider boundary, and background refresh path.
+  decision flow, the versioned style-model boundary, the public-web source-adapter boundary, and
+  background refresh path.
 - [`README.md`](../../README.md): if this ships as a user-facing capability, describe it as
   wardrobe-derived purchase suggestions and opt-in deal watching, not as the old simulator.
 - [`docs/ROADMAP_AND_BACKLOG.md`](../ROADMAP_AND_BACKLOG.md): keep HD-043 status and slice notes
@@ -580,17 +655,17 @@ any required version bump belong to the slice that introduces the behavior.
 
 ## 8. Open Questions
 
-1. **First real provider:** which merchant feed/API or user-saved-search source is acceptable for
-   S6, and under what terms? If none is available, stop at manual/watched offers; do not
-   substitute an unapproved scraper.
-2. **Size and fit preferences:** there are no first-class size/fit fields today. Should offer
+1. **Size and fit preferences:** there are no first-class size/fit fields today. Should offer
    matching require a new user size profile at launch, or show "size unverified" and rely on the
    user? This must not be guessed from garment fit silhouettes.
-3. **Target CPW default:** use an explicit user target, the user's realized/median CPW, or no price
+2. **Target CPW default:** use an explicit user target, the user's realized/median CPW, or no price
    verdict until one exists? This needs a product choice; avoid another universal €9 threshold.
-4. **Provider scope and budget:** is the desired deal search limited to one saved product/watchlist
-   URL, a merchant feed, or broader discovery? Budget, frequency, and notifications need limits
-   before enabling polling.
+3. **Crawl cadence and budget:** how often should each source's sitemap be rescanned, how many
+   candidate product pages should one need fetch per day, and how long should an unseen offer stay
+   active? Start with a small per-source daily budget and slower refresh for stale pages.
+4. **Browser runtime:** should Chromium/Playwright live in the optional job worker for the Zara
+   adapter, or is a user-device capture path preferable first? The web application image stays
+   lean; S6b cannot run without a browser runtime.
 5. **Compatibility of the old enum:** can the UI migrate to fit/offer/reasons immediately, or must
    the old `strong_buy | selective_buy | skip_overlap` values remain as a derived compatibility
    field through one release?

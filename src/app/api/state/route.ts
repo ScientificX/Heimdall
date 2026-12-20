@@ -15,6 +15,7 @@ import {
 import { canUseLiveGateway } from "@/lib/lookbook/generator";
 import { getMediaStore } from "@/lib/core/media-store";
 import { buildTenantMediaUrl } from "@/shared/media-url";
+import { orderRenderedFirst } from "@/shared/outfit-order";
 import {
   getAllArchivedCombinations,
   getAllGarments,
@@ -297,12 +298,14 @@ export async function GET(req: NextRequest) {
       todayCacheKey,
       TODAY_SOLVE_CACHE_MAX,
       () => ({
-        outfits: generateRankedOutfits(garments, mode, todayWeather, affinityMap, lookbooks, {
-          limit: 75,
-          lockedIds,
-          archivedFilter,
-          allowPinFallback: lockedIds.length > 0,
-        }),
+        outfits: orderRenderedFirst(
+          generateRankedOutfits(garments, mode, todayWeather, affinityMap, lookbooks, {
+            limit: 75,
+            lockedIds,
+            archivedFilter,
+            allowPinFallback: lockedIds.length > 0,
+          })
+        ),
       }),
       todayStats
     );

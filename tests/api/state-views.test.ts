@@ -13,7 +13,16 @@ import { makeGarment, makeMenswearWardrobe } from "@/../tests/helpers/fixtures";
 import { GET as stateGET } from "@/app/api/state/route";
 import { POST as loginPOST } from "@/app/api/auth/login/route";
 import { createUser } from "@/lib/core/auth";
-import { insertGarmentsBatch } from "@/lib/db";
+import { loadConfig, saveConfig } from "@/lib/core/config";
+import {
+  getAllGarments,
+  getAllLookbooks,
+  getArchivedCombinationFilter,
+  getPairwiseAffinityMap,
+  insertGarmentsBatch,
+  saveLookbookEntry,
+} from "@/lib/db";
+import { generateRankedOutfits } from "@/lib/styling/engine";
 import { runWithTenant } from "@/lib/core/tenant-context";
 import {
   getGlobalMap,
@@ -191,6 +200,158 @@ describe("HD-041 /api/state staged views", () => {
     assert.deepEqual(
       repeat.weekPlan.map((d: { day: { date: string } }) => d.day.date),
       week.weekPlan.map((d: { day: { date: string } }) => d.day.date)
+    );
+  });
+
+  it("rendered-first orders the cached Today board without changing its selected membership", async () => {
+    saveConfig(
+      {
+        features: {
+          ...loadConfig(alice.slug).features,
+          liveLookbookGeneration: true,
+        },
+      },
+      alice.slug
+    );
+
+    const before = await (
+      await stateGET(
+        makeRequest("/api/state?view=board&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    assert.ok(before.todayOutfits.length > 5);
+    assert.equal(
+      before.todayOutfits.every((o: { lookbookImage: string | null }) => o.lookbookImage === null),
+      true
+    );
+
+    const targets = before.todayOutfits.slice(-3);
+    runWithTenant(alice, () => {
+      for (const target of targets) {
+        saveLookbookEntry({
+          id: `live_${target.signatureHash}`,
+          signatureHash: target.signatureHash,
+          semanticKey: target.semanticKey,
+          filePath: `/api/media/lookbooks/live_${target.signatureHash}.webp`,
+          title: `Rendered ${target.signatureHash}`,
+          garmentIds: target.garmentIds,
+          createdAt: "2026-12-20T10:00:00.000Z",
+        });
+      }
+    });
+
+    const boardRes = await stateGET(
+      makeRequest("/api/state?view=board&mode=office_smart", { cookie: aliceCookie })
+    );
+    assert.equal(boardRes.status, 200);
+    const board = await boardRes.json();
+    const rendered = board.todayOutfits.filter(
+      (o: { lookbookImage: string | null }) => Boolean(o.lookbookImage)
+    );
+    const unrendered = board.todayOutfits.filter(
+      (o: { lookbookImage: string | null }) => !o.lookbookImage
+    );
+    assert.equal(rendered.length, targets.length);
+    assert.ok(unrendered.length > 0, "fixture must contain both rendered and unrendered looks");
+    assert.deepEqual(
+      board.todayOutfits.slice(0, rendered.length).map((o: { signatureHash: string }) => o.signatureHash),
+      rendered.map((o: { signatureHash: string }) => o.signatureHash)
+    );
+    assert.equal(
+      board.todayOutfits.slice(rendered.length).every(
+        (o: { lookbookImage: string | null }) => o.lookbookImage === null
+      ),
+      true
+    );
+
+    // The raw generator still returns its score order; the Today projection
+    // changes order only and keeps the exact post-render selected membership.
+    runWithTenant(alice, () => {
+      const raw = generateRankedOutfits(
+        getAllGarments(),
+        "office_smart",
+        board.todayWeather,
+        getPairwiseAffinityMap(),
+        getAllLookbooks(),
+        {
+          limit: 75,
+          lockedIds: [],
+          archivedFilter: getArchivedCombinationFilter(),
+          allowPinFallback: false,
+        }
+      );
+      assert.deepEqual(
+        raw.map((o) => o.signatureHash).sort(),
+        board.todayOutfits.map((o: { signatureHash: string }) => o.signatureHash).sort()
+      );
+      const firstRawUnrendered = raw.findIndex((o) => !o.lookbookImage);
+      assert.ok(
+        raw.slice(firstRawUnrendered).some((o) => Boolean(o.lookbookImage)),
+        "raw score order must contain a rendered look after an unrendered one"
+      );
+    });
+
+    const today = await (
+      await stateGET(
+        makeRequest("/api/state?view=today&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    assert.deepEqual(
+      today.todayOutfits.map((o: { signatureHash: string }) => o.signatureHash),
+      board.todayOutfits.slice(0, 5).map((o: { signatureHash: string }) => o.signatureHash)
+    );
+
+    const full = await (
+      await stateGET(
+        makeRequest("/api/state?includeWeek=0&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    const slim = await (
+      await stateGET(
+        makeRequest("/api/state?slim=1&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    for (const view of [full, slim]) {
+      assert.deepEqual(
+        view.todayOutfits.map((o: { signatureHash: string }) => o.signatureHash),
+        board.todayOutfits.map((o: { signatureHash: string }) => o.signatureHash)
+      );
+    }
+
+    // A cache hit must keep the exact same canonical order.
+    const boardAgain = await (
+      await stateGET(
+        makeRequest("/api/state?view=board&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    assert.deepEqual(
+      boardAgain.todayOutfits.map((o: { signatureHash: string }) => o.signatureHash),
+      board.todayOutfits.map((o: { signatureHash: string }) => o.signatureHash)
+    );
+
+    saveConfig(
+      {
+        features: {
+          ...loadConfig(alice.slug).features,
+          liveLookbookGeneration: false,
+        },
+      },
+      alice.slug
+    );
+    const legacyBoard = await (
+      await stateGET(
+        makeRequest("/api/state?view=board&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    const legacyRendered = legacyBoard.todayOutfits.filter(
+      (o: { lookbookImage: string | null }) => Boolean(o.lookbookImage)
+    ).length;
+    assert.ok(legacyRendered > 0);
+    assert.equal(
+      legacyBoard.todayOutfits.slice(legacyRendered).every(
+        (o: { lookbookImage: string | null }) => o.lookbookImage === null
+      ),
+      true
     );
   });
 

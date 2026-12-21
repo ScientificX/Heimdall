@@ -2,6 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+/**
+ * @module hooks/useHeimdallTheme
+ * OWNS: Client light/dark theme toggle synced with `localStorage['heimdall_theme']` and `documentElement`.
+ * COLLABORATORS: `src/app/layout.tsx` boot script, `useWorkspaceOrchestrator`, `WorkspaceBootFrame`
+ * INVARIANTS & TRAPS: Light (`Archival Xerox`) is the default; never invert boot default in `layout.tsx`.
+ * DEBUG TRIAGE: Theme flashes on reload -> compare `localStorage['heimdall_theme']` key with `layout.tsx`.
+ */
+
 export type HeimdallTheme = "dark" | "light";
 
 export function useHeimdallTheme() {

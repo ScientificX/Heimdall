@@ -2,6 +2,14 @@
 
 import { useSyncExternalStore } from "react";
 
+/**
+ * @module hooks/useMobileViewport
+ * OWNS: SSR-safe `matchMedia("(max-width: 767px)")` hook switching between `MobileWorkspace` and `DesktopWorkspace`.
+ * COLLABORATORS: `src/app/page.tsx`, `WorkspaceBootFrame`, `ControlPlaneView`
+ * INVARIANTS & TRAPS: Returns `false` on the server snapshot to avoid hydration mismatch.
+ * DEBUG TRIAGE: Wrong workspace mounts on phone/tablet -> `MOBILE_QUERY` threshold (`767px`).
+ */
+
 const MOBILE_QUERY = "(max-width: 767px)";
 
 function subscribe(onStoreChange: () => void): () => void {

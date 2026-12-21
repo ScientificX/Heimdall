@@ -1,5 +1,13 @@
 import type { PublicJobSummary, RenderJobType } from "../types";
 
+/**
+ * @module shared/render-completion
+ * OWNS: Render job type allowlist, outcome summary counts, and `View all N rendered` action labels.
+ * COLLABORATORS: `../types`, consumed by `useWorkspaceOrchestrator`, `useTodayActions`, `JustRenderedView`
+ * INVARIANTS & TRAPS: Pure isomorphic TS; recognizes the 4 render job types exclusively.
+ * DEBUG TRIAGE: Ticket omits `View rendered` button -> `getRenderCompletionSummary()`.
+ */
+
 export const RENDER_JOB_TYPES = [
   "lookbook.render",
   "bake_queue.flush",

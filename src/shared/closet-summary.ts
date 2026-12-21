@@ -1,5 +1,13 @@
 import type { Garment } from "../types";
 
+/**
+ * @module shared/closet-summary
+ * OWNS: Computes lightweight closet readiness summary (`garmentsCount`, `missingCoreSlots`, `hasFallbackTaggedInCloset`).
+ * COLLABORATORS: `../types`, consumed by `/api/state` Today head and `@/shared/workspace-read-model`
+ * INVARIANTS & TRAPS: Pure isomorphic TS; relative imports only.
+ * DEBUG TRIAGE: Empty-Today recovery shows wrong missing slot -> `buildClosetSummary()`.
+ */
+
 export interface ClosetSummary {
   garmentsCount: number;
   missingCoreSlots: string[];

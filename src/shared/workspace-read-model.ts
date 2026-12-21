@@ -1,3 +1,11 @@
+/**
+ * @module shared/workspace-read-model
+ * OWNS: Pure HD-041 staged `/api/state` request planner, generation-guarded slice reducer, and empty-Today fallback rules.
+ * COLLABORATORS: `./closet-summary`, `./url-router`, consumed by `useWorkspaceData` and `useWorkspaceOrchestrator`
+ * INVARIANTS & TRAPS: Pure isomorphic TS; late head responses must never shorten an already-loaded 75-look board.
+ * DEBUG TRIAGE: Unnecessary `board`/`week` fetch on boot -> `planWorkspaceRequests()` / `shouldResolveEmptyTodayFallback()`.
+ */
+
 import type {
   AppConfig,
   CurrentUserPayload,

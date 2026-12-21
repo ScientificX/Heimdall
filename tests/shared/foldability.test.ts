@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   MOBILE_CARE_CLEAN_UNIT,
+  MOBILE_CONFIG_ARCHIVES_UNIT,
+  MOBILE_CONFIG_FEATURES_UNIT,
+  MOBILE_CONFIG_GATEWAY_UNIT,
+  MOBILE_CONFIG_PROFILE_UNIT,
+  MOBILE_CONFIG_TASTE_UNIT,
   MOBILE_DOSSIER_METRICS_UNIT,
   MOBILE_PLAN_PACKING_UNIT,
   TRIPTYCH_BAKER_UNIT,
@@ -66,6 +71,21 @@ describe("view-scoped foldability policy", () => {
       presence: "present",
       defaultOpen: true,
     });
+    assert.deepEqual(resolveFoldDisposition("mobile.config", MOBILE_CONFIG_PROFILE_UNIT), {
+      presence: "present",
+      defaultOpen: true,
+    });
+    for (const unit of [
+      MOBILE_CONFIG_FEATURES_UNIT,
+      MOBILE_CONFIG_GATEWAY_UNIT,
+      MOBILE_CONFIG_TASTE_UNIT,
+      MOBILE_CONFIG_ARCHIVES_UNIT,
+    ]) {
+      assert.deepEqual(resolveFoldDisposition("mobile.config", unit), {
+        presence: "present",
+        defaultOpen: false,
+      });
+    }
     assert.equal(
       resolveFoldDisposition("mobile.dossier", TRIPTYCH_BAKER_UNIT).presence,
       "absent"

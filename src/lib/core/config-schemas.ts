@@ -2,6 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { getCurrentTenant } from "./tenant-context";
+
+/**
+ * @module lib/core/config-schemas
+ * OWNS: Zod schemas, default configs, deep-merge helpers, and path/slug validators for global and tenant config.
+ * COLLABORATORS: `./tenant-context`, re-exported and wrapped by `./config.ts`
+ * INVARIANTS & TRAPS: Zero-`.env` contract; always honors `process.env.HEIMDALL_DATA_DIR`.
+ * DEBUG TRIAGE: Config write rejected or silently falls back -> Zod schema + `validateUserSlug()`.
+ */
 import type {
   AntigravityPromptSecurityConfig,
   AppConfig,

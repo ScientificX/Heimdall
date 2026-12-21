@@ -1,21 +1,13 @@
 "use client";
 
 import React from "react";
-import { MobileStageBootSkeleton } from "@/components/mobile/MobileStageBootSkeleton";
+import { MobileStageBootSkeleton } from "@/components/mobile/today/stage/MobileStageBootSkeleton";
 import { TodayBootSkeleton } from "@/components/today/TodayBootSkeleton";
 import { HeimdallModuleLoader } from "@/components/ui/HeimdallLoader";
 import { useMobileViewport } from "@/hooks/useMobileViewport";
+import { DAY_MODE_CATALOG, getDayModeMeta } from "@/shared/day-modes";
 import { MOBILE_DAILY_TABS, isMobilePrimaryNavTab } from "@/shared/mobile-stage";
 import type { ActiveTab, AtelierRouteState, TodayViewMode } from "@/shared/url-router";
-import type { DayMode } from "@/types";
-
-const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string }[] = [
-  { id: "office_smart", code: "01", label: "Office Smart", shortLabel: "Office" },
-  { id: "zero_iron_rush", code: "02", label: "Zero-Iron", shortLabel: "No-Iron" },
-  { id: "sharp_tailoring", code: "03", label: "Tailoring", shortLabel: "Tailored" },
-  { id: "casual_weekend", code: "04", label: "Weekend", shortLabel: "Weekend" },
-  { id: "evening_drinks", code: "05", label: "Evening & Drinks", shortLabel: "Evening" },
-];
 
 const DESKTOP_NAV_TABS: { id: ActiveTab; code: string; label: string }[] = [
   { id: "today", code: "01", label: "TODAY" },
@@ -69,7 +61,7 @@ export function WorkspaceBootFrame({
 }: WorkspaceBootFrameProps) {
   const isMobile = useMobileViewport();
   const { tab, mode, view: todayView } = route;
-  const modeMeta = DAY_MODES.find((m) => m.id === mode) || DAY_MODES[0];
+  const modeMeta = getDayModeMeta(mode);
   const isSysTab = !isMobilePrimaryNavTab(tab);
 
   const logoTabDefault = (): TodayViewMode => "top5";
@@ -312,7 +304,7 @@ export function WorkspaceBootFrame({
                   aria-label="Day occasion modes"
                   className="min-w-0 flex-1 flex overflow-x-auto no-scrollbar divide-x divide-[var(--border-grid)]"
                 >
-                  {DAY_MODES.map((m) => {
+                  {DAY_MODE_CATALOG.map((m) => {
                     const active = mode === m.id;
                     return (
                       <button

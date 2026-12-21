@@ -1,5 +1,13 @@
 import type { ColorFamily } from "../types";
 
+/**
+ * @module shared/color-oklch
+ * OWNS: Client/server perceptual sRGB -> OKLCH/OKLab conversion and neutral/chromatic color-family classification.
+ * COLLABORATORS: `../types`, consumed by screenshot/upload color extraction and tests
+ * INVARIANTS & TRAPS: Pure isomorphic TS; zero Node/React/Next imports.
+ * DEBUG TRIAGE: Wrong color band or swatch lightness -> `rgbToOklch()` / classification thresholds.
+ */
+
 function srgbToLinear(c: number): number {
   const v = c / 255;
   return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;

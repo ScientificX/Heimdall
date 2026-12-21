@@ -1,5 +1,13 @@
 import type { DayMode } from "../types";
 
+/**
+ * @module shared/url-router
+ * OWNS: Pure URL query parsing, validation, canonical serialization, and document-title formatting for `AtelierRouteState`.
+ * COLLABORATORS: `../types`, consumed by `useAtelierRouter` and invariant parity tests
+ * INVARIANTS & TRAPS: Pure isomorphic TS; every route key added here must stay consumed on both desktop and mobile.
+ * DEBUG TRIAGE: Invalid query param not stripped or wrong tab title -> `parseRouteSearch()` / `formatRouteDocumentTitle()`.
+ */
+
 export type ActiveTab = "today" | "week" | "laundry" | "closet" | "queues" | "config";
 export type TodayViewMode = "top5" | "deck";
 export type ClosetAnalyticsTab = "orphans" | "cpw" | "workhorses";

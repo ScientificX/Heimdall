@@ -2,6 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+
+/**
+ * @module lib/core/media-store
+ * OWNS: Private `MediaStore` abstraction (`LocalDiskMediaStore`, `R2MediaStore` + RAM/disk LRU) and path/magic validators.
+ * COLLABORATORS: `./config`, consumed by `/api/media/[...slug]`, lookbook, enrichment, and upload handlers
+ * INVARIANTS & TRAPS: `normalizeMediaRelPath()` allows only `garments/{cards,cutouts,staging}/`, `lookbooks/`, `reference/` (`.webp/.jpg/.jpeg/.png`).
+ * DEBUG TRIAGE: 403/400 on media read or R2 cache miss -> `normalizeMediaRelPath()` / `detectImageMagic()`.
+ */
 import {
   DeleteObjectCommand,
   GetObjectCommand,

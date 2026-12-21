@@ -4,6 +4,14 @@ import type { UseWorkspaceDataResult } from "@/hooks/useWorkspaceData";
 import type { useTodayActions } from "@/hooks/useTodayActions";
 import type { CompletionTone } from "@/components/ui/HeimdallLoader";
 import type { AtelierRouteState } from "@/shared/url-router";
+
+/**
+ * @module components/workspace/workspace-panel-context
+ * OWNS: Shared `WorkspacePanelContext` contract threaded from `useWorkspaceOrchestrator` to desktop/mobile tabs.
+ * COLLABORATORS: `@/hooks/useWorkspaceOrchestrator`, `DesktopWorkspace`, `MobileWorkspace`, `*TabPanel`
+ * INVARIANTS & TRAPS: Type-only module; keep zero imports from `src/lib/**`.
+ * DEBUG TRIAGE: Prop mismatch across workspace tabs -> `WorkspacePanelContext` interface.
+ */
 import type { CalibrationLaneId, DayMode } from "@/types";
 
 export type WorkspaceTodayActions = ReturnType<typeof useTodayActions>;

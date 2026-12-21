@@ -2,8 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { HeimdallActionBusy } from "@/components/ui/HeimdallLoader";
-import { useImageLightbox } from "@/components/ui/ImageLightbox";
-import type { Garment, LaundryState } from "@/types";
+import { useImageLightbox } from "@/components/ui/image-lightbox-context";
+import { LAUNDRY_STATE_META, partitionLaundryBuckets } from "@/shared/care-ledger";
+import type { Garment } from "@/types";
 
 interface LaundryHubProps {
   garments: Garment[];
@@ -19,89 +20,17 @@ interface LaundryHubProps {
   ) => Promise<void>;
 }
 
-const WHITES_COLOR_SET = new Set(["white", "cream_stone"]);
-
-function isWhiteLoad(g: Garment): boolean {
-  const c = `${g.primaryColor} ${g.colorFamily}`.toLowerCase();
-  return WHITES_COLOR_SET.has(g.colorFamily) || c.includes("white") || c.includes("cream") || c.includes("ecru");
-}
-
-function isWoolLoad(g: Garment): boolean {
-  if (isWhiteLoad(g)) return false;
-  const f = `${g.fabric} ${g.subcategory} ${g.careTrack}`.toLowerCase();
-  return (
-    f.includes("wool") ||
-    f.includes("merino") ||
-    f.includes("cashmere") ||
-    f.includes("flannel") ||
-    f.includes("tweed")
-  );
-}
-
-const STATE_META: {
-  key: LaundryState;
-  code: string;
-  label: string;
-  accent: string;
-}[] = [
-  { key: "clean_ready", code: "01", label: "CLEAN READY", accent: "text-[var(--signal-primary-ink)]" },
-  { key: "airing_rest", code: "02", label: "AIRING / REST", accent: "text-[var(--signal-cyan)]" },
-  { key: "in_hamper", code: "03", label: "IN HAMPER", accent: "text-[var(--signal-orange)]" },
-  { key: "hang_drying", code: "04", label: "HANG DRYING", accent: "text-[var(--signal-cyan)]" },
-  { key: "needs_ironing", code: "05", label: "NEEDS IRON", accent: "text-[var(--signal-orange)]" },
-  { key: "dry_clean_queue", code: "06", label: "DRY CLEAN", accent: "text-[var(--signal-crimson)]" },
-];
-
 export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
   const { openLightbox } = useImageLightbox();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [showCleanInventory, setShowCleanInventory] = useState(false);
 
-  const active = useMemo(
-    () => garments.filter((g) => g.status !== "wishlist"),
-    [garments]
-  );
-
-  const buckets = useMemo(() => {
-    const map: Record<LaundryState, Garment[]> = {
-      clean_ready: [],
-      airing_rest: [],
-      in_hamper: [],
-      hang_drying: [],
-      needs_ironing: [],
-      dry_clean_queue: [],
-    };
-    for (const g of active) {
-      map[g.laundryState]?.push(g);
-    }
-    return map;
-  }, [active]);
-
-  const hamperLoads = useMemo(() => {
-    const whites: Garment[] = [];
-    const wool: Garment[] = [];
-    const colours: Garment[] = [];
-    for (const g of buckets.in_hamper) {
-      if (isWhiteLoad(g)) whites.push(g);
-      else if (isWoolLoad(g)) wool.push(g);
-      else colours.push(g);
-    }
-    return { whites, wool, colours };
-  }, [buckets.in_hamper]);
-
-  const pendingActionIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const g of [
-      ...buckets.airing_rest,
-      ...buckets.in_hamper,
-      ...buckets.hang_drying,
-      ...buckets.needs_ironing,
-      ...buckets.dry_clean_queue,
-    ]) {
-      set.add(g.id);
-    }
-    return Array.from(set);
-  }, [buckets]);
+  const {
+    active,
+    buckets,
+    hamperGroups: hamperLoads,
+    pendingIds: pendingActionIds,
+  } = useMemo(() => partitionLaundryBuckets(garments), [garments]);
 
   async function runBatch(
     key: string,
@@ -194,7 +123,7 @@ export function LaundryHub({ garments, onBatchAction }: LaundryHubProps) {
 
         {/* 6-Cell KPI Matrix */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-[1px] bg-[var(--border-grid)]">
-          {STATE_META.map((m) => {
+          {LAUNDRY_STATE_META.map((m) => {
             const count = buckets[m.key].length;
             return (
               <div key={m.key} className="swiss-cell swiss-cell--recessed reg-mark p-3">

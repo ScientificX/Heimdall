@@ -155,9 +155,9 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
       "pending"
     );
 
-    const authModule = require("@/lib/core/auth") as Record<string, unknown>;
-    const originalRefund = authModule.refundRenderCreditByKey;
-    authModule.refundRenderCreditByKey = () => {
+    const renderCreditsModule = require("@/lib/core/auth/render-credits") as Record<string, unknown>;
+    const originalRefund = renderCreditsModule.refundRenderCreditByKey;
+    renderCreditsModule.refundRenderCreditByKey = () => {
       throw new Error("users.db busy");
     };
     try {
@@ -167,7 +167,7 @@ describe("API routes: jobs, triptych, enrichment, upload, and profile/photo", ()
       );
       assert.equal(blockedRetry.status, 409);
     } finally {
-      authModule.refundRenderCreditByKey = originalRefund;
+      renderCreditsModule.refundRenderCreditByKey = originalRefund;
     }
   });
 

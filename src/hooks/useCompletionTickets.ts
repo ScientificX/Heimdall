@@ -3,6 +3,14 @@
 import { useCallback, useRef, useState } from "react";
 import type { CompletionTicket, CompletionTone } from "@/components/ui/HeimdallLoader";
 
+/**
+ * @module hooks/useCompletionTickets
+ * OWNS: Ephemeral bottom-right `CompletionTicket` dispatch stack (`pushTicket`, `dismissTicket`).
+ * COLLABORATORS: `@/components/ui/HeimdallLoader`, `useWorkspaceOrchestrator`, `src/app/admin/page.tsx`
+ * INVARIANTS & TRAPS: Caps visible ticket queue cleanly and assigns monotonic IDs via ref prefix.
+ * DEBUG TRIAGE: Toast/ticket missing or stuck visible -> `pushTicket()` / `dismissTicket()`.
+ */
+
 export interface CompletionTicketInput {
   tone?: CompletionTone;
   category?: string;

@@ -1,13 +1,21 @@
 /**
- * View-scoped fold policy.
+ * @module shared/foldability
  *
- * Presence ("is this region part of the current view at all?") and disclosure
- * ("if present, does it start open or folded?") are separate decisions. The
- * policy below is an allowlist: an undeclared view/unit pair is absent, not
- * silently folded into view.
+ * OWNS:
+ *   View-scoped foldability allowlist separating region *presence* from
+ *   initial *disclosure* (`defaultOpen`) across desktop and `<768px` views.
  *
- * Keep this module pure and client-safe. The rendering primitive lives in
- * src/components/ui/FoldRegion.tsx; this module only owns the static contract.
+ * COLLABORATORS:
+ *   - Upstream: pure static policy table (no imports)
+ *   - Siblings: consumed by `FoldRegion.tsx`, `StarterTriptychPanel.tsx`, `DossierMetricsFold.tsx`, `MobileCareView.tsx`, `MobileTripCapsulePanel.tsx`, `ControlPlaneView.tsx`
+ *
+ * INVARIANTS & TRAPS:
+ *   - Pure isomorphic TS — zero React, Next, or Node imports; relative imports only.
+ *   - Undeclared `(viewKey, unitId)` pairs return `ABSENT` (never silently folded into view). `"render"` stays empty so Just Rendered omits authoring controls.
+ *
+ * DEBUG TRIAGE (When X breaks -> check Y):
+ *   - Folded drawer missing or stuck open -> `FOLD_DEFAULTS` entry for `(viewKey, unitId)`
+ *   - Route mapped to wrong fold context -> `resolveFoldViewKey()`
  */
 
 export type FoldViewKey =
@@ -17,6 +25,7 @@ export type FoldViewKey =
   | "mobile.dossier"
   | "mobile.care"
   | "mobile.plan.trip"
+  | "mobile.config"
   | "render"
   | "other";
 
@@ -24,12 +33,22 @@ export type FoldUnitId =
   | "triptych.baker"
   | "mobile.dossier.metrics"
   | "mobile.care.clean"
-  | "mobile.plan.packing";
+  | "mobile.plan.packing"
+  | "mobile.config.profile"
+  | "mobile.config.features"
+  | "mobile.config.gateway"
+  | "mobile.config.taste"
+  | "mobile.config.archives";
 
 export const TRIPTYCH_BAKER_UNIT: FoldUnitId = "triptych.baker";
 export const MOBILE_DOSSIER_METRICS_UNIT: FoldUnitId = "mobile.dossier.metrics";
 export const MOBILE_CARE_CLEAN_UNIT: FoldUnitId = "mobile.care.clean";
 export const MOBILE_PLAN_PACKING_UNIT: FoldUnitId = "mobile.plan.packing";
+export const MOBILE_CONFIG_PROFILE_UNIT: FoldUnitId = "mobile.config.profile";
+export const MOBILE_CONFIG_FEATURES_UNIT: FoldUnitId = "mobile.config.features";
+export const MOBILE_CONFIG_GATEWAY_UNIT: FoldUnitId = "mobile.config.gateway";
+export const MOBILE_CONFIG_TASTE_UNIT: FoldUnitId = "mobile.config.taste";
+export const MOBILE_CONFIG_ARCHIVES_UNIT: FoldUnitId = "mobile.config.archives";
 
 export interface FoldDisposition {
   presence: "absent" | "present";
@@ -38,11 +57,6 @@ export interface FoldDisposition {
 
 const ABSENT: FoldDisposition = { presence: "absent", defaultOpen: false };
 
-/**
- * Only placements that genuinely own the triptych baker appear here. Unknown
- * views and units fall through to ABSENT. "render" is intentionally empty: the
- * read-only Just Rendered view must omit authoring controls, not fold them.
- */
 const FOLD_DEFAULTS: Readonly<
   Record<FoldViewKey, Readonly<Partial<Record<FoldUnitId, boolean>>>>
 > = {
@@ -52,16 +66,21 @@ const FOLD_DEFAULTS: Readonly<
   "mobile.dossier": { [MOBILE_DOSSIER_METRICS_UNIT]: false },
   "mobile.care": { [MOBILE_CARE_CLEAN_UNIT]: false },
   "mobile.plan.trip": { [MOBILE_PLAN_PACKING_UNIT]: true },
+  "mobile.config": {
+    [MOBILE_CONFIG_PROFILE_UNIT]: true,
+    [MOBILE_CONFIG_FEATURES_UNIT]: false,
+    [MOBILE_CONFIG_GATEWAY_UNIT]: false,
+    [MOBILE_CONFIG_TASTE_UNIT]: false,
+    [MOBILE_CONFIG_ARCHIVES_UNIT]: false,
+  },
   render: {},
   other: {},
 };
 
 export interface FoldRouteInput {
-  /** The Just Rendered overlay takes precedence over the origin page. */
   renderedJob?: string | null;
   tab?: string | null;
   queueView?: string | null;
-  /** Onboarding is a Closet placement, not a route tab. */
   onboarding?: boolean;
 }
 
@@ -75,10 +94,6 @@ export function resolveFoldViewKey(input: FoldRouteInput): FoldViewKey {
   return "other";
 }
 
-/**
- * Resolve the placement's disposition. Returns a fresh object so callers
- * cannot mutate the shared policy table.
- */
 export function resolveFoldDisposition(viewKey: string, unitId: string): FoldDisposition {
   if (!Object.prototype.hasOwnProperty.call(FOLD_DEFAULTS, viewKey)) return { ...ABSENT };
   const defaults = FOLD_DEFAULTS[viewKey as FoldViewKey];

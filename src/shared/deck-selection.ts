@@ -1,5 +1,13 @@
 import type { FocusedOutfitResolution, ScoredOutfit } from "../types";
 
+/**
+ * @module shared/deck-selection
+ * OWNS: Pure resolution of `?outfit=<hash>` / `?look=<n>` into Deck display states (`deck_match`, `filtered_out`, `focused_*`).
+ * COLLABORATORS: `../types`, consumed by `LookDeckCycler` and `useMobileStageController`
+ * INVARIANTS & TRAPS: Pure isomorphic TS; relative imports only.
+ * DEBUG TRIAGE: Deep link jumps to look #1 or wrong banner -> `resolveDeckSelection()`.
+ */
+
 export type DeckSelectionResult =
   | {
       kind: "deck_match";

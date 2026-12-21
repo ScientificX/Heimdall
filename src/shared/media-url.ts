@@ -1,5 +1,13 @@
 import type { LookbookRenderMeta } from "../types";
 
+/**
+ * @module shared/media-url
+ * OWNS: Client-safe media URL cache-busting (`?v=<epochMs>`) from render timestamps.
+ * COLLABORATORS: `../types`, consumed across lookbook and garment image components
+ * INVARIANTS & TRAPS: Pure isomorphic TS; never embeds filesystem paths.
+ * DEBUG TRIAGE: Browser shows stale regenerated lookbook -> `toMediaVersion()` / query appending.
+ */
+
 export function toMediaVersion(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const ms = Date.parse(iso);

@@ -2,6 +2,14 @@
 
 import type React from "react";
 import type { CompletionTone } from "@/components/ui/HeimdallLoader";
+
+/**
+ * @module hooks/useTodayActions
+ * OWNS: Outfit mutation handlers (wear, feedback, archive/restore, regen, delete, live/direct render, bake queue).
+ * COLLABORATORS: `useWorkspaceOrchestrator`, `@/shared/render-completion`, `MobileWorkspace`, `DesktopTodayView`
+ * INVARIANTS & TRAPS: Optimistically updates UI and routes async renders through `jobsPoller` tickets.
+ * DEBUG TRIAGE: Wear/archive/render CTA silently fails -> corresponding `handle*` callback in this hook.
+ */
 import { extractRenderJobId, formatRenderCompletionAction } from "@/shared/render-completion";
 import { CALIBRATION_LANE_META } from "@/shared/taste-lanes";
 import type { ActiveTab, AtelierRouteState, TodayViewMode } from "@/shared/url-router";

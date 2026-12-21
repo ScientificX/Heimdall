@@ -92,10 +92,10 @@ async function main() {
 
   try {
     const compileRoot = compileTs(compileOut, [
-      path.join(REPO_ROOT, "src/lib/jobs/queue.ts"),
-      path.join(REPO_ROOT, "src/lib/jobs/handlers.ts"),
+      path.join(REPO_ROOT, "src/lib/jobs/queue/index.ts"),
+      path.join(REPO_ROOT, "src/lib/jobs/handlers/index.ts"),
       path.join(REPO_ROOT, "src/lib/jobs/bootstrap.ts"),
-      path.join(REPO_ROOT, "src/lib/core/auth.ts"),
+      path.join(REPO_ROOT, "src/lib/core/auth/index.ts"),
       path.join(REPO_ROOT, "src/lib/core/config.ts"),
       path.join(REPO_ROOT, "src/lib/db/index.ts"),
       path.join(REPO_ROOT, "src/lib/lookbook/bake-queue.ts"),
@@ -111,11 +111,11 @@ async function main() {
     const cfgMod = req(path.join(libDir, "core/config.js"));
     const loggerMod = req(path.join(libDir, "observability/logger.js"));
     const tenantMod = req(path.join(libDir, "core/tenant-context.js"));
-    authMod = req(path.join(libDir, "core/auth.js"));
+    authMod = req(path.join(libDir, "core/auth/index.js"));
     dbMod = req(path.join(libDir, "db/index.js"));
     const bakeMod = req(path.join(libDir, "lookbook/bake-queue.js"));
-    qMod = req(path.join(libDir, "jobs/queue.js"));
-    handlersMod = req(path.join(libDir, "jobs/handlers.js"));
+    qMod = req(path.join(libDir, "jobs/queue/index.js"));
+    handlersMod = req(path.join(libDir, "jobs/handlers/index.js"));
     const bootstrapMod = req(path.join(libDir, "jobs/bootstrap.js"));
 
     cfgMod.saveGlobalConfig({

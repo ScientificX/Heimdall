@@ -1,6 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+
+/**
+ * @module hooks/useAtelierRouter
+ * OWNS: Browser History API URL router wrapping `@/shared/url-router` parse/serialize and config defaults.
+ * COLLABORATORS: `@/shared/url-router`, `@/hooks/useWorkspaceOrchestrator`
+ * INVARIANTS & TRAPS: Tracks `explicitFlagsRef` so boot config defaults never override explicit URL params.
+ * DEBUG TRIAGE: Back button or deep-link param resets -> `navigate()` / `applyConfigDefaults()`.
+ */
 import {
   DEFAULT_ROUTE_STATE,
   formatRouteDocumentTitle,

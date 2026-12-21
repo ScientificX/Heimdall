@@ -176,9 +176,9 @@ describe("render credit settlement (HD-035)", () => {
     });
     assert.equal(reserved.reserved, true);
 
-    const authModule = require("@/lib/core/auth") as Record<string, unknown>;
-    const originalRefund = authModule.refundRenderCreditByKey as typeof refundRenderCreditByKey;
-    authModule.refundRenderCreditByKey = () => {
+    const renderCreditsModule = require("@/lib/core/auth/render-credits") as Record<string, unknown>;
+    const originalRefund = renderCreditsModule.refundRenderCreditByKey as typeof refundRenderCreditByKey;
+    renderCreditsModule.refundRenderCreditByKey = () => {
       throw new Error("users.db busy");
     };
     try {
@@ -217,7 +217,7 @@ describe("render credit settlement (HD-035)", () => {
       assert.equal(fresh.deduplicated, false);
       assert.notEqual(fresh.job.id, job.id);
     } finally {
-      authModule.refundRenderCreditByKey = originalRefund;
+      renderCreditsModule.refundRenderCreditByKey = originalRefund;
     }
 
     assert.equal(settlePendingRefundsOnce(), 1);

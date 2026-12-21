@@ -1,4 +1,12 @@
 import { enqueueBakeQueueFlush, handleBakeActions } from "../actions/bake";
+
+/**
+ * @module lib/jobs/scheduler
+ * OWNS: HD-001/HD-038 60 s nightly pre-render cron (local clock check, atomic claim, 3-up packed flush + single fallback). Distinct from the 1 s job-queue ticker in `./queue/ticker.ts`.
+ * COLLABORATORS: `../core/nightly-scheduler-state`, `../actions/bake`, `../core/auth`, `src/instrumentation.ts`
+ * INVARIANTS & TRAPS: Guarded on `globalThis`; skips entirely when `HEIMDALL_DISABLE_JOB_WORKER=1`.
+ * DEBUG TRIAGE: Nightly render skipped or fell back to singles -> `scheduler.nightly_render` event + eligibility gates.
+ */
 import { resolveImgenEngine } from "../actions/runtime";
 import {
   buildInstancePolicySummary,

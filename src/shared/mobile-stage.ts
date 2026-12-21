@@ -1,12 +1,38 @@
-import type { Garment, LaundryState, ScoredOutfit } from "../types";
+import type { DayMode, FocusedOutfitResolution, ScoredOutfit } from "../types";
 import { TODAY_HEAD_LIMIT } from "./workspace-read-model";
 import { getSubVibesForMode } from "./sub-vibes";
-import type { DayMode } from "../types";
 import type { ActiveTab } from "./url-router";
+export {
+  isWhiteWashLoad,
+  isWoolWashLoad,
+  buildMobileCareLedger,
+  LAUNDRY_STATE_META,
+  partitionLaundryBuckets,
+  type LaundryBucketsResult,
+  type MobileHamperLoad,
+  type MobileCareQueueSection,
+  type MobileCareLedgerModel,
+} from "./care-ledger";
 
 /**
- * Pure presentation & demand-loading rules for HD-047 Mobile Field Edition UX.
- * Kept React- and Node-free so unit tests compile under `tsconfig.test.json`.
+ * @module shared/mobile-stage
+ *
+ * OWNS:
+ *   Pure presentation, demand-prefetch, virtualization, deck-filtering, and UI
+ *   attention predicates for the HD-047 Mobile Field Edition workspace.
+ *
+ * COLLABORATORS:
+ *   - Upstream: `TODAY_HEAD_LIMIT` (`./workspace-read-model`), `getSubVibesForMode` (`./sub-vibes`), `ActiveTab` (`./url-router`)
+ *   - Siblings: re-exports wash-load helpers from `./care-ledger` for legacy callers/tests
+ *
+ * INVARIANTS & TRAPS:
+ *   - Pure isomorphic TS — zero React, Next, or Node imports; relative imports only.
+ *   - `shouldPrefetchMobileBoard()` preserves HD-041's 2-request initial paint (`boot` + 5-look `today` head) until slide >= 3 or a board-wide filter is enabled.
+ *
+ * DEBUG TRIAGE (When X breaks -> check Y):
+ *   - Mobile eagerly fetches `board` on first load -> `shouldPrefetchMobileBoard()`
+ *   - Blank slide during fast swipe -> `resolveVirtualStageWindow()`
+ *   - Unexpected SYS attention dot or missing Archive restore CTA -> `shouldFlagMobileSysAttention()` / `canRestoreFocusedArchiveOutfit()`
  */
 
 export const MOBILE_DAILY_TABS: ReadonlyArray<{
@@ -137,159 +163,47 @@ export function filterMobileStageDeck(params: {
   );
 }
 
-/* ---------------------------------------------------------------------------
- * Mobile Care (Laundry) pruning — hides empty `00` KPI walls and empty loads
- * ------------------------------------------------------------------------- */
-
-const WHITES_COLOR_SET = new Set(["white", "cream_stone"]);
-
-export function isWhiteWashLoad(g: Garment): boolean {
-  const c = `${g.primaryColor} ${g.colorFamily}`.toLowerCase();
-  return (
-    WHITES_COLOR_SET.has(g.colorFamily) ||
-    c.includes("white") ||
-    c.includes("cream") ||
-    c.includes("ecru")
+/**
+ * Why: deep links to archived outfits should offer an inline restore button
+ * only when the full archive list confirms ownership of the hash, or (while the
+ * full slice is still loading) the server marked it `archived` directly rather
+ * than suppressed by a visual twin (`Matches a twin...`).
+ */
+export function canRestoreFocusedArchiveOutfit(input: {
+  routeOutfit: string | null;
+  fullReady: boolean;
+  archivedCombinations: ReadonlyArray<{ signatureHash: string }>;
+  focusedOutfit: FocusedOutfitResolution | null | undefined;
+}): boolean {
+  const { routeOutfit, fullReady, archivedCombinations, focusedOutfit } = input;
+  if (!routeOutfit) return false;
+  if (fullReady) {
+    return archivedCombinations.some((a) => a.signatureHash === routeOutfit);
+  }
+  return Boolean(
+    focusedOutfit &&
+      focusedOutfit.signatureHash === routeOutfit &&
+      focusedOutfit.status === "archived" &&
+      !focusedOutfit.reason?.startsWith("Matches a twin")
   );
 }
 
-export function isWoolWashLoad(g: Garment): boolean {
-  if (isWhiteWashLoad(g)) return false;
-  const f = `${g.fabric} ${g.subcategory} ${g.careTrack}`.toLowerCase();
+/**
+ * Why: lights the top-right `SYS` indicator whenever an operator-facing system
+ * queue, uncalibrated taste profile, or non-default catalog scope needs review.
+ */
+export function shouldFlagMobileSysAttention(input: {
+  isTasteCalibrated: boolean;
+  bakeQueueCount: number;
+  retagQueueCount: number;
+  wishlistPreview: boolean;
+  includeIncomingOrders: boolean;
+}): boolean {
   return (
-    f.includes("wool") ||
-    f.includes("merino") ||
-    f.includes("cashmere") ||
-    f.includes("flannel") ||
-    f.includes("tweed")
+    !input.isTasteCalibrated ||
+    input.bakeQueueCount > 0 ||
+    input.retagQueueCount > 0 ||
+    input.wishlistPreview ||
+    !input.includeIncomingOrders
   );
-}
-
-export interface MobileHamperLoad {
-  key: "whites" | "wool" | "colours";
-  label: string;
-  items: Garment[];
-}
-
-export interface MobileCareQueueSection {
-  state: Exclude<LaundryState, "clean_ready" | "in_hamper">;
-  code: string;
-  title: string;
-  batchLabel: string;
-  batchAction: "mark_dry_ready" | "mark_ironed";
-  itemLabel: string;
-  items: Garment[];
-}
-
-export interface MobileCareLedgerModel {
-  activeGarmentsCount: number;
-  pendingIds: string[];
-  cleanItems: Garment[];
-  summaryPills: Array<{ key: LaundryState; label: string; count: number; tone: "orange" | "cyan" | "crimson" }>;
-  hamperLoads: MobileHamperLoad[];
-  otherSections: MobileCareQueueSection[];
-}
-
-export function buildMobileCareLedger(garments: Garment[]): MobileCareLedgerModel {
-  const active = garments.filter((g) => g.status !== "wishlist");
-  const buckets: Record<LaundryState, Garment[]> = {
-    clean_ready: [],
-    airing_rest: [],
-    in_hamper: [],
-    hang_drying: [],
-    needs_ironing: [],
-    dry_clean_queue: [],
-  };
-  for (const g of active) {
-    buckets[g.laundryState]?.push(g);
-  }
-
-  const whites: Garment[] = [];
-  const wool: Garment[] = [];
-  const colours: Garment[] = [];
-  for (const g of buckets.in_hamper) {
-    if (isWhiteWashLoad(g)) whites.push(g);
-    else if (isWoolWashLoad(g)) wool.push(g);
-    else colours.push(g);
-  }
-
-  const hamperLoads: MobileHamperLoad[] = (
-    [
-      { key: "whites" as const, label: "LOAD A // WHITES & ECRU (40°C)", items: whites },
-      { key: "wool" as const, label: "LOAD B // WOOL & DELICATES", items: wool },
-      { key: "colours" as const, label: "LOAD C // COLOURS & DENIM (30°C)", items: colours },
-    ]
-  ).filter((load) => load.items.length > 0);
-
-  const otherCandidates: MobileCareQueueSection[] = [
-    {
-      state: "hang_drying",
-      code: "04",
-      title: "HANG DRYING",
-      batchLabel: "ALL DRY ->",
-      batchAction: "mark_dry_ready",
-      itemLabel: "DRY ->",
-      items: buckets.hang_drying,
-    },
-    {
-      state: "needs_ironing",
-      code: "05",
-      title: "NEEDS PRESS / STEAM",
-      batchLabel: "ALL PRESSED ->",
-      batchAction: "mark_ironed",
-      itemLabel: "PRESSED ->",
-      items: buckets.needs_ironing,
-    },
-    {
-      state: "dry_clean_queue",
-      code: "06",
-      title: "AT DRY CLEANER",
-      batchLabel: "RETURNED ->",
-      batchAction: "mark_dry_ready",
-      itemLabel: "READY ->",
-      items: buckets.dry_clean_queue,
-    },
-    {
-      state: "airing_rest",
-      code: "02",
-      title: "WOOL & SHOE AIRING REST",
-      batchLabel: "READY NOW ->",
-      batchAction: "mark_dry_ready",
-      itemLabel: "READY ->",
-      items: buckets.airing_rest,
-    },
-  ];
-  const otherSections = otherCandidates.filter((sec) => sec.items.length > 0);
-
-  const summaryDefs: Array<{
-    key: Exclude<LaundryState, "clean_ready">;
-    label: string;
-    tone: "orange" | "cyan" | "crimson";
-  }> = [
-    { key: "in_hamper", label: "IN HAMPER", tone: "orange" },
-    { key: "hang_drying", label: "DRYING", tone: "cyan" },
-    { key: "needs_ironing", label: "NEEDS PRESS", tone: "orange" },
-    { key: "dry_clean_queue", label: "DRY CLEAN", tone: "crimson" },
-    { key: "airing_rest", label: "AIRING", tone: "cyan" },
-  ];
-  const summaryPills = summaryDefs
-    .filter((d) => buckets[d.key].length > 0)
-    .map((d) => ({ key: d.key, label: d.label, count: buckets[d.key].length, tone: d.tone }));
-
-  const pendingIds = [
-    ...buckets.in_hamper,
-    ...buckets.hang_drying,
-    ...buckets.needs_ironing,
-    ...buckets.dry_clean_queue,
-    ...buckets.airing_rest,
-  ].map((g) => g.id);
-
-  return {
-    activeGarmentsCount: active.length,
-    pendingIds,
-    cleanItems: buckets.clean_ready,
-    summaryPills,
-    hamperLoads,
-    otherSections,
-  };
 }

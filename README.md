@@ -169,7 +169,7 @@ The worker also mounts `./data/system:/app/config:ro` for its system-level confi
 
 1. Open your Heimdall URL (e.g., `https://heimdall.toesk.uk` or your own reverse-proxied / Tailscale Serve host) in Safari on iOS or Chrome on Android.
 2. Select **Add to Home Screen** to launch Heimdall as a standalone portrait PWA ([`public/manifest.json`](public/manifest.json)) with responsive telemetry controls down to `320px`.
-3. Below `768px`, Heimdall mounts the **Mobile Field Edition** ([`MobileWorkspace.tsx`](src/components/mobile/MobileWorkspace.tsx)): a single-row `44px` command bar (`HEIMDALL` + Occasion/Weather triggers + **`SYS ≡`** pipelines drawer), a zero-scroll `100dvh` **Contact-Sheet Stage** unifying Top-5 and the 75-look board (`[DOSSIER · N]` | **`WEAR TODAY ->`** | **`BRIEF`**), a pull-up `.stock-tyvek` **Outfit Dossier** with live in-place `[SWAP]`, and a 4-cell daily bottom matrix (**`TODAY`**, **`PLAN`**, **`CARE`**, **`CLOSET`**) with full notch/home-indicator safe-area insets and `DialogSurface` focus/scroll locking. Desktop (`>=768px`) keeps the full 5-tab Atelier layout untouched.
+3. Below `768px`, Heimdall mounts the **Mobile Field Edition** ([`MobileWorkspace.tsx`](src/components/mobile/shell/MobileWorkspace.tsx)): a single-row `44px` command bar (`HEIMDALL` + Occasion/Weather triggers + **`SYS ≡`** pipelines drawer), a zero-scroll `100dvh` **Contact-Sheet Stage** unifying Top-5 and the 75-look board (`[DOSSIER · N]` | **`WEAR TODAY ->`** | **`BRIEF`**), a pull-up `.stock-tyvek` **Outfit Dossier** with live in-place `[SWAP]`, and a 4-cell daily bottom matrix (**`TODAY`**, **`PLAN`**, **`CARE`**, **`CLOSET`**) with full notch/home-indicator safe-area insets and `DialogSurface` focus/scroll locking. Desktop (`>=768px`) keeps the full 5-tab Atelier layout untouched.
 4. Optional layout regression check (needs a running server on an isolated `HEIMDALL_DATA_DIR` copy and a session cookie): `node scripts/verify/mobile-layout.mjs --cookie heimdall_session=<token>` — or wrap it as `npm run test:mobile -- --cookie heimdall_session=<token>`. It emulates 320×568 and 390×844 through Chrome DevTools (`npm test` itself stays browser-free).
 
 ### 4. Optional Single-Node OpenSearch Stack
@@ -263,9 +263,10 @@ heimdall/
     ├── styles/{globals,tokens}.css # Design tokens & Tailwind entry
     ├── types/                      # Type-only domain contracts (barrel index.ts)
     ├── shared/                     # Isomorphic pure TS (color-oklch, url-router, taste-lanes, media-url, ...)
-    ├── hooks/                      # Client hooks (useAtelierRouter, useJobsPoller)
-    ├── components/{ui,today,planner,laundry,closet,queues,taste,settings,admin}/  # Client views by domain
-    └── lib/{core,db,observability,styling,lookbook,antigravity,enrichment,jobs,actions}/ # Server/domain only; acyclic
+    ├── hooks/                      # Client hooks (useWorkspaceOrchestrator, useAtelierRouter, useJobsPoller, useClosetController, useTripPlanner)
+    ├── components/{ui,today,planner,laundry,closet,queues,taste,settings,admin,workspace/tabs}/  # Desktop/shared views
+    ├── components/mobile/{shell,today/{stage,dossier,sheets},plan,care,closet}/  # <768px Field Edition domain sub-folders
+    └── lib/{core/auth,db/repo,observability,styling,lookbook,antigravity,enrichment,jobs/{queue,handlers},actions}/ # Server/domain only; acyclic
 ```
 
 </details>
@@ -295,7 +296,7 @@ The live `./data`-backed E2E suites in `scripts/verify/e2e/` (`parity.mjs`, `mul
 | [Low-Level Design (`LLD`)](docs/LOW_LEVEL_DESIGN.md) | Domain class diagrams, SQLite schema, laundry state machine, exact OKLCH scoring math, and REST API reference. |
 | [Photo Enrichment & Multi-User Plan](docs/MULTI_USER_AND_ENRICHMENT_PLAN.md) | Architecture blueprint for the ONNX enrichment sidecar, triptych baker, R2 `MediaStore`, and multi-tenant isolation. |
 | [Production VPS Runbook](docs/VPS_DEPLOYMENT.md) | Zero-`.env` 4 GB VPS bootstrap, Cloudflare Tunnel + Edge Rulesets, `CLIProxyAPI`, and R2 backup/restore runbook. |
-| [Roadmap & Engineering Backlog](docs/ROADMAP_AND_BACKLOG.md) | Delivered milestones (`v1.0`–`v2.2`) and prioritized forward engineering backlog (`HD-001`–`HD-037`). |
+| [Roadmap & Engineering Backlog](docs/ROADMAP_AND_BACKLOG.md) | Delivered milestones (`v1.0`–`v2.2`) and prioritized forward engineering backlog (`HD-001`–`HD-048`). |
 | [Engineering & Agent Guide](AGENTS.md) | Runtime architecture invariants, security guardrails, UI rules, and verification commands. |
 | [Codebase Audit & Findings](findings.md) | Local-only (gitignored) engineering audit across web app, CV worker, and IaC with tracked fixes. |
 | [Shared OpenSearch Setup Guide](infra/opensearch/README.md) | Standalone single-node OpenSearch `2.18.0` + Dashboards setup and index template bootstrap. |

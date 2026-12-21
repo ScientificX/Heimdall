@@ -1,4 +1,12 @@
 import type { CompletionTone } from "@/components/ui/HeimdallLoader";
+
+/**
+ * @module hooks/today-types
+ * OWNS: Shared client state types (`AppStatePayload`, `NotifyOptions`) returned by `/api/state` and consumed by hooks/views.
+ * COLLABORATORS: `@/hooks/useWorkspaceData`, `@/hooks/useTodayActions`, `@/components/workspace/workspace-panel-context`
+ * INVARIANTS & TRAPS: Type-only client module; never import `src/lib/**`.
+ * DEBUG TRIAGE: Missing field on `state` -> compare against `/api/state/route.ts` response.
+ */
 import type { ClosetSummary } from "@/shared/workspace-read-model";
 import type {
   AntigravityBakeJob,

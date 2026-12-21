@@ -2,6 +2,14 @@
 
 import { useCallback, useEffect, useRef } from "react";
 
+/**
+ * @module hooks/useDialogSurface
+ * OWNS: Accessible modal/sheet lifecycle (inert `#heimdall-app-shell`, `<main>` scroll lock, Tab trap, Escape/Back unwind).
+ * COLLABORATORS: `@/components/ui/DialogSurface`, all mobile pull-up sheets and full-screen overlays
+ * INVARIANTS & TRAPS: Uses module-level `dialogStack`; URL-routed fallbacks like `MobileArchivedLoadingSheet` omit `history: true`. Route `<Link>` exits from `history: true` sheets must call `dismissForNavigation()` before `onClose()` or unmount `window.history.back()` aborts the async App Router transition.
+ * DEBUG TRIAGE: Background scrolls or Back fails to close sheet -> `dialogStack` / `history` flag. Link inside sheet snaps back to previous route -> `dismissForNavigation()`.
+ */
+
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
@@ -64,11 +72,30 @@ export function useDialogSurface<T extends HTMLElement>({
   onCloseRef.current = onClose;
   const initialFocusRefRef = useRef(initialFocusRef);
   initialFocusRefRef.current = initialFocusRef;
+  const skipNextHistoryBackRef = useRef(false);
+
+  const dismissForNavigation = useCallback(() => {
+    skipNextHistoryBackRef.current = true;
+    if (typeof window === "undefined") return;
+    const state =
+      window.history.state && typeof window.history.state === "object"
+        ? (window.history.state as Record<string, unknown>)
+        : null;
+    if (state && "heimdallOverlay" in state) {
+      try {
+        const { heimdallOverlay: _discard, ...withoutMarker } = state;
+        window.history.replaceState(withoutMarker, "", window.location.href);
+      } catch {
+        // ignore malformed history environments
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const surface = surfaceRef.current;
     if (!surface) return;
+    skipNextHistoryBackRef.current = false;
 
     const token = Symbol("heimdall-dialog");
     const previousFocus =
@@ -164,6 +191,8 @@ export function useDialogSurface<T extends HTMLElement>({
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener("keydown", onKeyDown, true);
+      const skipHistoryBack = skipNextHistoryBackRef.current;
+      skipNextHistoryBackRef.current = false;
       if (historyMarker) {
         window.removeEventListener("popstate", onPopState);
         const state =
@@ -172,7 +201,7 @@ export function useDialogSurface<T extends HTMLElement>({
             : null;
         if (state?.heimdallOverlay === historyMarker) {
           try {
-            if (window.location.href === openedHref) {
+            if (!skipHistoryBack && window.location.href === openedHref) {
               window.history.back();
             } else {
               // A menu action navigated while closing: keep the new route, just
@@ -199,5 +228,5 @@ export function useDialogSurface<T extends HTMLElement>({
   }, [open, history]);
 
   const isTop = useCallback(() => isTopDialog(surfaceRef.current), []);
-  return { surfaceRef, isTop };
+  return { surfaceRef, isTop, dismissForNavigation };
 }

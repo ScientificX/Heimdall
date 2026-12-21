@@ -1,6 +1,35 @@
 import type { DayMode, Garment, ScoredOutfit } from "../types";
 
+/**
+ * @module shared/sub-vibes
+ *
+ * OWNS:
+ *   Mode-scoped sub-vibe filter predicates, canonical outfit slot extraction,
+ *   editorial headline construction, and in-place slot-swap scoring across
+ *   both desktop `OutfitCard`/`LookDeckCycler` and mobile Stage/Dossier views.
+ *
+ * COLLABORATORS:
+ *   - Upstream: `DayMode`, `Garment`, `ScoredOutfit` from `../types`
+ *   - Siblings: consumed by `mobile/today/*`, `OutfitCard.tsx`, `LookDeckCycler.tsx`, `WeekAndTripView.tsx`
+ *
+ * INVARIANTS & TRAPS:
+ *   - Pure isomorphic TS — zero React, Next, or Node imports; relative imports only.
+ *   - `LiveSlotSwapFeedback` lives here (not inside `MobileOutfitDossierSheet`) so `MobileTodayStage` can `next/dynamic`-load the dossier without creating a static chunk edge.
+ *
+ * DEBUG TRIAGE (When X breaks -> check Y):
+ *   - In-place `[SWAP]` picks poor replacement or loops -> `findBestSlotSwap()`
+ *   - Missing piece row for dress/skirt/waistcoat -> `extractOutfitPieces()`
+ *   - Wrong sub-vibe chip bucket count -> `getSubVibesForMode()`
+ */
+
 export type SwappableSlotRole = "outer" | "midLayer" | "baseTop" | "trousers" | "footwear";
+
+export interface LiveSlotSwapFeedback {
+  note: string;
+  tone: "volt" | "orange";
+  primarySlot?: SwappableSlotRole;
+  companionRolesChanged?: SwappableSlotRole[];
+}
 
 export interface SubVibeDef {
   id: string;

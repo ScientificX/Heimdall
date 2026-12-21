@@ -116,8 +116,8 @@ async function main() {
     const mediaMod = require(path.join(libDir, "core/media-store.js"));
     const tenantMod = require(path.join(libDir, "core/tenant-context.js"));
     dbMod = require(path.join(libDir, "db/index.js"));
-    jqMod = require(path.join(libDir, "jobs/queue.js"));
-    authMod = require(path.join(libDir, "core/auth.js"));
+    jqMod = require(path.join(libDir, "jobs/queue/index.js"));
+    authMod = require(path.join(libDir, "core/auth/index.js"));
 
     const defaultSec = cfgMod.DEFAULT_ANTIGRAVITY_SECURITY;
     assert(defaultSec.enabled === true);

@@ -1,3 +1,4 @@
+import { DAY_MODE_CATALOG } from "@/shared/day-modes";
 import type { ColorFamily, DayMode, FitSilhouette, GarmentCategory, PatternType } from "@/types";
 
 export interface SimFormState {
@@ -232,13 +233,13 @@ export const CATEGORY_SUB_OPTIONS: {
   { label: "Outerwear · Wool Overcoat", category: "outerwear", subcategory: "overcoat", formality: 4, warmth: 5 },
 ];
 
-export const MODE_SHORT: Record<DayMode, string> = {
-  office_smart: "OFFICE SMART",
-  zero_iron_rush: "ZERO-IRON",
-  sharp_tailoring: "SHARP TAILORING",
-  casual_weekend: "WEEKEND",
-  evening_drinks: "EVENING DRINKS",
-};
+export const MODE_SHORT: Record<DayMode, string> = DAY_MODE_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.id] = item.simShortLabel;
+    return acc;
+  },
+  {} as Record<DayMode, string>
+);
 
 export const INITIAL_BATCH = 36;
 export const BATCH_STEP = 36;

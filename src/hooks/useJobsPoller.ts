@@ -1,5 +1,13 @@
 "use client";
 
+/**
+ * @module hooks/useJobsPoller
+ * OWNS: Shared adaptive `/api/jobs` poller context + transition emitter (`refund_pending`, terminal states).
+ * COLLABORATORS: `@/shared/job-status`, `useWorkspaceOrchestrator`, `src/app/admin/page.tsx`, `AdminJobQueuePanel`
+ * INVARIANTS & TRAPS: Treats `refund_pending` as in-flight so delayed credit refunds trigger a follow-up transition notice.
+ * DEBUG TRIAGE: Duplicate completion ticket or stopped polling -> `onJobTransition` phase tracking.
+ */
+
 import React, {
   createContext,
   useCallback,

@@ -1,3 +1,11 @@
+/**
+ * @module shared/taste-lanes
+ * OWNS: Canonical mapping between `DayMode`, decoupled calibration lanes (`zero_iron_rush -> office_smart`), and lane metadata.
+ * COLLABORATORS: `../types`, consumed by styling engine, taste calibrator, and Settings/Today strips
+ * INVARIANTS & TRAPS: Pure isomorphic TS; never couple `high_low_audit` weights into style lanes.
+ * DEBUG TRIAGE: Wrong calibration lane highlighted -> `resolveStyleLane()`.
+ */
+
 import type {
   CalibrationLaneId,
   DayMode,

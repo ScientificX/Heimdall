@@ -286,4 +286,115 @@ describe("architecture boundaries", () => {
 
     assert.deepEqual(cycles, [], `cyclic src/ imports:\n${cycles.map((c) => c.join(" -> ")).join("\n")}`);
   });
+
+  it("enforces domain sub-folders, orientation docblocks, and per-zone LOC ceilings (HD-048/HD-049)", () => {
+    const ALLOWED_MOBILE_DOMAINS = new Set(["shell", "today", "plan", "care", "closet"]);
+    const ALLOWED_MOBILE_TODAY_ROOT = new Set(["MobileTodayStage.tsx", "useMobileStageController.ts"]);
+    const ALLOWED_MOBILE_TODAY_SUBDIRS = new Set(["stage", "dossier", "sheets"]);
+    const ALLOWED_JOBS_ROOT = new Set(["bootstrap.ts", "scheduler.ts"]);
+    const ALLOWED_JOBS_SUBDIRS = new Set(["handlers", "queue"]);
+    const BANNED_CORE_ROOT_FILES = new Set([
+      "auth.ts",
+      "users-db.ts",
+      "sessions-and-ratelimit.ts",
+      "invites.ts",
+      "render-credits.ts",
+    ]);
+    const DOCBLOCK_ZONES = [
+      "src/components/mobile/",
+      "src/components/workspace/",
+      "src/components/settings/",
+      "src/components/admin/",
+      "src/lib/db/repo/",
+      "src/lib/core/",
+      "src/lib/jobs/",
+      "src/hooks/",
+      "src/shared/",
+    ];
+    const violations: string[] = [];
+
+    for (const file of files) {
+      const r = rel(file);
+      const parts = r.split("/");
+      const text = fs.readFileSync(file, "utf8");
+      const loc = text.split("\n").length;
+
+      // 1. Zero loose depth-2 files in src/components/mobile/ and structured mobile/today/
+      if (r.startsWith("src/components/mobile/")) {
+        if (parts.length < 5 || !ALLOWED_MOBILE_DOMAINS.has(parts[3])) {
+          violations.push(
+            `${r}: files under src/components/mobile/ must live inside shell|today|plan|care|closet/`
+          );
+        }
+        if (parts[3] === "today") {
+          const isAllowedRoot = parts.length === 5 && ALLOWED_MOBILE_TODAY_ROOT.has(parts[4]);
+          const isAllowedSub = parts.length >= 6 && ALLOWED_MOBILE_TODAY_SUBDIRS.has(parts[4]);
+          if (!isAllowedRoot && !isAllowedSub) {
+            violations.push(
+              `${r}: files under src/components/mobile/today/ must be root entrypoints or inside stage|dossier|sheets/`
+            );
+          }
+        }
+        if (loc > 360) {
+          violations.push(`${r}: ${loc} LOC exceeds mobile ceiling (360)`);
+        }
+      }
+
+      // 1b. HD-049 backend & workspace subfolder ratchets
+      if (r.startsWith("src/lib/jobs/")) {
+        const isAllowedRoot = parts.length === 4 && ALLOWED_JOBS_ROOT.has(parts[3]);
+        const isAllowedSub = parts.length >= 5 && ALLOWED_JOBS_SUBDIRS.has(parts[3]);
+        if (!isAllowedRoot && !isAllowedSub) {
+          violations.push(
+            `${r}: files under src/lib/jobs/ must be bootstrap.ts, scheduler.ts, or inside handlers|queue/`
+          );
+        }
+      } else if (r.startsWith("src/lib/core/") && parts.length === 4) {
+        if (parts[3].startsWith("auth-") || BANNED_CORE_ROOT_FILES.has(parts[3])) {
+          violations.push(`${r}: auth/user/credit modules must live inside src/lib/core/auth/`);
+        }
+      } else if (r.startsWith("src/components/workspace/") && parts.length === 4 && parts[3].endsWith("TabPanel.tsx")) {
+        violations.push(`${r}: *TabPanel.tsx adapters must live inside src/components/workspace/tabs/`);
+      }
+
+      // 2. Orientation docblock ratchet across decomposed zones
+      if (DOCBLOCK_ZONES.some((prefix) => r.startsWith(prefix))) {
+        const hasOwns = text.includes("OWNS:");
+        const hasMarker =
+          text.includes("@module") ||
+          text.includes("DEBUG TRIAGE") ||
+          text.includes("TRIAGE SWITCHBOARD");
+        if (!hasOwns || !hasMarker) {
+          violations.push(
+            `${r}: missing orientation docblock (require OWNS: plus @module or DEBUG TRIAGE)`
+          );
+        }
+      }
+
+      // 3. Per-zone LOC ceilings preventing silent monolith re-growth
+      if ((r === "src/app/page.tsx" || r === "src/app/admin/page.tsx") && loc > 320) {
+        violations.push(`${r}: ${loc} LOC exceeds page shell ceiling (320)`);
+      } else if (
+        (r.startsWith("src/components/workspace/") || r.startsWith("src/components/settings/")) &&
+        loc > 480
+      ) {
+        violations.push(`${r}: ${loc} LOC exceeds workspace/settings ceiling (480)`);
+      } else if (r.startsWith("src/components/admin/")) {
+        const cap = r === "src/components/admin/LogViewerPanel.tsx" ? 980 : 560;
+        if (loc > cap) violations.push(`${r}: ${loc} LOC exceeds admin ceiling (${cap})`);
+      } else if (r.startsWith("src/lib/db/repo/") || r.startsWith("src/lib/core/")) {
+        const cap = r === "src/lib/core/media-store.ts" ? 860 : 620;
+        if (loc > cap) violations.push(`${r}: ${loc} LOC exceeds db/repo or core ceiling (${cap})`);
+      } else if (r.startsWith("src/lib/jobs/")) {
+        const cap = r === "src/lib/jobs/scheduler.ts" ? 930 : 860;
+        if (loc > cap) violations.push(`${r}: ${loc} LOC exceeds jobs ceiling (${cap})`);
+      }
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `HD-048 structure/readability violations:\n${violations.join("\n")}`
+    );
+  });
 });

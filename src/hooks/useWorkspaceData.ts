@@ -2,6 +2,14 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DayMode, ScoredOutfit } from "@/types";
+
+/**
+ * @module hooks/useWorkspaceData
+ * OWNS: Staged `/api/state` slice fetcher (`boot`, `today`, `board`, `week`, `full`) with generation-guarded cancellation.
+ * COLLABORATORS: `@/shared/workspace-read-model`, `useWorkspaceOrchestrator`
+ * INVARIANTS & TRAPS: Late responses from older request generations are dropped via reducer; `ensureBoard()` is idempotent.
+ * DEBUG TRIAGE: Stale outfit list or slice stuck in error -> generation guard / `retryBoard` / `retryFull`.
+ */
 import type { ActiveTab, TodayViewMode } from "@/shared/url-router";
 import {
   EMPTY_WORKSPACE_SLICES,

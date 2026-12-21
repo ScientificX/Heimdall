@@ -1,5 +1,13 @@
 import type { RenderBatch, RenderBatchGroup, RenderBatchItem } from "../types";
 
+/**
+ * @module shared/render-groups
+ * OWNS: Provenance-preserving view model grouping triptych panels inside `JustRenderedView`.
+ * COLLABORATORS: `../types`, consumed by `JustRenderedView` and `/api/jobs/[id]/rendered`
+ * INVARIANTS & TRAPS: Never infers groups from adjacency; honors explicit `groupId` / `groups[]` only (HD-042).
+ * DEBUG TRIAGE: Triplet renders flat or duplicated -> `group` block builder in this module.
+ */
+
 export interface RenderBatchViewItem {
   item: RenderBatchItem;
   /** 1-based ordinal in the job's complete outcome order, not the block order. */

@@ -1,5 +1,13 @@
 import type { JobStatus, PublicJobSummary } from "../types";
 
+/**
+ * @module shared/job-status
+ * OWNS: Canonical `isJobSettled` / `isJobInFlight` predicates and `describeJobTransitionNotice()` formatter.
+ * COLLABORATORS: `../types`, consumed by `useJobsPoller`, `useWorkspaceOrchestrator`, `queue.ts`
+ * INVARIANTS & TRAPS: `refund_pending` extends in-flight status even after terminal job status is persisted.
+ * DEBUG TRIAGE: Poller stops before refund completes -> `isJobInFlight()` / `isJobSettled()`.
+ */
+
 /** Active outcomes: the job still owns a worker/timer and may progress without user action. */
 export const ACTIVE_JOB_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
   "queued",

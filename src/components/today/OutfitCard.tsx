@@ -5,9 +5,14 @@ import { HeimdallActionBusy, HeimdallFrameScanner } from "@/components/ui/Heimda
 import { useImageLightbox } from "@/components/ui/image-lightbox-context";
 import { OutfitRenderActions } from "@/components/today/OutfitRenderActions";
 import { appendMediaVersion, getDegradedBadgeInfo } from "@/shared/media-url";
-import type { Garment, ScoredOutfit } from "@/types";
+import {
+  buildOutfitEditorialHeadline,
+  extractOutfitPieces,
+  type SwappableSlotRole,
+} from "@/shared/sub-vibes";
+import type { ScoredOutfit } from "@/types";
 
-export type SwappableSlotRole = "outer" | "midLayer" | "baseTop" | "trousers" | "footwear";
+export type { SwappableSlotRole };
 
 interface OutfitCardProps {
   anchorId?: string;
@@ -33,17 +38,6 @@ interface OutfitCardProps {
   onRegenerateOutfit?: (outfit: ScoredOutfit) => Promise<void>;
   onDeleteLookbook?: (outfit: ScoredOutfit) => Promise<void>;
   onQueueForBake?: (outfit: ScoredOutfit) => Promise<void>;
-}
-
-function buildEditorialTitle(outfit: ScoredOutfit): string {
-  const hero = outfit.slots.outerwear || outfit.slots.blazer || outfit.slots.midLayer;
-  if (hero) {
-    return `${hero.name} & ${outfit.slots.baseTop.name}`;
-  }
-  if (outfit.slots.trousers) {
-    return `${outfit.slots.baseTop.name} & ${outfit.slots.trousers.name}`;
-  }
-  return `${outfit.slots.baseTop.name} & ${outfit.slots.footwear.name}`;
 }
 
 export function OutfitCard({
@@ -101,34 +95,7 @@ export function OutfitCard({
     setConfirmDelete(false);
   }, [hasLookbook, outfit.signatureHash, outfit.lookbookId]);
 
-  const pieces: { role: string; slotKey: SwappableSlotRole; item: Garment }[] = [
-    outfit.slots.outerwear
-      ? { role: "Outerwear", slotKey: "outer" as const, item: outfit.slots.outerwear }
-      : null,
-    outfit.slots.blazer
-      ? { role: "Blazer", slotKey: "outer" as const, item: outfit.slots.blazer }
-      : null,
-    outfit.slots.midLayer
-      ? {
-          role: outfit.slots.midLayer.subcategory === "waistcoat" ? "Waistcoat" : "Mid-Layer",
-          slotKey: "midLayer" as const,
-          item: outfit.slots.midLayer,
-        }
-      : null,
-    {
-      role: outfit.slots.baseTop.category === "dress_jumpsuit" ? "One-Piece" : "Base Top",
-      slotKey: "baseTop" as const,
-      item: outfit.slots.baseTop,
-    },
-    outfit.slots.trousers
-      ? {
-          role: outfit.slots.trousers.category === "skirt" ? "Skirt" : "Trousers",
-          slotKey: "trousers" as const,
-          item: outfit.slots.trousers,
-        }
-      : null,
-    { role: "Footwear", slotKey: "footwear" as const, item: outfit.slots.footwear },
-  ].filter(Boolean) as { role: string; slotKey: SwappableSlotRole; item: Garment }[];
+  const pieces = extractOutfitPieces(outfit);
 
   const showLookbook = viewMode === "lookbook" && hasLookbook;
   const eagerHero = rank <= 2;
@@ -142,7 +109,7 @@ export function OutfitCard({
     { label: "Taste & Rest", val: outfit.breakdown.rotationAndTaste, max: 10 },
   ];
 
-  const headline = buildEditorialTitle(outfit);
+  const headline = buildOutfitEditorialHeadline(outfit);
   const indexCode = `NO.${String(rank).padStart(2, "0")}`;
   const hasSeamSticker = rank === 1 || Boolean(totalInDeck);
 

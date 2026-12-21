@@ -13,26 +13,37 @@ function readMany(rels: string[]): string {
   return rels.map(read).join("\n");
 }
 
-const MOBILE_OWNED_FILES = [
-  "src/components/mobile/MobileWorkspace.tsx",
-  "src/components/mobile/MobileShell.tsx",
-  "src/components/mobile/MobileTodayStage.tsx",
-  "src/components/mobile/MobileOutfitDossierSheet.tsx",
-  "src/components/mobile/MobileOccasionSheet.tsx",
-  "src/components/mobile/MobileWeatherSheet.tsx",
-  "src/components/mobile/MobileShortlistCompareSheet.tsx",
-  "src/components/mobile/MobileSystemSheet.tsx",
-  "src/components/mobile/MobilePlanView.tsx",
-  "src/components/mobile/MobileCareView.tsx",
-  "src/components/mobile/MobileClosetView.tsx",
-  "src/components/mobile/MobileClosetFilterSheet.tsx",
-  "src/components/mobile/MobileGarmentSheet.tsx",
+function collectFiles(relDir: string): string[] {
+  const full = path.join(REPO_ROOT, relDir);
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(full, { withFileTypes: true })) {
+    const childRel = path.posix.join(relDir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectFiles(childRel));
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      out.push(childRel);
+    }
+  }
+  return out.sort();
+}
+
+function readDirConcat(relDir: string): string {
+  return readMany(collectFiles(relDir));
+}
+
+const MOBILE_OWNED_FILES = collectFiles("src/components/mobile");
+
+const SHARED_CLIENT_HOOKS = [
+  "src/hooks/useWorkspaceOrchestrator.ts",
+  "src/hooks/useTodayActions.ts",
+  "src/hooks/useClosetController.ts",
+  "src/hooks/useTripPlanner.ts",
 ];
 
 // Shared modules directly mounted inside MobileWorkspace (actions, modals, and sub-tabs)
 const MOBILE_REACHABLE_FILES = [
   ...MOBILE_OWNED_FILES,
-  "src/hooks/useTodayActions.ts",
+  ...SHARED_CLIENT_HOOKS,
   "src/components/today/OutfitRenderActions.tsx",
   "src/components/queues/ArchivedQueuePanel.tsx",
   "src/components/taste/TasteCalibratorModal.tsx",
@@ -41,38 +52,41 @@ const MOBILE_REACHABLE_FILES = [
   "src/components/closet/ClosetSimulatorTab.tsx",
   "src/components/closet/ClosetUploaderTab.tsx",
   "src/components/closet/OnboardingEnrichmentView.tsx",
-  "src/components/workspace/QueuesTabPanel.tsx",
+  "src/components/workspace/tabs/QueuesTabPanel.tsx",
   "src/components/queues/QueuesHubView.tsx",
   "src/components/queues/StarterTriptychPanel.tsx",
   "src/components/queues/CalibrationQueuePanel.tsx",
-  "src/components/workspace/ConfigTabPanel.tsx",
-  "src/components/settings/ControlPlaneView.tsx",
+  "src/components/workspace/tabs/ConfigTabPanel.tsx",
+  ...collectFiles("src/components/settings"),
   "src/components/admin/LogViewerPanel.tsx",
 ];
 
 const DESKTOP_WORKSPACE_FILES = [
   "src/app/page.tsx",
-  "src/hooks/useTodayActions.ts",
+  "src/components/workspace/DesktopWorkspace.tsx",
+  "src/components/workspace/DesktopCommandHeader.tsx",
+  "src/components/today/DesktopTodayView.tsx",
+  ...SHARED_CLIENT_HOOKS,
   "src/components/today/OutfitCard.tsx",
   "src/components/today/LookDeckCycler.tsx",
   "src/components/today/OutfitRenderActions.tsx",
   "src/components/planner/WeekAndTripView.tsx",
   "src/components/laundry/LaundryHub.tsx",
-  "src/components/workspace/ClosetTabPanel.tsx",
+  "src/components/workspace/tabs/ClosetTabPanel.tsx",
   "src/components/closet/ClosetAndSimulator.tsx",
   "src/components/closet/ClosetCatalogTab.tsx",
   "src/components/closet/ClosetAnalyticsTab.tsx",
   "src/components/closet/ClosetSimulatorTab.tsx",
   "src/components/closet/ClosetUploaderTab.tsx",
   "src/components/closet/OnboardingEnrichmentView.tsx",
-  "src/components/workspace/QueuesTabPanel.tsx",
+  "src/components/workspace/tabs/QueuesTabPanel.tsx",
   "src/components/queues/QueuesHubView.tsx",
   "src/components/queues/ArchivedQueuePanel.tsx",
   "src/components/queues/StarterTriptychPanel.tsx",
   "src/components/queues/CalibrationQueuePanel.tsx",
   "src/components/taste/TasteCalibratorModal.tsx",
-  "src/components/workspace/ConfigTabPanel.tsx",
-  "src/components/settings/ControlPlaneView.tsx",
+  "src/components/workspace/tabs/ConfigTabPanel.tsx",
+  ...collectFiles("src/components/settings"),
   "src/components/admin/LogViewerPanel.tsx",
 ];
 
@@ -105,8 +119,8 @@ describe("HD-047 mobile-vs-web feature parity invariants", () => {
   it("consumes every canonical AtelierRouteState parameter on mobile", () => {
     const mobileTree = readMany([
       ...MOBILE_OWNED_FILES,
-      "src/components/workspace/QueuesTabPanel.tsx",
-      "src/components/workspace/ConfigTabPanel.tsx",
+      "src/components/workspace/tabs/QueuesTabPanel.tsx",
+      "src/components/workspace/tabs/ConfigTabPanel.tsx",
     ]);
     const routeKeys = Object.keys(DEFAULT_ROUTE_STATE) as Array<keyof AtelierRouteState>;
 
@@ -119,47 +133,48 @@ describe("HD-047 mobile-vs-web feature parity invariants", () => {
   });
 
   it("preserves Today deep-link diagnostics, semantic-twin 1:1 upgrades, and multi-piece cutouts", () => {
-    const stage = read("src/components/mobile/MobileTodayStage.tsx");
-    const dossier = read("src/components/mobile/MobileOutfitDossierSheet.tsx");
+    const todayTree = readDirConcat("src/components/mobile/today");
 
     // HD-034 ?outfit=<hash> deep-link parity
-    assert.ok(stage.includes("resolveDeckSelection"));
+    assert.ok(todayTree.includes("resolveDeckSelection"));
     for (const status of [
       "focused_loading",
       "focused_unavailable",
       "filtered_out",
       "focused_off_board",
     ]) {
-      assert.ok(stage.includes(status), `MobileTodayStage must handle ${status}`);
+      assert.ok(todayTree.includes(status), `mobile/today must handle ${status}`);
     }
-    assert.ok(stage.includes("RESTORE OUTFIT ->"));
-    assert.ok(stage.includes("CLEAR PINS -&gt;"));
-    assert.ok(stage.includes("SWITCH TO"));
+    assert.ok(todayTree.includes("RESTORE OUTFIT ->"));
+    assert.ok(todayTree.includes("CLEAR PINS -&gt;"));
+    assert.ok(todayTree.includes("SWITCH TO"));
 
     // Semantic-twin 1:1 render upgrade & OKLCH Delta-L telemetry
-    assert.ok(stage.includes('lookbookMatchType === "exact"'));
-    assert.ok(dossier.includes('lookbookMatchType === "semantic_twin"'));
-    assert.ok(dossier.includes("RENDER 1:1 ->"));
-    assert.ok(dossier.includes("oklchDeltaL"));
+    assert.ok(todayTree.includes('lookbookMatchType === "exact"'));
+    assert.ok(todayTree.includes('lookbookMatchType === "semantic_twin"'));
+    assert.ok(todayTree.includes("RENDER 1:1 ->"));
+    assert.ok(todayTree.includes("oklchDeltaL"));
 
     // 5+ piece layered outfits never slice off footwear in cutout view
-    assert.equal(stage.includes("slidePieces.slice(0, 4)"), false);
-    assert.ok(stage.includes("grid-cols-3"));
+    assert.equal(todayTree.includes("slidePieces.slice(0, 4)"), false);
+    assert.ok(todayTree.includes("grid-cols-3"));
   });
 
   it("preserves full Plan, Care, and Closet capabilities (STYLE, scoped re-tag, upload flags, hamper batch)", () => {
-    const plan = read("src/components/mobile/MobilePlanView.tsx");
-    const care = read("src/components/mobile/MobileCareView.tsx");
-    const closet = read("src/components/mobile/MobileClosetView.tsx");
-    const filterSheet = read("src/components/mobile/MobileClosetFilterSheet.tsx");
-    const garmentSheet = read("src/components/mobile/MobileGarmentSheet.tsx");
+    const planTree = readDirConcat("src/components/mobile/plan");
+    const careTree = readDirConcat("src/components/mobile/care");
+    const closetTree = readDirConcat("src/components/mobile/closet");
+    const closetCatalog = read("src/shared/closet-catalog.ts");
+    const closetHook = read("src/hooks/useClosetController.ts");
+    const tripHook = read("src/hooks/useTripPlanner.ts");
+    const careLedger = read("src/shared/care-ledger.ts");
 
-    // Plan: 5-day + Trip Capsule + live Dossier actions (wear, feedback, archive, render, regen, delete, queue)
-    assert.ok(plan.includes("pack_trip"));
-    assert.ok(plan.includes("onWearOutfit={actions.handleWearOutfit}"));
-    assert.ok(plan.includes("onFeedback={actions.handleFeedback}"));
-    assert.ok(plan.includes("onRegenerateOutfit={actions.handleRegenerateOutfit}"));
-    assert.ok(plan.includes("onDeleteLookbook={actions.handleDeleteLookbook}"));
+    // Plan: 5-day + Trip Capsule + live Dossier actions
+    assert.ok(planTree.includes("useTripPlanner") && tripHook.includes("pack_trip"));
+    assert.ok(planTree.includes("onWearOutfit={actions.handleWearOutfit}"));
+    assert.ok(planTree.includes("onFeedback={actions.handleFeedback}"));
+    assert.ok(planTree.includes("onRegenerateOutfit={actions.handleRegenerateOutfit}"));
+    assert.ok(planTree.includes("onDeleteLookbook={actions.handleDeleteLookbook}"));
 
     // Care: all 6 batch actions including multi-load START ALL HAMPER & airing_rest -> HAMPER
     for (const laundryAction of [
@@ -171,29 +186,29 @@ describe("HD-047 mobile-vs-web feature parity invariants", () => {
       "wash_day_reset",
     ]) {
       assert.ok(
-        care.includes(laundryAction) || read("src/shared/mobile-stage.ts").includes(laundryAction),
-        `MobileCareView missing laundry action ${laundryAction}`
+        careTree.includes(laundryAction) || careLedger.includes(laundryAction),
+        `mobile/care missing laundry action ${laundryAction}`
       );
     }
-    assert.ok(care.includes("START ALL HAMPER LOADS"));
-    assert.ok(care.includes('sec.state === "airing_rest"'));
+    assert.ok(careTree.includes("START ALL HAMPER LOADS"));
+    assert.ok(careTree.includes('sec.state === "airing_rest"'));
 
     // Closet: 1-tap STYLE -> on cards & sheet, all 4 Vision AI re-tag scopes, upload cutout/autotag flags + OKLCH preview, and full 15 color families
-    assert.ok(closet.includes("data-mobile-closet-style"));
-    assert.ok(garmentSheet.includes("STYLE -&gt;"));
+    assert.ok(closetTree.includes("data-mobile-closet-style"));
+    assert.ok(closetTree.includes("STYLE -&gt;"));
     for (const scope of ["fallback_queue", "filtered", "selected", "all"]) {
       assert.ok(
-        filterSheet.includes(`"${scope}"`),
-        `MobileClosetFilterSheet missing Vision re-tag scope ${scope}`
+        closetTree.includes(`"${scope}"`),
+        `mobile/closet missing Vision re-tag scope ${scope}`
       );
     }
-    assert.ok(closet.includes("enqueue_retag_scope"));
-    assert.ok(closet.includes("run_retag_queue"));
-    assert.ok(closet.includes("uploadRunCutout"));
-    assert.ok(closet.includes("uploadAutoTag"));
-    assert.ok(closet.includes("CLIENT OKLCH:"));
-    assert.ok(closet.includes('value="pink"'));
-    assert.ok(closet.includes('value="rust_terracotta"'));
-    assert.ok(garmentSheet.includes("garment.swatches"));
+    assert.ok(closetHook.includes("enqueue_retag_scope"));
+    assert.ok(closetHook.includes("run_retag_queue"));
+    assert.ok(closetTree.includes("uploadRunCutout"));
+    assert.ok(closetTree.includes("uploadAutoTag"));
+    assert.ok(closetTree.includes("CLIENT OKLCH:"));
+    assert.ok(closetCatalog.includes('value: "pink"'));
+    assert.ok(closetCatalog.includes('value: "rust_terracotta"'));
+    assert.ok(closetTree.includes("garment.swatches"));
   });
 });

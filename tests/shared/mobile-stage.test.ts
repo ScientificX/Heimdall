@@ -3,10 +3,12 @@ import { describe, it } from "node:test";
 import {
   MOBILE_DAILY_TABS,
   buildMobileCareLedger,
+  canRestoreFocusedArchiveOutfit,
   filterMobileStageDeck,
   isMobilePrimaryNavTab,
   isSlideInVirtualWindow,
   resolveVirtualStageWindow,
+  shouldFlagMobileSysAttention,
   shouldPrefetchMobileBoard,
   summarizeActiveStageFilters,
 } from "@/shared/mobile-stage";
@@ -282,6 +284,100 @@ describe("HD-047 mobile stage, slot-swap and care-pruning helpers", () => {
     assert.deepEqual(
       activeLedger.otherSections.map((s) => s.state),
       ["needs_ironing"]
+    );
+  });
+
+  it("evaluates canRestoreFocusedArchiveOutfit and shouldFlagMobileSysAttention cleanly", () => {
+    assert.equal(
+      canRestoreFocusedArchiveOutfit({
+        routeOutfit: null,
+        fullReady: false,
+        archivedCombinations: [],
+        focusedOutfit: null,
+      }),
+      false
+    );
+    assert.equal(
+      canRestoreFocusedArchiveOutfit({
+        routeOutfit: "h1",
+        fullReady: false,
+        archivedCombinations: [],
+        focusedOutfit: { signatureHash: "h1", status: "archived", outfit: null },
+      }),
+      true
+    );
+    assert.equal(
+      canRestoreFocusedArchiveOutfit({
+        routeOutfit: "h1",
+        fullReady: false,
+        archivedCombinations: [],
+        focusedOutfit: {
+          signatureHash: "h1",
+          status: "archived",
+          outfit: null,
+          reason: "Matches a twin archived earlier",
+        },
+      }),
+      false
+    );
+    assert.equal(
+      canRestoreFocusedArchiveOutfit({
+        routeOutfit: "h1",
+        fullReady: true,
+        archivedCombinations: [{ signatureHash: "h1" }],
+        focusedOutfit: null,
+      }),
+      true
+    );
+    assert.equal(
+      canRestoreFocusedArchiveOutfit({
+        routeOutfit: "h1",
+        fullReady: true,
+        archivedCombinations: [],
+        focusedOutfit: { signatureHash: "h1", status: "archived", outfit: null },
+      }),
+      false
+    );
+
+    assert.equal(
+      shouldFlagMobileSysAttention({
+        isTasteCalibrated: true,
+        bakeQueueCount: 0,
+        retagQueueCount: 0,
+        wishlistPreview: false,
+        includeIncomingOrders: true,
+      }),
+      false
+    );
+    assert.equal(
+      shouldFlagMobileSysAttention({
+        isTasteCalibrated: false,
+        bakeQueueCount: 0,
+        retagQueueCount: 0,
+        wishlistPreview: false,
+        includeIncomingOrders: true,
+      }),
+      true
+    );
+    assert.equal(
+      shouldFlagMobileSysAttention({
+        isTasteCalibrated: true,
+        bakeQueueCount: 1,
+        retagQueueCount: 0,
+        wishlistPreview: false,
+        includeIncomingOrders: true,
+      }),
+      true
+    );
+    assert.equal(
+      shouldFlagMobileSysAttention({
+        isTasteCalibrated: true,
+        bakeQueueCount: 0,
+        retagQueueCount: 0,
+        wishlistPreview: false,
+        includeIncomingOrders: false,
+      }),
+      true
     );
   });
 });

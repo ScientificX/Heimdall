@@ -1,6 +1,14 @@
 import type { PublicJobSummary } from "../types";
 import { ACTIVE_JOB_STATUSES } from "./job-status";
 
+/**
+ * @module shared/log-backfill-format
+ * OWNS: Deterministic ticket/banner formatters and status predicates for `logs.backfill` admin jobs.
+ * COLLABORATORS: `./job-status`, `src/app/admin/page.tsx`, `LogViewerPanel`
+ * INVARIANTS & TRAPS: Pure isomorphic TS; relative imports only.
+ * DEBUG TRIAGE: Misleading backfill outcome tone -> `formatLogBackfillJobOutcome()`.
+ */
+
 export type BackfillTicketTone = "done" | "queued" | "warn" | "fault";
 export type BackfillDiagTone = "ok" | "queued" | "warn" | "error";
 

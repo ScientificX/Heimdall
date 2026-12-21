@@ -2,16 +2,17 @@
 
 import { useState } from "react";
 import { HeimdallActionBusy } from "@/components/ui/HeimdallLoader";
-import { useImageLightbox } from "@/components/ui/ImageLightbox";
+import { useImageLightbox } from "@/components/ui/image-lightbox-context";
 import { OutfitRenderActions } from "@/components/today/OutfitRenderActions";
+import { DEFAULT_TRIP_DAYS_DESKTOP, useTripPlanner } from "@/hooks/useTripPlanner";
+import { DAY_MODE_CATALOG } from "@/shared/day-modes";
 import { appendMediaVersion, getDegradedBadgeInfo } from "@/shared/media-url";
+import { buildOutfitEditorialHeadline } from "@/shared/sub-vibes";
 import type {
   DailyForecastSummary,
   DayMode,
   Garment,
   ScoredOutfit,
-  TripCapsulePlan,
-  TripDayRequest,
 } from "@/types";
 
 interface WeekAndTripViewProps {
@@ -33,19 +34,13 @@ interface WeekAndTripViewProps {
   onQueueForBake?: (outfit: ScoredOutfit) => Promise<void>;
 }
 
-const MODE_LABELS: Record<DayMode, string> = {
-  office_smart: "SMART OFFICE",
-  zero_iron_rush: "ZERO-IRON RUSH",
-  sharp_tailoring: "SHARP TAILORING",
-  casual_weekend: "CASUAL WEEKEND",
-  evening_drinks: "EVENING DRINKS",
-};
-
-const DEFAULT_TRIP_DAYS: TripDayRequest[] = [
-  { dayLabel: "DAY 01 // ARRIVAL & CLIENT", mode: "office_smart", tempC: 11, rainRisk: false },
-  { dayLabel: "DAY 02 // BOARDROOM", mode: "sharp_tailoring", tempC: 9, rainRisk: true },
-  { dayLabel: "DAY 03 // EVENING & TRAVEL", mode: "evening_drinks", tempC: 10, rainRisk: false },
-];
+const MODE_LABELS: Record<DayMode, string> = DAY_MODE_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.id] = item.plannerLabel;
+    return acc;
+  },
+  {} as Record<DayMode, string>
+);
 
 export function WeekAndTripView({
   weekPlan,
@@ -63,10 +58,16 @@ export function WeekAndTripView({
 }: WeekAndTripViewProps) {
   const { openLightbox } = useImageLightbox();
   const [subTab, setSubTab] = useState<"week" | "trip">("week");
-  const [tripDays, setTripDays] = useState<TripDayRequest[]>(DEFAULT_TRIP_DAYS);
-  const [tripPlan, setTripPlan] = useState<TripCapsulePlan | null>(null);
-  const [loadingTrip, setLoadingTrip] = useState(false);
-  const [tripError, setTripError] = useState<string | null>(null);
+  const {
+    tripDays,
+    tripPlan,
+    loadingTrip,
+    tripError,
+    solveTrip,
+    addTripDay,
+    removeTripDay,
+    updateTripDay,
+  } = useTripPlanner(DEFAULT_TRIP_DAYS_DESKTOP);
   const [archivingHash, setArchivingHash] = useState<string | null>(null);
   const [regenHash, setRegenHash] = useState<string | null>(null);
   const [deletingHash, setDeletingHash] = useState<string | null>(null);
@@ -94,50 +95,6 @@ export function WeekAndTripView({
     }
   }
 
-  async function solveTrip() {
-    setLoadingTrip(true);
-    setTripError(null);
-    try {
-      const res = await fetch("/api/actions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "pack_trip", days: tripDays }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data?.plan) {
-        setTripError(data?.error || "FAILED TO SOLVE TRIP CAPSULE");
-      } else {
-        setTripPlan(data.plan);
-      }
-    } catch {
-      setTripError("NETWORK ERROR SOLVING TRIP CAPSULE");
-    } finally {
-      setLoadingTrip(false);
-    }
-  }
-
-  function addTripDay() {
-    const nextIdx = tripDays.length + 1;
-    setTripDays((prev) => [
-      ...prev,
-      {
-        dayLabel: `DAY ${String(nextIdx).padStart(2, "0")} // WORKDAY`,
-        mode: "office_smart",
-        tempC: 10,
-        rainRisk: false,
-      },
-    ]);
-  }
-
-  function removeTripDay(idx: number) {
-    if (tripDays.length <= 2) return;
-    setTripDays((prev) => prev.filter((_, i) => i !== idx));
-  }
-
-  function updateTripDay(idx: number, patch: Partial<TripDayRequest>) {
-    setTripDays((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)));
-  }
-
   async function handleArchive(outfit: ScoredOutfit) {
     if (!onArchiveOutfit || archivingHash) return;
     setArchivingHash(outfit.signatureHash);
@@ -148,12 +105,7 @@ export function WeekAndTripView({
     }
   }
 
-  function getOutfitHeadline(outfit: ScoredOutfit): string {
-    const hero = outfit.slots.outerwear || outfit.slots.blazer || outfit.slots.midLayer;
-    if (hero) return `${hero.name} & ${outfit.slots.baseTop.name}`;
-    if (outfit.slots.trousers) return `${outfit.slots.baseTop.name} & ${outfit.slots.trousers.name}`;
-    return `${outfit.slots.baseTop.name} & ${outfit.slots.footwear.name}`;
-  }
+  const getOutfitHeadline = buildOutfitEditorialHeadline;
 
   function resolveEffectiveOutfitLookbook(outfit: ScoredOutfit): ScoredOutfit {
     if (outfit.lookbookImage) return outfit;

@@ -2,6 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { getUsersDb } from "./auth";
 import { getUserDataDir, isMultiUserInitialized } from "./config";
+
+/**
+ * @module lib/core/nightly-scheduler-state
+ * OWNS: Atomic per-tenant nightly pre-render claim/finish state in `users.db:nightly_scheduler_state` + legacy JSON import.
+ * COLLABORATORS: `./auth` (`getUsersDb`), `./config`, consumed by `../jobs/scheduler.ts`
+ * INVARIANTS & TRAPS: Legacy `scheduler_state.json` is imported once and renamed `.migrated`.
+ * DEBUG TRIAGE: Nightly render fires twice or skips tenant -> atomic local-date claim in this module.
+ */
 import type {
   BakeQueuePackSummary,
   DayMode,

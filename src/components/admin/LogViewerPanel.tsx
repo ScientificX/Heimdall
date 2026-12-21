@@ -3,6 +3,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/ui/HeimdallLoader";
 import { useSharedJobsPoller } from "@/hooks/useJobsPoller";
+
+/**
+ * @module components/admin/LogViewerPanel
+ * OWNS: Structured JSONL/OpenSearch log explorer, trace drilldown, sink config probe, and backfill trigger.
+ * COLLABORATORS: `AdminObservabilityPanel`, `/api/logs`, `useSharedJobsPoller`
+ * INVARIANTS & TRAPS: Uses `onBackfillQueued` so parent `/admin` tracks tickets across tab switches.
+ * DEBUG TRIAGE: Trace filter ignored or backfill missing -> `initialTraceId` effect / backfill handler.
+ */
 import {
   type BackfillDiagTone,
   formatLogBackfillJobOutcome,

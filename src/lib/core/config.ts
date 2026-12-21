@@ -2,6 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { getCurrentTenant } from "./tenant-context";
+
+/**
+ * @module lib/core/config
+ * OWNS: Runtime loader/writer for `global_config.json`, per-tenant `config.json`, and `secrets.local.json` (`0600`).
+ * COLLABORATORS: `./config-schemas`, `./tenant-context`
+ * INVARIANTS & TRAPS: `getDataDir()` and `getUserSecretsPath()` fail closed outside `runWithTenant()` unless given an explicit slug.
+ * DEBUG TRIAGE: Stale config after `/admin` edit -> mtime-keyed cache in `loadGlobalConfig()` / `loadConfig()`.
+ */
 import type {
   AntigravityPromptSecurityConfig,
   AppConfig,

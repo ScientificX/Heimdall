@@ -5,6 +5,14 @@ import { HeimdallActionBusy, HeimdallModuleLoader } from "@/components/ui/Heimda
 import { useJobsPoller, useSharedJobsPoller } from "@/hooks/useJobsPoller";
 import type { JobPoolStats, JobStatus, PublicJobSummary } from "@/types";
 
+/**
+ * @module components/admin/AdminJobQueuePanel
+ * OWNS: Admin Tab `04` unified SQLite job queue monitor (pool utilization, tenant filters, retry/resume/cancel).
+ * COLLABORATORS: `src/app/admin/page.tsx`, `@/hooks/useJobsPoller`, `/api/jobs`
+ * INVARIANTS & TRAPS: Reuses parent `JobsPollerProvider` when mounted inside `/admin`; calls `onInspectTrace` to jump to logs.
+ * DEBUG TRIAGE: Stale pool counts or dead retry button -> `useSharedJobsPoller` / action handler.
+ */
+
 type StatusFilter = "all" | "active" | "failed" | "paused" | "completed";
 
 interface AdminJobQueuePanelProps {

@@ -7,7 +7,7 @@ import { DEFAULT_GLOBAL_CONFIG, saveGlobalConfig } from "@/lib/core/config";
 import { closeAllTenantDbs } from "@/lib/db";
 import { closeJobQueue, shutdownJobScheduler } from "@/lib/jobs/queue";
 import { resetMediaStoreForTests } from "@/lib/core/media-store";
-import { shutdownNightlyScheduler } from "@/lib/scheduler";
+import { shutdownNightlyScheduler } from "@/lib/jobs/scheduler";
 import type { GlobalConfig } from "@/types";
 
 const MANAGED_ENV_KEYS = [

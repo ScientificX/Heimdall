@@ -34,7 +34,7 @@ import {
   runDueNightlyPreRenders,
   runNightlyPreRenderForCurrentTenant,
   shutdownNightlyScheduler,
-} from "@/lib/scheduler";
+} from "@/lib/jobs/scheduler";
 import type { AppConfig, AuthUser, GlobalConfig } from "@/types";
 
 function dailyWeatherPayload(): {

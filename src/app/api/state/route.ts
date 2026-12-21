@@ -55,7 +55,7 @@ import { getFiveDayCommuteForecast } from "@/lib/styling/weather";
 import {
   ensureNightlySchedulerStarted,
   getNightlySchedulerStatus,
-} from "@/lib/scheduler";
+} from "@/lib/jobs/scheduler";
 import {
   getGlobalMap,
   getOrComputeCached,

@@ -14,6 +14,7 @@ import { AdminJobQueuePanel } from "@/components/admin/AdminJobQueuePanel";
 import { LogViewerPanel } from "@/components/admin/LogViewerPanel";
 import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
 import { useCompletionTickets } from "@/hooks/useCompletionTickets";
+import { MODEL_PRESETS, VLM_MODEL_PRESETS } from "@/shared/presets";
 import {
   formatLogBackfillJobOutcome,
   formatLogBackfillQueuedNotice,
@@ -95,20 +96,6 @@ interface GatewayProbeResult {
 }
 
 type AdminTab = "users" | "gateway" | "observability" | "jobs";
-
-const MODEL_PRESETS = [
-  "gemini-3.1-flash-image",
-  "gemini-3-pro-image-preview",
-  "gemini-2.5-flash-image",
-  "gemini-3.1-flash-image-preview",
-];
-
-const VLM_MODEL_PRESETS = [
-  "gemini-3-flash",
-  "gemini-3.8-flash-tiered",
-  "gemini-3.5-flash-lite",
-  "gemini-2.5-flash",
-];
 
 function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

@@ -11,6 +11,7 @@ import {
 } from "../db";
 import { normalizeBatchWithWorker, type WorkerNormalizedItem } from "./client";
 import { getEnrichmentRetagSeam } from "./retag-seam";
+import { getEnrichmentJob, listEnrichmentJobs } from "./staging";
 import { tagContactSheetDetailed, tagSingleGarment, type VlmGarmentTag } from "./tagger";
 import {
   getJobsDb,
@@ -555,7 +556,6 @@ export async function enqueueScopedRetagItems(opts: {
         });
       }
     }
-    const { listEnrichmentJobs } = getEnrichmentRetagSeam();
     for (const job of listEnrichmentJobs()) {
       if (job.status === "committed") continue;
       for (const it of job.items) {
@@ -591,7 +591,6 @@ export async function enqueueScopedRetagItems(opts: {
       });
     }
     if (opts.jobId) {
-      const { getEnrichmentJob } = getEnrichmentRetagSeam();
       const job = getEnrichmentJob(opts.jobId);
       if (job && job.status !== "committed") {
         const wanted = opts.itemIds?.length ? new Set(opts.itemIds) : null;
@@ -719,7 +718,6 @@ export async function handleRetagBatchJob(ctx: JobHandlerContext): Promise<JobSt
     }
 
     // Prune stale committed garments or missing/committed enrichment batches ([H-08])
-    const { getEnrichmentJob } = getEnrichmentRetagSeam();
     const staleIds: string[] = [];
     const batchCache = new Map<string, ReturnType<typeof getEnrichmentJob>>();
     const liveRemaining: VisionRetagQueueItem[] = [];

@@ -1,11 +1,31 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { builtinModules } from "node:module";
 import path from "node:path";
 import { describe, it } from "node:test";
 import ts from "typescript";
-import { REPO_ROOT } from "@/../tests/helpers/paths";
+import { REPO_ROOT } from "../helpers/paths";
 
 const SRC_ROOT = path.join(REPO_ROOT, "src");
+const NODE_BUILTINS = new Set(
+  builtinModules.flatMap((m) => [m, m.replace(/^node:/, "")])
+);
+
+function isNodeBuiltin(specifier: string): boolean {
+  return specifier.startsWith("node:") || NODE_BUILTINS.has(specifier);
+}
+
+function isNextImport(specifier: string): boolean {
+  return specifier === "next" || specifier.startsWith("next/");
+}
+
+function isReactImport(specifier: string): boolean {
+  return (
+    specifier === "react" ||
+    specifier.startsWith("react/") ||
+    specifier.startsWith("react-dom")
+  );
+}
 
 type Zone = "types" | "shared" | "lib" | "components" | "hooks" | "app" | "root";
 
@@ -40,7 +60,11 @@ interface ImportRef {
   dynamic: boolean;
 }
 
-function parseFile(file: string): { imports: ImportRef[]; useClient: boolean } {
+function parseFile(file: string): {
+  imports: ImportRef[];
+  nonTypeStatements: number[];
+  useClient: boolean;
+} {
   const text = fs.readFileSync(file, "utf8");
   const sf = ts.createSourceFile(
     file,
@@ -50,9 +74,19 @@ function parseFile(file: string): { imports: ImportRef[]; useClient: boolean } {
     file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   );
   const imports: ImportRef[] = [];
+  const nonTypeStatements: number[] = [];
   const lineOf = (node: ts.Node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
 
   for (const stmt of sf.statements) {
+    const isAllowedTypeStmt =
+      ts.isInterfaceDeclaration(stmt) ||
+      ts.isTypeAliasDeclaration(stmt) ||
+      (ts.isImportDeclaration(stmt) && Boolean(stmt.importClause?.isTypeOnly)) ||
+      (ts.isExportDeclaration(stmt) && stmt.isTypeOnly);
+    if (!isAllowedTypeStmt) {
+      nonTypeStatements.push(lineOf(stmt));
+    }
+
     if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
       imports.push({
         specifier: stmt.moduleSpecifier.text,
@@ -87,6 +121,30 @@ function parseFile(file: string): { imports: ImportRef[]; useClient: boolean } {
         typeOnly: false,
         dynamic: true,
       });
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "require" &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      imports.push({
+        specifier: node.arguments[0].text,
+        line: lineOf(node),
+        typeOnly: false,
+        dynamic: true,
+      });
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      imports.push({
+        specifier: node.argument.literal.text,
+        line: lineOf(node),
+        typeOnly: true,
+        dynamic: false,
+      });
     }
     ts.forEachChild(node, visit);
   };
@@ -99,7 +157,7 @@ function parseFile(file: string): { imports: ImportRef[]; useClient: boolean } {
     ts.isStringLiteral(first.expression) &&
     first.expression.text === "use client";
 
-  return { imports, useClient };
+  return { imports, nonTypeStatements, useClient };
 }
 
 function resolveLocal(fromFile: string, specifier: string): string | null {
@@ -131,7 +189,17 @@ describe("architecture boundaries", () => {
 
     for (const file of files) {
       const zone = zoneOf(file);
-      const { imports, useClient } = parsed.get(file)!;
+      const { imports, nonTypeStatements, useClient } = parsed.get(file)!;
+
+      if ((zone === "lib" || zone === "components") && rel(file).split("/").length < 4) {
+        violations.push(`${rel(file)}: loose depth-1 file not allowed in src/${zone} (place inside a domain subfolder)`);
+      }
+
+      if (zone === "types" && nonTypeStatements.length > 0) {
+        violations.push(
+          `${rel(file)}: non-type statement(s) at line(s) ${nonTypeStatements.join(", ")} (src/types must be type-only)`
+        );
+      }
 
       if (useClient && zone !== "components" && zone !== "hooks" && zone !== "app") {
         violations.push(`${rel(file)}: "use client" not allowed in zone ${zone}`);
@@ -146,21 +214,23 @@ describe("architecture boundaries", () => {
           if (!ref.typeOnly) {
             violations.push(`${location}: src/types must be type-only (use import type)`);
           }
-          if (!targetZone || targetZone !== "types") {
+          if (isNodeBuiltin(ref.specifier) || isNextImport(ref.specifier) || isReactImport(ref.specifier)) {
+            violations.push(`${location}: src/types may not import node/next/react modules`);
+          } else if (!targetZone || targetZone !== "types") {
             violations.push(`${location}: src/types may only import src/types`);
           }
         }
 
         if (zone === "shared") {
-          if (ref.specifier.startsWith("node:") || ref.specifier === "react" || ref.specifier.startsWith("react/") || ref.specifier.startsWith("react-dom")) {
-            violations.push(`${location}: src/shared may not import node: or react`);
+          if (isNodeBuiltin(ref.specifier) || isReactImport(ref.specifier) || isNextImport(ref.specifier)) {
+            violations.push(`${location}: src/shared may not import node built-ins, react, or next`);
           } else if (!targetZone || (targetZone !== "types" && targetZone !== "shared")) {
             violations.push(`${location}: src/shared may only import src/types and src/shared`);
           }
         }
 
         if (zone === "lib") {
-          if (ref.specifier === "react" || ref.specifier.startsWith("react/") || ref.specifier.startsWith("react-dom")) {
+          if (isReactImport(ref.specifier)) {
             violations.push(`${location}: src/lib may not import react${ref.typeOnly ? " (even type-only)" : ""}`);
           } else if (targetZone && targetZone !== "types" && targetZone !== "shared" && targetZone !== "lib") {
             violations.push(`${location}: src/lib may only import types/shared/lib, not ${targetZone}`);
@@ -185,14 +255,13 @@ describe("architecture boundaries", () => {
     assert.deepEqual(violations, [], `architecture boundary violations:\n${violations.join("\n")}`);
   });
 
-  it("keeps the src/lib import graph acyclic (including dynamic imports)", () => {
-    const libFiles = files.filter((file) => zoneOf(file) === "lib");
+  it("keeps the src/ import graph acyclic across all zones (including dynamic imports and require)", () => {
     const graph = new Map<string, string[]>();
-    for (const file of libFiles) {
+    for (const file of files) {
       const deps: string[] = [];
       for (const ref of parsed.get(file)!.imports) {
         const target = resolveLocal(file, ref.specifier);
-        if (target && zoneOf(target) === "lib") deps.push(target);
+        if (target && fs.existsSync(target)) deps.push(target);
       }
       graph.set(file, deps);
     }
@@ -213,8 +282,8 @@ describe("architecture boundaries", () => {
       stack.pop();
       state.set(node, "done");
     };
-    for (const file of libFiles) if (!state.has(file)) dfs(file);
+    for (const file of files) if (!state.has(file)) dfs(file);
 
-    assert.deepEqual(cycles, [], `cyclic src/lib imports:\n${cycles.map((c) => c.join(" -> ")).join("\n")}`);
+    assert.deepEqual(cycles, [], `cyclic src/ imports:\n${cycles.map((c) => c.join(" -> ")).join("\n")}`);
   });
 });

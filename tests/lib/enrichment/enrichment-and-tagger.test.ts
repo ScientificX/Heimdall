@@ -63,6 +63,11 @@ import {
   promoteCommittedRetagItems,
   removeRetagQueueItems,
 } from "@/lib/enrichment/retag-queue";
+import {
+  getEnrichmentJob as getEnrichmentJobFromStaging,
+  listEnrichmentJobs as listEnrichmentJobsFromStaging,
+} from "@/lib/enrichment/staging";
+import { getEnrichmentRetagSeam } from "@/lib/enrichment/retag-seam";
 import { runWithTenant } from "@/lib/core/tenant-context";
 import type { AuthUser } from "@/types";
 
@@ -948,6 +953,19 @@ describe("enrichment-client, garment-tagger, enrichment-jobs, and retag-queue", 
       });
       assert.equal(poisonRun.queue.items.some((x) => x.jobId === "enrjob_evicted_99"), false);
       closeTenantDb(bossDir);
+    });
+  });
+
+  it("persists retag-seam on globalThis and serves staging reads directly", () => {
+    const registered = (globalThis as Record<string, unknown>).__heimdallEnrichmentRetagSeam as
+      | { retagEnrichmentJobItems?: unknown }
+      | undefined;
+    assert.ok(registered && typeof registered.retagEnrichmentJobItems === "function");
+    assert.equal(getEnrichmentRetagSeam().retagEnrichmentJobItems, retagEnrichmentJobItems);
+
+    runWithTenant(admin, () => {
+      assert.deepEqual(listEnrichmentJobsFromStaging(), []);
+      assert.equal(getEnrichmentJobFromStaging("enrjob_missing_01"), null);
     });
   });
 });

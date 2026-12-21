@@ -6,7 +6,7 @@ export async function register() {
   ) {
     const { ensureJobSystemReady } = await import("@/lib/jobs/bootstrap");
     ensureJobSystemReady();
-    const { ensureNightlySchedulerStarted } = await import("@/lib/scheduler");
+    const { ensureNightlySchedulerStarted } = await import("@/lib/jobs/scheduler");
     ensureNightlySchedulerStarted();
   }
 }

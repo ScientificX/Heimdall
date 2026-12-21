@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArchivedQueuePanel } from "@/components/queues/ArchivedQueuePanel";
 import { HeimdallActionBusy } from "@/components/ui/HeimdallLoader";
+import { MODEL_PRESETS } from "@/shared/presets";
 import {
   bucketToCalibrationLane,
   CALIBRATION_LANE_META,
@@ -130,13 +131,6 @@ function buildFlagDescriptions(cityShort: string): {
     },
   ];
 }
-
-const MODEL_PRESETS = [
-  "gemini-3.1-flash-image",
-  "gemini-3-pro-image-preview",
-  "gemini-2.5-flash-image",
-  "gemini-3.1-flash-image-preview",
-];
 
 const LOCATION_PRESETS = [
   { id: "dublin", city: "Dublin, Ireland", lat: 53.3498, lon: -6.2603, timezone: "Europe/Dublin" },

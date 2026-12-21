@@ -23,6 +23,7 @@
 export {
   closeAllTenantDbs,
   closeTenantDb,
+  getCalibrationRevision,
   getDb,
   getDbRevision,
   invalidateDbCache,

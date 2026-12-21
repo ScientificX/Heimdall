@@ -77,12 +77,15 @@ export function getTenantContext(): TenantDbContext {
     dataDir,
     db,
     revision: nextTenantRevision(),
+    calibrationRevision: 0,
     lastSeedMtimeMs: 0,
+    lastSeedStatCheckMs: 0,
     lastTimerCheckMs: 0,
     garmentsCache: null,
     lookbooksCache: null,
     affinityCache: null,
     archivedCache: null,
+    archivedFilterCache: null,
   };
   pool.set(dataDir, ctx);
   migrateLegacyBakeQueueIfNeeded(db, dataDir);
@@ -94,6 +97,10 @@ export function getTenantContext(): TenantDbContext {
 
 export function getDbRevision(): number {
   return getTenantContext().revision;
+}
+
+export function getCalibrationRevision(): number {
+  return getTenantContext().calibrationRevision;
 }
 
 export function invalidateDbCache(): void {

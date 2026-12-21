@@ -469,17 +469,9 @@ async function main() {
     // -------------------------------------------------------------------------
     // Test 5: Ingestion hardening rejects symlinks, non-images, and bad hashes
     // -------------------------------------------------------------------------
-    fs.writeFileSync(
-      path.join(systemDir, "global_config.json"),
-      JSON.stringify(
-        {
-          ...cfgMod.DEFAULT_GLOBAL_CONFIG,
-          mediaStore: { ...cfgMod.DEFAULT_GLOBAL_CONFIG.mediaStore, driver: "local" },
-        },
-        null,
-        2
-      )
-    );
+    cfgMod.saveGlobalConfig({
+      mediaStore: { ...cfgMod.DEFAULT_GLOBAL_CONFIG.mediaStore, driver: "local" },
+    });
     await tenantMod.runWithTenant(magioTenant, async () => {
       const fakeSecrets = path.join(tenantDir, "secrets.local.json");
       fs.writeFileSync(fakeSecrets, JSON.stringify({ geminiApiKey: "secret-should-not-ingest" }).repeat(250));

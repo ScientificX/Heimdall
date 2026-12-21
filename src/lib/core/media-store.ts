@@ -21,6 +21,7 @@ import {
 import {
   getMediaCacheRootDir,
   getR2Credentials,
+  getR2SecretSig,
   getUserDataDir,
   loadGlobalConfig,
   validateUserSlug,
@@ -821,11 +822,7 @@ export function getMediaStore(): MediaStore {
     );
   }
   const r2Prefix = globalCfg.mediaStore.r2Prefix || "live";
-  const secretSig = crypto
-    .createHash("sha256")
-    .update(creds.secretAccessKey)
-    .digest("hex")
-    .slice(0, 12);
+  const secretSig = getR2SecretSig(creds.secretAccessKey);
   const cacheKey = `r2:${creds.bucket}:${r2Prefix}:${creds.region}:${creds.endpoint}:${creds.accessKeyId}:${secretSig}:${globalCfg.mediaStore.ramCacheMaxMb}`;
   const existing = g[STORE_SINGLETON_GLOBAL];
   if (existing && existing.key === cacheKey) return existing.store;

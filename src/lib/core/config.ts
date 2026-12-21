@@ -2,6 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { getCurrentTenant } from "./tenant-context";
+import {
+  computeShortSecretSig,
+  isFilePresentCached,
+  isWithinStatTtl,
+  nowMonotonicMs,
+  readJsonSecretsCached,
+  statMtimeOrNull,
+  writeJsonSecretsCached,
+} from "./stat-cache";
 
 /**
  * @module lib/core/config
@@ -63,7 +72,7 @@ export function getUserDataDir(slug: string): string {
 }
 
 export function isMultiUserInitialized(): boolean {
-  return fs.existsSync(path.join(getSystemDir(), "users.db"));
+  return isFilePresentCached(path.join(getSystemDir(), "users.db"));
 }
 
 /**
@@ -109,10 +118,23 @@ export {
 const CONFIG_CACHE_GLOBAL = "__heimdallConfigCache";
 const GLOBAL_CONFIG_CACHE_GLOBAL = "__heimdallGlobalConfigCache";
 
-function getConfigCacheMap(): Map<string, { cfg: AppConfig; mtimeMs: number }> {
+interface ConfigCacheEntry {
+  cfg: AppConfig;
+  mtimeMs: number;
+  checkedAtMs: number;
+}
+
+interface GlobalConfigCacheEntry {
+  path: string;
+  mtimeMs: number | null;
+  checkedAtMs: number;
+  cfg: GlobalConfig;
+}
+
+function getConfigCacheMap(): Map<string, ConfigCacheEntry> {
   const g = globalThis as unknown as Record<
     string,
-    Map<string, { cfg: AppConfig; mtimeMs: number }> | undefined
+    Map<string, ConfigCacheEntry> | undefined
   >;
   if (!g[CONFIG_CACHE_GLOBAL]) {
     g[CONFIG_CACHE_GLOBAL] = new Map();
@@ -126,18 +148,26 @@ export function getGlobalConfigPath(): string {
 
 export function loadGlobalConfig(): GlobalConfig {
   const cfgPath = getGlobalConfigPath();
-  const g = globalThis as unknown as Record<
-    string,
-    { path: string; mtimeMs: number; cfg: GlobalConfig } | undefined
-  >;
+  const g = globalThis as unknown as Record<string, GlobalConfigCacheEntry | undefined>;
+  const cached = g[GLOBAL_CONFIG_CACHE_GLOBAL];
+  const now = nowMonotonicMs();
+  if (cached && cached.path === cfgPath && isWithinStatTtl(cached.checkedAtMs, undefined, now)) {
+    return cached.cfg;
+  }
   try {
-    if (!fs.existsSync(cfgPath)) {
-      return DEFAULT_GLOBAL_CONFIG;
-    }
-    const stat = fs.statSync(cfgPath);
-    const cached = g[GLOBAL_CONFIG_CACHE_GLOBAL];
-    if (cached && cached.path === cfgPath && cached.mtimeMs === stat.mtimeMs) {
+    const mtimeMs = statMtimeOrNull(cfgPath);
+    if (cached && cached.path === cfgPath && cached.mtimeMs === mtimeMs) {
+      cached.checkedAtMs = now;
       return cached.cfg;
+    }
+    if (mtimeMs === null) {
+      g[GLOBAL_CONFIG_CACHE_GLOBAL] = {
+        path: cfgPath,
+        mtimeMs: null,
+        checkedAtMs: now,
+        cfg: DEFAULT_GLOBAL_CONFIG,
+      };
+      return DEFAULT_GLOBAL_CONFIG;
     }
     const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
     const parsed = GlobalConfigSchema.parse({
@@ -169,7 +199,7 @@ export function loadGlobalConfig(): GlobalConfig {
         },
       },
     });
-    g[GLOBAL_CONFIG_CACHE_GLOBAL] = { path: cfgPath, mtimeMs: stat.mtimeMs, cfg: parsed };
+    g[GLOBAL_CONFIG_CACHE_GLOBAL] = { path: cfgPath, mtimeMs, checkedAtMs: now, cfg: parsed };
     return parsed;
   } catch {
     return DEFAULT_GLOBAL_CONFIG;
@@ -210,13 +240,11 @@ export function saveGlobalConfig(partial: Partial<GlobalConfig>): GlobalConfig {
   const cfgPath = getGlobalConfigPath();
   fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
   fs.writeFileSync(cfgPath, JSON.stringify(merged, null, 2), "utf8");
-  const g = globalThis as unknown as Record<
-    string,
-    { path: string; mtimeMs: number; cfg: GlobalConfig } | undefined
-  >;
+  const g = globalThis as unknown as Record<string, GlobalConfigCacheEntry | undefined>;
   g[GLOBAL_CONFIG_CACHE_GLOBAL] = {
     path: cfgPath,
-    mtimeMs: fs.statSync(cfgPath).mtimeMs,
+    mtimeMs: statMtimeOrNull(cfgPath),
+    checkedAtMs: nowMonotonicMs(),
     cfg: merged,
   };
   return merged;
@@ -248,17 +276,22 @@ export function getSecretsPath(tenantSlug?: string): string {
 export function loadConfig(tenantSlug?: string): AppConfig {
   const cfgPath = getConfigPath(tenantSlug);
   const cache = getConfigCacheMap();
+  const hit = cache.get(cfgPath);
+  const now = nowMonotonicMs();
+  if (hit && isWithinStatTtl(hit.checkedAtMs, undefined, now)) {
+    return hit.cfg;
+  }
   try {
-    if (!fs.existsSync(cfgPath)) {
+    const mtimeMs = statMtimeOrNull(cfgPath);
+    if (mtimeMs === null) {
       fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
       fs.writeFileSync(cfgPath, JSON.stringify(DEFAULT_CONFIG, null, 2), "utf8");
-      const stat = fs.statSync(cfgPath);
-      cache.set(cfgPath, { cfg: DEFAULT_CONFIG, mtimeMs: stat.mtimeMs });
+      const createdMtime = statMtimeOrNull(cfgPath) ?? Date.now();
+      cache.set(cfgPath, { cfg: DEFAULT_CONFIG, mtimeMs: createdMtime, checkedAtMs: now });
       return DEFAULT_CONFIG;
     }
-    const stat = fs.statSync(cfgPath);
-    const hit = cache.get(cfgPath);
-    if (hit && hit.mtimeMs === stat.mtimeMs) {
+    if (hit && hit.mtimeMs === mtimeMs) {
+      hit.checkedAtMs = now;
       return hit.cfg;
     }
     const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
@@ -288,7 +321,7 @@ export function loadConfig(tenantSlug?: string): AppConfig {
       },
       tasteProfile: mergeTasteProfile(DEFAULT_CONFIG.tasteProfile, raw.tasteProfile),
     });
-    cache.set(cfgPath, { cfg: parsed, mtimeMs: stat.mtimeMs });
+    cache.set(cfgPath, { cfg: parsed, mtimeMs, checkedAtMs: now });
     return parsed;
   } catch {
     return DEFAULT_CONFIG;
@@ -328,33 +361,18 @@ export function saveConfig(partial: Partial<AppConfig>, tenantSlug?: string): Ap
   fs.writeFileSync(cfgPath, JSON.stringify(merged, null, 2), "utf8");
   getConfigCacheMap().set(cfgPath, {
     cfg: merged,
-    mtimeMs: fs.statSync(cfgPath).mtimeMs,
+    mtimeMs: statMtimeOrNull(cfgPath) ?? Date.now(),
+    checkedAtMs: nowMonotonicMs(),
   });
   return merged;
 }
 
 function readJsonSecretsAt(secPath: string): Record<string, string> {
-  try {
-    if (fs.existsSync(secPath)) {
-      const raw = JSON.parse(fs.readFileSync(secPath, "utf8"));
-      if (raw && typeof raw === "object") {
-        return raw as Record<string, string>;
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return {};
+  return { ...readJsonSecretsCached(secPath).data };
 }
 
 function writeJsonSecretsAt(secPath: string, next: Record<string, string>): void {
-  fs.mkdirSync(path.dirname(secPath), { recursive: true });
-  fs.writeFileSync(secPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
-  try {
-    fs.chmodSync(secPath, 0o600);
-  } catch {
-    // ignore chmod failure on non-posix fs
-  }
+  writeJsonSecretsCached(secPath, next);
 }
 
 export function getSystemSecrets(): Record<string, string> {
@@ -522,6 +540,16 @@ export function getR2Credentials(): R2Credentials | null {
     return null;
   }
   return { accessKeyId, secretAccessKey, endpoint, bucket, region };
+}
+
+export function getR2SecretSig(secretAccessKey: string): string {
+  const entry = readJsonSecretsCached(getSystemSecretsPath());
+  const cachedKey =
+    typeof entry.data.r2SecretAccessKey === "string" ? entry.data.r2SecretAccessKey.trim() : "";
+  if (secretAccessKey === cachedKey && entry.r2SecretKeySig) {
+    return entry.r2SecretKeySig;
+  }
+  return computeShortSecretSig(secretAccessKey);
 }
 
 export function resolveUserProfileRefRelPath(cfg: AppConfig): string {

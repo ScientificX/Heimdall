@@ -1,3 +1,4 @@
+import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { validateInjectionPattern } from "@/lib/antigravity/security";
 import { getAntigravityBridgeStatus } from "@/lib/antigravity/bridge";
@@ -18,6 +19,7 @@ import { getBakeQueue } from "@/lib/lookbook/bake-queue";
 import {
   DEFAULT_ANTIGRAVITY_SECURITY,
   getSystemSecrets,
+  getUserDataDir,
   getUserSecrets,
   hasOpenSearchSecret,
   loadConfig,
@@ -25,12 +27,49 @@ import {
   saveGlobalConfig,
   saveSystemSecretField,
 } from "@/lib/core/config";
-import { getAllGarments, getAllLookbooks } from "@/lib/db";
+import { nowMonotonicMs, statMtimeOrNull } from "@/lib/core/stat-cache";
+import { getGarmentCount, getLookbookCount } from "@/lib/db";
 import { logInfo } from "@/lib/observability/logger";
 import { probeImageGateway } from "@/lib/lookbook/generator";
 import { getMediaStore, resetMediaStoreForTests } from "@/lib/core/media-store";
 import { getOpenSearchSinkStats } from "@/lib/observability/opensearch-sink";
 import { runWithTenant } from "@/lib/core/tenant-context";
+
+const TENANT_STORAGE_CACHE_GLOBAL = "__heimdallTenantStorageCache";
+const TENANT_STORAGE_TTL_MS = 60_000;
+
+interface TenantStorageCacheEntry {
+  stats: { dirBytes: number; wardrobeDbExists: boolean };
+  checkedAtMs: number;
+}
+
+function getCachedTenantStorageStats(slug: string): {
+  dirBytes: number;
+  wardrobeDbExists: boolean;
+} {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, TenantStorageCacheEntry> | undefined
+  >;
+  if (!g[TENANT_STORAGE_CACHE_GLOBAL]) {
+    g[TENANT_STORAGE_CACHE_GLOBAL] = new Map();
+  }
+  const cache = g[TENANT_STORAGE_CACHE_GLOBAL]!;
+  const userDir = getUserDataDir(slug);
+  const now = nowMonotonicMs();
+  const hit = cache.get(userDir);
+  if (hit && now - hit.checkedAtMs < TENANT_STORAGE_TTL_MS) {
+    if (hit.stats.wardrobeDbExists) {
+      return hit.stats;
+    }
+    if (statMtimeOrNull(path.join(userDir, "wardrobe.db")) === null) {
+      return hit.stats;
+    }
+  }
+  const stats = getTenantStorageStats(slug);
+  cache.set(userDir, { stats, checkedAtMs: now });
+  return stats;
+}
 
 export async function GET(req: NextRequest) {
   const auth = requireAdminUser(req);
@@ -39,15 +78,15 @@ export async function GET(req: NextRequest) {
   return runWithTenant(auth.user, async () => {
     const users = listAllUsers().map((u) => {
       const usage = getTodayRenderUsage(u.id);
-      const storage = getTenantStorageStats(u.slug);
+      const storage = getCachedTenantStorageStats(u.slug);
       const userCfg = loadConfig(u.slug);
       const userSec = getUserSecrets(u.slug);
       let garmentsCount = 0;
       let lookbooksCount = 0;
       if (storage.wardrobeDbExists) {
         const counts = runWithTenant(u, () => ({
-          garmentsCount: getAllGarments().length,
-          lookbooksCount: getAllLookbooks().length,
+          garmentsCount: getGarmentCount(),
+          lookbooksCount: getLookbookCount(),
         }));
         garmentsCount = counts.garmentsCount;
         lookbooksCount = counts.lookbooksCount;

@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -12,7 +13,7 @@ import {
   stubFetch,
   type TestWorkspace,
 } from "@/../tests/helpers/env";
-import { makeMinimalPng, makeValidPng } from "@/../tests/helpers/fixtures";
+import { makeGarment, makeMinimalPng, makeValidPng } from "@/../tests/helpers/fixtures";
 import { GET as adminGET, POST as adminPOST } from "@/app/api/admin/route";
 import { POST as changePwPOST } from "@/app/api/auth/change-password/route";
 import { GET as inviteInfoGET } from "@/app/api/auth/invite-info/route";
@@ -23,7 +24,15 @@ import { POST as redeemPOST } from "@/app/api/auth/redeem-invite/route";
 import { GET as logsGET, POST as logsPOST } from "@/app/api/logs/route";
 import { GET as mediaGET } from "@/app/api/media/[...slug]/route";
 import { buildCurrentUserPayload, createInvite, createSession, createUser } from "@/lib/core/auth";
-import { DEFAULT_GLOBAL_CONFIG, isMultiUserInitialized, loadGlobalConfig, saveGlobalConfig } from "@/lib/core/config";
+import {
+  DEFAULT_GLOBAL_CONFIG,
+  getUserDataDir,
+  isMultiUserInitialized,
+  loadGlobalConfig,
+  saveGlobalConfig,
+} from "@/lib/core/config";
+import { closeAllTenantDbs, insertGarmentsBatch, saveLookbookEntry } from "@/lib/db";
+import { getTenantDbPool } from "@/lib/db/context";
 import { getJobsDb, listJobs, unregisterJobHandler, waitForJob } from "@/lib/jobs/queue";
 import { ensureJobSystemReady } from "@/lib/jobs/bootstrap";
 import { logInfo } from "@/lib/observability/logger";
@@ -430,6 +439,85 @@ describe("API routes: auth, admin, media, and logs", () => {
       (await adminPOST(makeJsonRequest("/api/admin", { action: "bogus" }, { cookie: bossCookie }))).status,
       400
     );
+  });
+
+  it("uses SQLite COUNT(*) without warming caches and caches tenant storage stats in GET /api/admin", async () => {
+    const charlie = createUser({
+      slug: "charlie",
+      displayName: "Charlie",
+      password: "CharliePassword!2026",
+      role: "member",
+      dailyRenderQuota: 5,
+    });
+
+    runWithTenant(alice, () => {
+      insertGarmentsBatch([
+        makeGarment({ id: "adm_g1", category: "shirt" }),
+        makeGarment({ id: "adm_g2", category: "trousers" }),
+      ]);
+      saveLookbookEntry({
+        id: "adm_lb1",
+        signatureHash: "adm_hash_1",
+        semanticKey: "adm_sem_1",
+        filePath: "/api/media/lookbooks/adm_lb1.png",
+        title: "Admin Look",
+        garmentIds: ["adm_g1", "adm_g2"],
+        createdAt: "2026-12-21T10:00:00.000Z",
+        renderMeta: null,
+      });
+    });
+
+    // Drop pooled tenant DBs so alice opens completely cold during GET /api/admin
+    closeAllTenantDbs();
+    const g = globalThis as Record<string, unknown>;
+    (g.__heimdallTenantStorageCache as Map<string, unknown> | undefined)?.clear();
+
+    const firstRes = await adminGET(makeRequest("/api/admin", { cookie: bossCookie }));
+    assert.equal(firstRes.status, 200);
+    const firstBody = await firstRes.json();
+    const aliceRow1 = firstBody.users.find((u: { slug: string }) => u.slug === "alice");
+    const charlieRow1 = firstBody.users.find((u: { slug: string }) => u.slug === "charlie");
+    assert.ok(aliceRow1 && charlieRow1);
+    assert.equal(aliceRow1.garmentsCount, 2);
+    assert.equal(aliceRow1.lookbooksCount, 1);
+    assert.ok(aliceRow1.dirBytes > 0);
+    assert.equal(charlieRow1.garmentsCount, 0);
+
+    const aliceDir = path.resolve(getUserDataDir("alice"));
+    const aliceCtx = getTenantDbPool().get(aliceDir);
+    assert.ok(aliceCtx);
+    assert.equal(aliceCtx!.garmentsCache, null);
+    assert.equal(aliceCtx!.lookbooksCache, null);
+
+    // Storage cache stores entries keyed by getUserDataDir(slug) for 60s
+    const storageCache = g.__heimdallTenantStorageCache as Map<
+      string,
+      { stats: { dirBytes: number; wardrobeDbExists: boolean }; checkedAtMs: number }
+    >;
+    assert.ok(storageCache instanceof Map);
+    assert.equal(storageCache.get(aliceDir)?.stats.dirBytes, aliceRow1.dirBytes);
+
+    const extraFile = path.join(aliceDir, "extra.bin");
+    fs.writeFileSync(extraFile, Buffer.alloc(4096, 1));
+
+    const secondRes = await adminGET(makeRequest("/api/admin", { cookie: bossCookie }));
+    assert.equal(secondRes.status, 200);
+    const secondBody = await secondRes.json();
+    const aliceRow2 = secondBody.users.find((u: { slug: string }) => u.slug === "alice");
+    assert.equal(aliceRow2.dirBytes, aliceRow1.dirBytes);
+
+    // Tenants previously lacking wardrobe.db re-check and refresh once it appears
+    const charlieDir = path.resolve(getUserDataDir("charlie"));
+    assert.equal(storageCache.get(charlieDir)?.stats.wardrobeDbExists, false);
+    runWithTenant(charlie, () => {
+      insertGarmentsBatch([makeGarment({ id: "charlie_g1", category: "shirt" })]);
+    });
+    const thirdRes = await adminGET(makeRequest("/api/admin", { cookie: bossCookie }));
+    assert.equal(thirdRes.status, 200);
+    const thirdBody = await thirdRes.json();
+    const charlieRow3 = thirdBody.users.find((u: { slug: string }) => u.slug === "charlie");
+    assert.equal(charlieRow3.garmentsCount, 1);
+    assert.equal(storageCache.get(charlieDir)?.stats.wardrobeDbExists, true);
   });
 
   it("streams tenant-scoped media with private security headers, ETag 304, and allowlist enforcement", async () => {

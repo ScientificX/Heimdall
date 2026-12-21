@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getUserDataDir, validateUserSlug } from "../../core/config";
+import { nowMonotonicMs, statMtimeOrNull } from "../../core/stat-cache";
 import { logError } from "../../observability/logger";
 import type { LookbookRenderMeta } from "../../../types";
 import {
@@ -58,7 +59,7 @@ function syncLookbooksToSeedCatalog(
   opts: { upsert?: LookbookEntry[]; removeIds?: Set<string> }
 ): void {
   const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
-  if (!fs.existsSync(seedPath)) return;
+  if (statMtimeOrNull(seedPath) === null) return;
   let tmp: string | null = null;
   try {
     const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
@@ -91,7 +92,11 @@ function syncLookbooksToSeedCatalog(
     fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), "utf8");
     fs.renameSync(tmp, seedPath);
     tmp = null;
-    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+    const mtimeMs = statMtimeOrNull(seedPath);
+    if (mtimeMs !== null) {
+      ctx.lastSeedMtimeMs = mtimeMs;
+      ctx.lastSeedStatCheckMs = nowMonotonicMs();
+    }
   } catch (err) {
     if (tmp) {
       try {
@@ -196,6 +201,15 @@ function upsertLookbooksInTx(
     supersededIds: Array.from(supersededIdSet),
     supersededFilePaths,
   };
+}
+
+export function getLookbookCount(): number {
+  const ctx = getTenantContext();
+  if (ctx.lookbooksCache) return ctx.lookbooksCache.length;
+  const row = ctx.db.prepare("SELECT COUNT(*) AS cnt FROM lookbooks").get() as
+    | { cnt?: number }
+    | undefined;
+  return Number(row?.cnt || 0);
 }
 
 export function getAllLookbooks(): LookbookEntry[] {
@@ -371,12 +385,15 @@ export function hasCommittedReservationForSlug(
       dataDir,
       db,
       revision: nextTenantRevision(),
+      calibrationRevision: 0,
       lastSeedMtimeMs: 0,
+      lastSeedStatCheckMs: 0,
       lastTimerCheckMs: 0,
       garmentsCache: null,
       lookbooksCache: null,
       affinityCache: null,
       archivedCache: null,
+      archivedFilterCache: null,
     };
     pool.set(dataDir, ctx);
   }

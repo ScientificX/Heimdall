@@ -9,6 +9,7 @@ import {
   isMultiUserInitialized,
   validateUserSlug,
 } from "../config";
+import { invalidateMultiUserInitCache, markMultiUserInitialized } from "../stat-cache";
 import type { AuthUser, UserRole, UserStatus } from "../../../types";
 
 /**
@@ -62,6 +63,7 @@ export function closeUsersDb(): void {
     }
     delete g[USERS_DB_GLOBAL];
   }
+  invalidateMultiUserInitCache();
 }
 
 export function getUsersDb(): DatabaseSync {
@@ -159,6 +161,7 @@ export function getUsersDb(): DatabaseSync {
     );
   `);
   g[USERS_DB_GLOBAL] = { path: dbPath, db };
+  markMultiUserInitialized(dbPath);
   return db;
 }
 

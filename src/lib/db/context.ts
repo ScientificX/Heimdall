@@ -1,17 +1,20 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ArchivedCombination, Garment } from "../../types";
+import type { ArchivedCombination, ArchivedFilter, Garment } from "../../types";
 import type { LookbookEntry } from "./types";
 
 export interface TenantDbContext {
   dataDir: string;
   db: DatabaseSync;
   revision: number;
+  calibrationRevision: number;
   lastSeedMtimeMs: number;
+  lastSeedStatCheckMs: number;
   lastTimerCheckMs: number;
   garmentsCache: Garment[] | null;
   lookbooksCache: LookbookEntry[] | null;
   affinityCache: Map<string, number> | null;
   archivedCache: ArchivedCombination[] | null;
+  archivedFilterCache: ArchivedFilter | null;
 }
 
 const TENANT_POOL_GLOBAL = "__heimdallTenantDbPool";
@@ -51,4 +54,5 @@ export function invalidateContextCaches(ctx: TenantDbContext): void {
   ctx.lookbooksCache = null;
   ctx.affinityCache = null;
   ctx.archivedCache = null;
+  ctx.archivedFilterCache = null;
 }

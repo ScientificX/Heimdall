@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { nowMonotonicMs, statMtimeOrNull } from "../../core/stat-cache";
 import { logError } from "../../observability/logger";
 import type { EnrichmentItemDraft, Garment, VisionRetagQueueItem } from "../../../types";
 import { invalidateContextCaches, safeJsonParse, type TenantDbContext } from "../context";
@@ -97,6 +98,15 @@ function bindGarmentInsertParams(g: Garment): Array<string | number | null> {
   ];
 }
 
+export function getGarmentCount(): number {
+  const ctx = getTenantContext();
+  if (ctx.garmentsCache) return ctx.garmentsCache.length;
+  const row = ctx.db.prepare("SELECT COUNT(*) AS cnt FROM garments").get() as
+    | { cnt?: number }
+    | undefined;
+  return Number(row?.cnt || 0);
+}
+
 export function getAllGarments(): Garment[] {
   const ctx = getTenantContext();
   advanceLaundryTimers();
@@ -178,7 +188,7 @@ export type GarmentVlmPatch = Partial<
 function appendGarmentsToSeedCatalog(ctx: TenantDbContext, garments: Garment[]): void {
   if (!garments.length) return;
   const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
-  if (!fs.existsSync(seedPath)) return;
+  if (statMtimeOrNull(seedPath) === null) return;
   let tmp: string | null = null;
   try {
     const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
@@ -192,7 +202,11 @@ function appendGarmentsToSeedCatalog(ctx: TenantDbContext, garments: Garment[]):
     fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), "utf8");
     fs.renameSync(tmp, seedPath);
     tmp = null;
-    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+    const mtimeMs = statMtimeOrNull(seedPath);
+    if (mtimeMs !== null) {
+      ctx.lastSeedMtimeMs = mtimeMs;
+      ctx.lastSeedStatCheckMs = nowMonotonicMs();
+    }
   } catch (err) {
     if (tmp) {
       try {
@@ -216,7 +230,7 @@ function applyVlmPatchToSeedCatalog(
 ): void {
   if (patchesById.size === 0) return;
   const seedPath = path.join(ctx.dataDir, "seed_catalog.json");
-  if (!fs.existsSync(seedPath)) return;
+  if (statMtimeOrNull(seedPath) === null) return;
   let tmp: string | null = null;
   try {
     const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
@@ -254,7 +268,11 @@ function applyVlmPatchToSeedCatalog(
     fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), "utf8");
     fs.renameSync(tmp, seedPath);
     tmp = null;
-    ctx.lastSeedMtimeMs = fs.statSync(seedPath).mtimeMs;
+    const mtimeMs = statMtimeOrNull(seedPath);
+    if (mtimeMs !== null) {
+      ctx.lastSeedMtimeMs = mtimeMs;
+      ctx.lastSeedStatCheckMs = nowMonotonicMs();
+    }
   } catch (err) {
     if (tmp) {
       try {

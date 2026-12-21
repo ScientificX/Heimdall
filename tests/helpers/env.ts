@@ -12,6 +12,7 @@ import type { GlobalConfig } from "@/types";
 
 const MANAGED_ENV_KEYS = [
   "HEIMDALL_DATA_DIR",
+  "HEIMDALL_STAT_TTL_MS",
   "HEIMDALL_DISABLE_JOB_WORKER",
   "HEIMDALL_R2_ACCESS_KEY_ID",
   "HEIMDALL_R2_SECRET_ACCESS_KEY",
@@ -38,6 +39,8 @@ export function clearHeimdallGlobals(): void {
   const g = globalThis as Record<string, unknown>;
   delete g.__heimdallGlobalConfigCache;
   (g.__heimdallConfigCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallSecretsCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallMultiUserInitCache as Map<unknown, unknown> | undefined)?.clear();
   (g.__heimdallWeatherCacheMap as Map<unknown, unknown> | undefined)?.clear();
   delete g.__heimdallLastLogPruneMs;
   (g.__heimdallWorkerHealthCache as Map<unknown, unknown> | undefined)?.clear();
@@ -47,6 +50,11 @@ export function clearHeimdallGlobals(): void {
   (g.__heimdallTodaySolveInflight as Map<unknown, unknown> | undefined)?.clear();
   (g.__heimdallWeekPlanCache as Map<unknown, unknown> | undefined)?.clear();
   (g.__heimdallWeekPlanInflight as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallArchiveSignalsCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallCalibrationViewCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallTenantStorageCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallAnalyticsCache as Map<unknown, unknown> | undefined)?.clear();
+  (g.__heimdallAnalyticsInflight as Map<unknown, unknown> | undefined)?.clear();
 
   const sink = g.__heimdallOpenSearchSinkState as { flushTimer?: ReturnType<typeof setTimeout> | null } | undefined;
   if (sink?.flushTimer) {

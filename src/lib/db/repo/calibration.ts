@@ -65,7 +65,8 @@ export function recordTasteCalibrationSession(
   }>,
   lane = "all"
 ): void {
-  const db = getDb();
+  const ctx = getTenantContext();
+  const db = ctx.db;
   const now = new Date().toISOString();
   const ins = db.prepare(`
     INSERT INTO taste_calibrations (
@@ -86,6 +87,7 @@ export function recordTasteCalibrationSession(
     }
     throw err;
   }
+  ctx.calibrationRevision += 1;
 }
 
 export function recordCalibrationAffinityDelta(
@@ -261,7 +263,8 @@ export function clearCalibrationDataForLane(lane: string): {
   deletedSwipes: number;
   reversedPairs: number;
 } {
-  const db = getDb();
+  const ctx = getTenantContext();
+  const db = ctx.db;
   const nowIso = new Date().toISOString();
   let deletedSwipes = 0;
   let reversedPairs = 0;
@@ -303,6 +306,7 @@ export function clearCalibrationDataForLane(lane: string): {
     throw err;
   }
 
+  ctx.calibrationRevision += 1;
   invalidateDbCache();
   return { deletedSwipes, reversedPairs };
 }
@@ -312,7 +316,8 @@ export function clearAllCalibrationData(): {
   deletedPairwiseAffinities: number;
   deletedDeltaRows: number;
 } {
-  const db = getDb();
+  const ctx = getTenantContext();
+  const db = ctx.db;
   let deletedSwipes = 0;
   let deletedPairwiseAffinities = 0;
   let deletedDeltaRows = 0;
@@ -335,6 +340,7 @@ export function clearAllCalibrationData(): {
     throw err;
   }
 
+  ctx.calibrationRevision += 1;
   invalidateDbCache();
   return { deletedSwipes, deletedPairwiseAffinities, deletedDeltaRows };
 }

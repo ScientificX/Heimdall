@@ -198,6 +198,7 @@ function runStandaloneVerifyScripts() {
     delete childEnv.HEIMDALL_DATA_DIR;
     delete childEnv.HEIMDALL_DISABLE_JOB_WORKER;
     childEnv.TZ = "UTC";
+    childEnv.HEIMDALL_STAT_TTL_MS = process.env.HEIMDALL_STAT_TTL_MS ?? "0";
 
     const res = spawnSync(process.execPath, ["--no-warnings", absScript], {
       cwd: REPO_ROOT,

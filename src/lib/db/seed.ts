@@ -1,16 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isWithinStatTtl, nowMonotonicMs, statMtimeOrNull } from "../core/stat-cache";
 import { logError, logInfo } from "../observability/logger";
 import type { Garment } from "../../types";
 import { invalidateContextCaches, type TenantDbContext } from "./context";
 
 export function syncCatalogFromSeedIfChanged(ctx: TenantDbContext): void {
+  if (isWithinStatTtl(ctx.lastSeedStatCheckMs)) return;
   const { db, dataDir } = ctx;
   const seedPath = path.join(dataDir, "seed_catalog.json");
-  if (!fs.existsSync(seedPath)) return;
+  const mtimeMs = statMtimeOrNull(seedPath);
+  ctx.lastSeedStatCheckMs = nowMonotonicMs();
+  if (mtimeMs === null) return;
   try {
-    const stat = fs.statSync(seedPath);
-    if (ctx.lastSeedMtimeMs > 0 && stat.mtimeMs === ctx.lastSeedMtimeMs) return;
+    if (ctx.lastSeedMtimeMs > 0 && mtimeMs === ctx.lastSeedMtimeMs) return;
 
     const raw = JSON.parse(fs.readFileSync(seedPath, "utf8"));
     const items: Garment[] = Array.isArray(raw.garments) ? raw.garments : [];
@@ -126,7 +129,8 @@ export function syncCatalogFromSeedIfChanged(ctx: TenantDbContext): void {
         meta: { garments: items.length, lookbooks: lookbooks.length },
       });
     }
-    ctx.lastSeedMtimeMs = stat.mtimeMs;
+    ctx.lastSeedMtimeMs = mtimeMs;
+    ctx.lastSeedStatCheckMs = nowMonotonicMs();
     invalidateContextCaches(ctx);
   } catch (err) {
     logError({

@@ -42,11 +42,15 @@ export function getAllArchivedCombinations(): ArchivedCombination[] {
 }
 
 export function getArchivedCombinationFilter(): ArchivedFilter {
+  const ctx = getTenantContext();
+  if (ctx.archivedFilterCache) return ctx.archivedFilterCache;
   const list = getAllArchivedCombinations();
-  return {
+  const filter: ArchivedFilter = {
     hashes: new Set(list.map((x) => x.signatureHash)),
     twinKeys: new Set(list.map((x) => x.twinSignature).filter(Boolean)),
   };
+  ctx.archivedFilterCache = filter;
+  return filter;
 }
 
 export function archiveCombination(

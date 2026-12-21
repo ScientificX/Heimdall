@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import {
   getDataDir,
@@ -7,7 +6,16 @@ import {
   isMultiUserInitialized,
   loadGlobalConfig,
 } from "../core/config";
-import { getRawTasteCalibrationStats, type LookbookEntry } from "../db";
+import { statIsFile } from "../core/stat-cache";
+import {
+  getAllArchivedCombinations,
+  getAllGarments,
+  getAllLookbooks,
+  getCalibrationRevision,
+  getDbRevision,
+  getRawTasteCalibrationStats,
+  type LookbookEntry,
+} from "../db";
 import { normalizeMediaRelPath } from "../core/media-store";
 import { toMediaVersion } from "../../shared/media-url";
 import { getCurrentTenant } from "../core/tenant-context";
@@ -133,9 +141,31 @@ function computeCanonicalOutfitHash(pieces: Garment[]): string {
   return crypto.createHash("sha1").update(key).digest("hex").slice(0, 14);
 }
 
-function mediaUrlExistsOnDisk(apiUrl: string): boolean {
+interface MediaCheckContext {
+  isR2: boolean;
+  dataDir: string;
+  tenantSlug: string | null;
+  mediaCacheRoot: string;
+}
+
+function resolveMediaCheckContext(): MediaCheckContext {
+  const isR2 = isMultiUserInitialized() && loadGlobalConfig().mediaStore.driver === "r2";
+  if (isR2) {
+    return { isR2: true, dataDir: "", tenantSlug: null, mediaCacheRoot: "" };
+  }
+  const tenant = getCurrentTenant();
+  return {
+    isR2: false,
+    dataDir: getDataDir(),
+    tenantSlug: tenant?.slug ?? null,
+    mediaCacheRoot: tenant ? getMediaCacheRootDir() : "",
+  };
+}
+
+function mediaUrlExistsOnDisk(apiUrl: string, ctx?: MediaCheckContext): boolean {
   if (!apiUrl || !apiUrl.startsWith("/api/media/")) return false;
-  if (isMultiUserInitialized() && loadGlobalConfig().mediaStore.driver === "r2") {
+  const check = ctx ?? resolveMediaCheckContext();
+  if (check.isR2) {
     return true;
   }
   const rawRel = apiUrl.slice("/api/media/".length).split("?")[0];
@@ -145,20 +175,9 @@ function mediaUrlExistsOnDisk(apiUrl: string): boolean {
   } catch {
     return false;
   }
-  const full = path.join(getDataDir(), rel);
-  try {
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) return true;
-  } catch {
-    // check cache fallback below
-  }
-  const tenant = getCurrentTenant();
-  if (tenant) {
-    const cached = path.join(getMediaCacheRootDir(), tenant.slug, rel);
-    try {
-      return fs.existsSync(cached) && fs.statSync(cached).isFile();
-    } catch {
-      return false;
-    }
+  if (statIsFile(path.join(check.dataDir, rel))) return true;
+  if (check.tenantSlug) {
+    return statIsFile(path.join(check.mediaCacheRoot, check.tenantSlug, rel));
   }
   return false;
 }
@@ -583,6 +602,129 @@ export function computeArchiveTasteSignals(
   };
 }
 
+const ARCHIVE_SIGNALS_CACHE_GLOBAL = "__heimdallArchiveSignalsCache";
+const ARCHIVE_SIGNALS_CACHE_MAX = 16;
+const archivedRefIdsCache = new WeakMap<ArchivedCombination[], Set<string>>();
+
+function getArchiveSignalsCache(): Map<string, ArchiveTasteSignals> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, ArchiveTasteSignals> | undefined
+  >;
+  if (!g[ARCHIVE_SIGNALS_CACHE_GLOBAL]) {
+    g[ARCHIVE_SIGNALS_CACHE_GLOBAL] = new Map();
+  }
+  return g[ARCHIVE_SIGNALS_CACHE_GLOBAL]!;
+}
+
+function getArchivedRefIds(archived: ArchivedCombination[]): Set<string> {
+  let set = archivedRefIdsCache.get(archived);
+  if (!set) {
+    set = new Set<string>();
+    for (const ac of archived) {
+      for (const id of ac.garmentIds || []) {
+        set.add(id);
+      }
+    }
+    archivedRefIdsCache.set(archived, set);
+  }
+  return set;
+}
+
+function hashMixStr(h1: number, h2: number, s: string): [number, number] {
+  let a = h1;
+  let b = h2;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    a = Math.imul(a ^ ch, 0x01000193) >>> 0;
+    b = Math.imul(b ^ ch, 0x85ebca6b) >>> 0;
+  }
+  a = Math.imul(a ^ 0xff, 0x01000193) >>> 0;
+  b = Math.imul(b ^ 0x55, 0xc2b2ae35) >>> 0;
+  return [a, b];
+}
+
+function hashMixNum(h1: number, h2: number, n: number): [number, number] {
+  const v = Number.isFinite(n) ? Math.round(n * 1_000_000) | 0 : 0x7f7f7f7f;
+  const a = Math.imul(h1 ^ v, 0x01000193) >>> 0;
+  const b = Math.imul(h2 ^ (v + 0x9e3779b9), 0x85ebca6b) >>> 0;
+  return [a, b];
+}
+
+function computeArchivedPoolSignature(
+  garments: Garment[],
+  refIds: Set<string>
+): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let matched = 0;
+  for (let i = 0; i < garments.length; i++) {
+    const g = garments[i];
+    if (!refIds.has(g.id)) continue;
+    matched += 1;
+    [h1, h2] = hashMixStr(h1, h2, g.id);
+    [h1, h2] = hashMixNum(h1, h2, g.formality);
+    [h1, h2] = hashMixStr(h1, h2, g.category);
+    [h1, h2] = hashMixStr(h1, h2, g.subcategory);
+    [h1, h2] = hashMixStr(h1, h2, g.colorFamily);
+    [h1, h2] = hashMixStr(h1, h2, g.pattern);
+    [h1, h2] = hashMixStr(h1, h2, g.sleeveType);
+    [h1, h2] = hashMixStr(h1, h2, g.fabric);
+    [h1, h2] = hashMixStr(h1, h2, g.fitSilhouette);
+    [h1, h2] = hashMixNum(h1, h2, g.oklch?.L ?? 0.5);
+    [h1, h2] = hashMixNum(h1, h2, g.oklch?.C ?? 0.02);
+  }
+  return `${matched}:${h1.toString(36)}_${h2.toString(36)}`;
+}
+
+/**
+ * Tenant- and revision-cached wrapper around `computeArchiveTasteSignals()`.
+ * Folds only garments referenced by archived combinations into the cache key so
+ * subsets/augmented pools (trip `dayPool`, `casualLaneSeedPool`, `poolWithBridge`)
+ * remain 100% parity-exact while reusing the same entry when priors match.
+ */
+export function buildArchiveTasteSignals(
+  garments: Garment[],
+  archivedCombinations?: ArchivedCombination[]
+): ArchiveTasteSignals {
+  let dataDir: string;
+  let rev: number;
+  let dbArchived: ArchivedCombination[];
+  try {
+    dataDir = getDataDir();
+    rev = getDbRevision();
+    dbArchived = getAllArchivedCombinations();
+  } catch {
+    return computeArchiveTasteSignals(garments, archivedCombinations ?? []);
+  }
+
+  if (archivedCombinations !== undefined && archivedCombinations !== dbArchived) {
+    return computeArchiveTasteSignals(garments, archivedCombinations);
+  }
+
+  const archived = dbArchived;
+  const cache = getArchiveSignalsCache();
+  const key =
+    archived.length === 0
+      ? `${dataDir}|${rev}|empty`
+      : `${dataDir}|${rev}|${computeArchivedPoolSignature(garments, getArchivedRefIds(archived))}`;
+
+  const cached = cache.get(key);
+  if (cached) {
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached;
+  }
+
+  const signals = computeArchiveTasteSignals(garments, archived);
+  if (cache.size >= ARCHIVE_SIGNALS_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, signals);
+  return signals;
+}
+
 export function buildLookbookStyleCandidates(
   garments: Garment[],
   lookbooks: LookbookEntry[],
@@ -597,10 +739,13 @@ export function buildLookbookStyleCandidates(
 
   const seenHashes = new Set<string>();
   const out: TasteCalibrationCandidate[] = [];
+  let mediaCtx: MediaCheckContext | null = null;
 
   for (const lb of lookbooks) {
     if (!lb.garmentIds || lb.garmentIds.length < 3) continue;
-    if (!mediaUrlExistsOnDisk(lb.filePath)) continue;
+    if (!lb.filePath || !lb.filePath.startsWith("/api/media/")) continue;
+    if (!mediaCtx) mediaCtx = resolveMediaCheckContext();
+    if (!mediaUrlExistsOnDisk(lb.filePath, mediaCtx)) continue;
 
     const pieces = lb.garmentIds.map((id) => byId.get(id)).filter(Boolean) as Garment[];
     if (pieces.length < 3) continue;
@@ -632,18 +777,35 @@ export function buildLookbookStyleCandidates(
   return out;
 }
 
-export function buildFormalityCombinationAudit(
+function filterActiveCandidates(
   garments: Garment[],
-  lookbooks: LookbookEntry[],
+  allCandidates: TasteCalibrationCandidate[],
+  archivedCombinations: ArchivedCombination[]
+): TasteCalibrationCandidate[] {
+  if (archivedCombinations.length === 0) return allCandidates;
+  const twinMap = buildTwinCanonicalMap(garments);
+  const archivedHashes = new Set(archivedCombinations.map((a) => a.signatureHash));
+  const archivedTwinKeys = new Set(
+    archivedCombinations.map((a) => a.twinSignature).filter(Boolean)
+  );
+  return allCandidates.filter(
+    (c) =>
+      !archivedHashes.has(c.signatureHash) &&
+      !archivedTwinKeys.has(computeTwinKeyFromIds(c.garmentIds, twinMap))
+  );
+}
+
+function buildFormalityAuditFromCandidates(
+  garments: Garment[],
+  activeCandidates: TasteCalibrationCandidate[],
   archivedCombinations: ArchivedCombination[]
 ): FormalityCombinationAudit {
-  const candidates = buildLookbookStyleCandidates(garments, lookbooks, archivedCombinations);
-  const signals = computeArchiveTasteSignals(garments, archivedCombinations);
+  const signals = buildArchiveTasteSignals(garments, archivedCombinations);
   const byId = new Map(garments.map((g) => [g.id, g]));
 
   const byBucket = new Map<FormalityBucketId, TasteCalibrationCandidate[]>();
   for (const bId of BUCKET_ORDER) byBucket.set(bId, []);
-  for (const c of candidates) {
+  for (const c of activeCandidates) {
     byBucket.get(c.bucket)?.push(c);
   }
 
@@ -681,12 +843,21 @@ export function buildFormalityCombinationAudit(
 
   return {
     buckets,
-    totalLookbooks: candidates.length,
+    totalLookbooks: activeCandidates.length,
     totalArchived: signals.totalArchived,
     archiveDominantTraits: signals.archiveDominantTraits,
     recurringArchivedGarments,
     archiveDerivedPriors: signals.archiveDerivedPriors,
   };
+}
+
+export function buildFormalityCombinationAudit(
+  garments: Garment[],
+  lookbooks: LookbookEntry[],
+  archivedCombinations: ArchivedCombination[]
+): FormalityCombinationAudit {
+  const candidates = buildLookbookStyleCandidates(garments, lookbooks, archivedCombinations);
+  return buildFormalityAuditFromCandidates(garments, candidates, archivedCombinations);
 }
 
 function pairKey(a: string, b: string): string {
@@ -724,26 +895,14 @@ export function computeLanePoolCounts(
   };
 }
 
-export function buildCalibrationOverview(
+function buildCalibrationOverviewFromCandidates(
   garments: Garment[],
   lookbooks: LookbookEntry[],
-  archivedCombinations: ArchivedCombination[]
+  allCandidates: TasteCalibrationCandidate[],
+  activeCandidates: TasteCalibrationCandidate[]
 ): CalibrationOverviewPayload {
   const rawStats = getRawTasteCalibrationStats();
   const byId = new Map(garments.map((g) => [g.id, g]));
-  const twinMap = buildTwinCanonicalMap(garments);
-  const archivedHashes = new Set(archivedCombinations.map((a) => a.signatureHash));
-  const archivedTwinKeys = new Set(
-    archivedCombinations.map((a) => a.twinSignature).filter(Boolean)
-  );
-
-  // Pass [] for archivedCombinations so looks archived mid-swipe still resolve thumbnail + title in history without re-statting disk
-  const allCandidates = buildLookbookStyleCandidates(garments, lookbooks, []);
-  const activeCandidates = allCandidates.filter(
-    (c) =>
-      !archivedHashes.has(c.signatureHash) &&
-      !archivedTwinKeys.has(computeTwinKeyFromIds(c.garmentIds, twinMap))
-  );
   const counts: Record<CalibrationLaneId, number> = {
     office_smart: getEligibleStyleLanePool(activeCandidates, byId, "office_smart").length,
     sharp_tailoring: getEligibleStyleLanePool(activeCandidates, byId, "sharp_tailoring").length,
@@ -823,6 +982,102 @@ export function buildCalibrationOverview(
     totalPairwiseAffinities: rawStats.totalPairwiseAffinities,
     trackedCalibrationAffinityRows: rawStats.trackedCalibrationAffinityRows,
   };
+}
+
+export function buildCalibrationOverview(
+  garments: Garment[],
+  lookbooks: LookbookEntry[],
+  archivedCombinations: ArchivedCombination[]
+): CalibrationOverviewPayload {
+  // Pass [] for archivedCombinations so looks archived mid-swipe still resolve thumbnail + title in history without re-statting disk
+  const allCandidates = buildLookbookStyleCandidates(garments, lookbooks, []);
+  const activeCandidates = filterActiveCandidates(garments, allCandidates, archivedCombinations);
+  return buildCalibrationOverviewFromCandidates(garments, lookbooks, allCandidates, activeCandidates);
+}
+
+export interface CalibrationViewsPayload {
+  formalityAudit: FormalityCombinationAudit;
+  calibrationOverview: CalibrationOverviewPayload;
+}
+
+const CALIBRATION_VIEW_CACHE_GLOBAL = "__heimdallCalibrationViewCache";
+const CALIBRATION_VIEW_CACHE_MAX = 16;
+
+function getCalibrationViewCache(): Map<string, CalibrationViewsPayload> {
+  const g = globalThis as unknown as Record<
+    string,
+    Map<string, CalibrationViewsPayload> | undefined
+  >;
+  if (!g[CALIBRATION_VIEW_CACHE_GLOBAL]) {
+    g[CALIBRATION_VIEW_CACHE_GLOBAL] = new Map();
+  }
+  return g[CALIBRATION_VIEW_CACHE_GLOBAL]!;
+}
+
+/**
+ * Shared builder + tenant/revision/calibrationRevision LRU cache for `/api/state`.
+ * Only caches when inputs match the live tenant DB cached arrays by reference so
+ * synthetic unit-test arrays never collide with the DB-backed cache.
+ */
+export function buildCalibrationViews(
+  garments: Garment[],
+  lookbooks: LookbookEntry[],
+  archivedCombinations: ArchivedCombination[]
+): CalibrationViewsPayload {
+  let cacheKey: string | null = null;
+  try {
+    const dataDir = getDataDir();
+    const dbGarments = getAllGarments();
+    const dbLookbooks = getAllLookbooks();
+    const dbArchived = getAllArchivedCombinations();
+    if (
+      garments === dbGarments &&
+      lookbooks === dbLookbooks &&
+      archivedCombinations === dbArchived
+    ) {
+      const rev = getDbRevision();
+      const calRev = getCalibrationRevision();
+      const mediaDriver = isMultiUserInitialized()
+        ? loadGlobalConfig().mediaStore.driver
+        : "local";
+      cacheKey = `${dataDir}|${rev}|${calRev}|${mediaDriver}`;
+      const cache = getCalibrationViewCache();
+      const hit = cache.get(cacheKey);
+      if (hit) {
+        cache.delete(cacheKey);
+        cache.set(cacheKey, hit);
+        return hit;
+      }
+    }
+  } catch {
+    // No active tenant context — compute uncached
+  }
+
+  const allCandidates = buildLookbookStyleCandidates(garments, lookbooks, []);
+  const activeCandidates = filterActiveCandidates(garments, allCandidates, archivedCombinations);
+  const result: CalibrationViewsPayload = {
+    formalityAudit: buildFormalityAuditFromCandidates(
+      garments,
+      activeCandidates,
+      archivedCombinations
+    ),
+    calibrationOverview: buildCalibrationOverviewFromCandidates(
+      garments,
+      lookbooks,
+      allCandidates,
+      activeCandidates
+    ),
+  };
+
+  if (cacheKey) {
+    const cache = getCalibrationViewCache();
+    if (cache.size >= CALIBRATION_VIEW_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(cacheKey, result);
+  }
+  return result;
 }
 
 export function buildCalibrationDuels(

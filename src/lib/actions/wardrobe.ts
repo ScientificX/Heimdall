@@ -67,6 +67,7 @@ import {
 } from "../../shared/taste-lanes";
 import type {
   AntigravityBakeJob,
+  AppConfig,
   AuthUser,
   BakeQueueItem,
   CalibrationLaneId,
@@ -107,6 +108,7 @@ import {
   waitForJob,
 } from "../jobs/queue";
 import { runWithTenant } from "../core/tenant-context";
+import { getGlobalMap } from "../styling/solve-cache";
 import { getFiveDayCommuteForecast } from "../styling/weather";
 
 import { jsonTraced } from "./http";
@@ -118,7 +120,21 @@ import {
   resolveImgenEngine,
 } from "./runtime";
 
-const analyticsCache = new Map<string, ClosetAnalyticsReport>();
+const ANALYTICS_CACHE_KEY = "__heimdallAnalyticsCache";
+const ANALYTICS_INFLIGHT_KEY = "__heimdallAnalyticsInflight";
+const ANALYTICS_CACHE_MAX = 16;
+
+function buildAnalyticsTasteKey(config: AppConfig): string {
+  const tp = config.tasteProfile;
+  const lanesKey = STYLE_LANE_IDS.map((k) => {
+    const l = tp.lanes?.[k];
+    return l
+      ? `${k}:${l.calibrated ? 1 : 0}:${l.formalityBias}:${l.colorBoldness}:${l.contrastPreference}:${l.patternAppetite}`
+      : `${k}:0`;
+  }).join("|");
+  const tasteKey = `${tp.calibrated ? 1 : 0}:${tp.cohesionCalibrated ? 1 : 0}:${tp.includeArchiveSignals ? 1 : 0}:${tp.formalityBias}:${tp.formalityCohesion}:${tp.colorBoldness}:${tp.contrastPreference}:${tp.patternAppetite}:${lanesKey}`;
+  return `${config.userProfile.stylePack}:${config.features.includeIncomingOrders ? 1 : 0}:${config.features.wishlistPreview ? 1 : 0}:${config.features.liveLookbookGeneration ? 1 : 0}:${config.features.tasteLearning ? 1 : 0}:${config.location.city}:${config.location.thermalOffsetC}:${config.location.officeTempC}:${tasteKey}`;
+}
 
 export async function handleWardrobeActions(ctx: ActionContext): Promise<Response | null> {
   const { auth, body, traceId, started, clientSource, action } = ctx;
@@ -374,26 +390,45 @@ export async function handleWardrobeActions(ctx: ActionContext): Promise<Respons
     if (action === "closet_analytics") {
           const cfg = loadConfig();
           const rev = getDbRevision();
-          const key = `${auth.user.id}|${rev}|${cfg.userProfile.stylePack}|${cfg.features.includeIncomingOrders ? 1 : 0}`;
+          const archivedFilter = getArchivedCombinationFilter();
+          const key = `${auth.user.id}|${rev}|${buildAnalyticsTasteKey(cfg)}|${archivedFilter.hashes.size}`;
+          const analyticsCache = getGlobalMap<ClosetAnalyticsReport>(ANALYTICS_CACHE_KEY);
+          const analyticsInflight = getGlobalMap<Promise<ClosetAnalyticsReport>>(ANALYTICS_INFLIGHT_KEY);
           let report = analyticsCache.get(key);
-          if (!report) {
-            const garments = getAllGarments();
-            const forecasts = await getFiveDayCommuteForecast();
-            const affinity = getPairwiseAffinityMap();
-            const lookbooks = getAllLookbooks();
-            const archivedFilter = getArchivedCombinationFilter();
-            report = analyzeClosetUtilizationAndOrphans(
-              garments,
-              forecasts[0],
-              affinity,
-              lookbooks,
-              archivedFilter
-            );
-            if (analyticsCache.size >= 16) {
-              const oldest = analyticsCache.keys().next().value;
-              if (oldest) analyticsCache.delete(oldest);
-            }
+          if (report) {
+            analyticsCache.delete(key);
             analyticsCache.set(key, report);
+          } else {
+            const pending = analyticsInflight.get(key);
+            if (pending) {
+              report = await pending;
+            } else {
+              const promise = (async () => {
+                const garments = getAllGarments();
+                const forecasts = await getFiveDayCommuteForecast();
+                const affinity = getPairwiseAffinityMap();
+                const lookbooks = getAllLookbooks();
+                const computed = analyzeClosetUtilizationAndOrphans(
+                  garments,
+                  forecasts[0],
+                  affinity,
+                  lookbooks,
+                  archivedFilter
+                );
+                if (analyticsCache.size >= ANALYTICS_CACHE_MAX) {
+                  const oldest = analyticsCache.keys().next().value;
+                  if (oldest !== undefined) analyticsCache.delete(oldest);
+                }
+                analyticsCache.set(key, computed);
+                return computed;
+              })();
+              analyticsInflight.set(key, promise);
+              try {
+                report = await promise;
+              } finally {
+                analyticsInflight.delete(key);
+              }
+            }
           }
           return jsonTraced({ ok: true, analytics: report, traceId }, traceId);
         }

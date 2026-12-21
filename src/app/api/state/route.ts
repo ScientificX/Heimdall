@@ -17,6 +17,7 @@ import { getMediaStore } from "@/lib/core/media-store";
 import { buildTenantMediaUrl } from "@/shared/media-url";
 import { orderRenderedFirst } from "@/shared/outfit-order";
 import {
+  advanceLaundryTimers,
   getAllArchivedCombinations,
   getAllGarments,
   getAllLookbooks,
@@ -31,10 +32,7 @@ import { solveFiveDayWeek } from "@/lib/styling/planners";
 import { createTraceId, logEvent, sanitizeTraceId } from "@/lib/observability/logger";
 import { getOpenSearchSinkStats } from "@/lib/observability/opensearch-sink";
 import { getVisionRetagQueue } from "@/lib/enrichment/retag-queue";
-import {
-  buildCalibrationOverview,
-  buildFormalityCombinationAudit,
-} from "@/lib/styling/taste-calibrator";
+import { buildCalibrationViews } from "@/lib/styling/taste-calibrator";
 import { STYLE_LANE_IDS } from "@/shared/taste-lanes";
 import { runWithTenant } from "@/lib/core/tenant-context";
 import type {
@@ -44,6 +42,7 @@ import type {
   ScoredOutfit,
 } from "@/types";
 import {
+  compactBoardPayload,
   TODAY_HEAD_LIMIT,
   type BootViewPayload,
   type StateView,
@@ -156,6 +155,11 @@ export async function GET(req: NextRequest) {
     const isAdmin = auth.user.role === "admin";
     const config = loadConfig();
     const cfgBase = buildTasteKey(config);
+    if (view !== "boot") {
+      // Throttled (30 s, 0 SQL inside window) so expired laundry timers bump
+      // dbRevision even when warm today/board/week cache hits skip getAllGarments().
+      advanceLaundryTimers();
+    }
     const rev = getDbRevision();
     const clientConfig = buildClientConfig(config, isAdmin);
     timings.authConfig = Date.now() - started;
@@ -216,11 +220,22 @@ export async function GET(req: NextRequest) {
           })();
 
     const garmentsStart = Date.now();
-    const garments = getAllGarments();
-    const lookbooks = getAllLookbooks();
-    const affinityMap = getPairwiseAffinityMap();
     const archivedFilter = getArchivedCombinationFilter();
     timings.garments = Date.now() - garmentsStart;
+
+    let garments: ReturnType<typeof getAllGarments> | null = null;
+    let lookbooks: ReturnType<typeof getAllLookbooks> | null = null;
+    let affinityMap: ReturnType<typeof getPairwiseAffinityMap> | null = null;
+    const ensureInputs = () => {
+      if (garments === null || lookbooks === null || affinityMap === null) {
+        const loadStart = Date.now();
+        if (garments === null) garments = getAllGarments();
+        if (lookbooks === null) lookbooks = getAllLookbooks();
+        if (affinityMap === null) affinityMap = getPairwiseAffinityMap();
+        timings.garments = (timings.garments ?? 0) + (Date.now() - loadStart);
+      }
+      return { garments, lookbooks, affinityMap };
+    };
 
     const todayWeather = { ...forecasts[0] };
     if (tempOverrideStr !== null && tempOverrideStr !== "") {
@@ -257,8 +272,17 @@ export async function GET(req: NextRequest) {
         getGlobalMap<Promise<WeekSolve>>(WEEK_PLAN_INFLIGHT_KEY),
         weekKey,
         WEEK_PLAN_CACHE_MAX,
-        () =>
-          solveFiveDayWeek(garments, forecasts, affinityMap, lookbooks, undefined, archivedFilter),
+        () => {
+          const inputs = ensureInputs();
+          return solveFiveDayWeek(
+            inputs.garments,
+            forecasts,
+            inputs.affinityMap,
+            inputs.lookbooks,
+            undefined,
+            archivedFilter
+          );
+        },
         weekStats
       );
       timings.week = Date.now() - weekStart;
@@ -297,16 +321,31 @@ export async function GET(req: NextRequest) {
       getGlobalMap<Promise<TodaySolve>>(TODAY_SOLVE_INFLIGHT_KEY),
       todayCacheKey,
       TODAY_SOLVE_CACHE_MAX,
-      () => ({
-        outfits: orderRenderedFirst(
-          generateRankedOutfits(garments, mode, todayWeather, affinityMap, lookbooks, {
-            limit: 75,
-            lockedIds,
-            archivedFilter,
-            allowPinFallback: lockedIds.length > 0,
-          })
-        ),
-      }),
+      () => {
+        const inputs = ensureInputs();
+        return {
+          outfits: orderRenderedFirst(
+            generateRankedOutfits(
+              inputs.garments,
+              mode,
+              todayWeather,
+              inputs.affinityMap,
+              inputs.lookbooks,
+              {
+                limit: 75,
+                lockedIds,
+                archivedFilter,
+                allowPinFallback: lockedIds.length > 0,
+              }
+            )
+          ),
+          lookbooksCount: inputs.lookbooks.length,
+          closetSummary: computeClosetSummary(
+            inputs.garments,
+            config.features.includeIncomingOrders
+          ),
+        };
+      },
       todayStats
     );
     timings.today = Date.now() - todayStart;
@@ -320,16 +359,17 @@ export async function GET(req: NextRequest) {
       if (todayOutfits.some((o) => o.signatureHash === focusHash)) {
         focusedOutfit = { signatureHash: focusHash, status: "in_board", outfit: null };
       } else {
+        const inputs = ensureInputs();
         cachedBakeQueue = getBakeQueue();
         cachedArchived = getAllArchivedCombinations();
         focusedOutfit = resolveFocusedOutfit(
           focusHash,
           todayOutfits,
-          garments,
+          inputs.garments,
           mode,
           todayWeather,
-          affinityMap,
-          lookbooks,
+          inputs.affinityMap,
+          inputs.lookbooks,
           cachedArchived,
           archivedFilter,
           {
@@ -346,11 +386,6 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const closetSummary = computeClosetSummary(
-      garments,
-      config.features.includeIncomingOrders
-    );
-
     // Fast slim response kept for older callers during migration
     if (slimPayload) {
       const payload = {
@@ -358,8 +393,8 @@ export async function GET(req: NextRequest) {
         todayWeather,
         todayOutfits,
         todayOutfitsTotal: todayOutfits.length,
-        lookbooksCount: lookbooks.length,
-        closetSummary,
+        lookbooksCount: todaySolve.lookbooksCount,
+        closetSummary: todaySolve.closetSummary,
         ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
       };
       const serializeStart = Date.now();
@@ -395,14 +430,18 @@ export async function GET(req: NextRequest) {
             ? todayOutfits.slice(0, TODAY_HEAD_LIMIT)
             : todayOutfits,
         todayOutfitsTotal: todayOutfits.length,
-        lookbooksCount: lookbooks.length,
-        closetSummary,
+        lookbooksCount: todaySolve.lookbooksCount,
+        closetSummary: todaySolve.closetSummary,
         ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
       };
+      const compactBoard = view === "board" && url.searchParams.get("compact") === "1";
       const serializeStart = Date.now();
-      const response = NextResponse.json(payload, {
-        headers: { "X-Heimdall-Trace-Id": traceId },
-      });
+      const response = NextResponse.json(
+        compactBoard ? compactBoardPayload(payload) : payload,
+        {
+          headers: { "X-Heimdall-Trace-Id": traceId },
+        }
+      );
       timings.serialize = Date.now() - serializeStart;
       const durationMs = Date.now() - started;
       logEvent({
@@ -417,6 +456,7 @@ export async function GET(req: NextRequest) {
           mode,
           outfits: payload.todayOutfits.length,
           todayTotal: todayOutfits.length,
+          ...(compactBoard ? { compact: true } : {}),
           cache: { today: todayStats.outcome },
           timingsMs: timings,
         },
@@ -425,6 +465,7 @@ export async function GET(req: NextRequest) {
     }
 
     // view === "full"
+    const inputs = ensureInputs();
     const weekStart = Date.now();
     let weekPlan: WeekPlanDay[] = [];
     if (includeWeek) {
@@ -433,7 +474,15 @@ export async function GET(req: NextRequest) {
         getGlobalMap<Promise<WeekSolve>>(WEEK_PLAN_INFLIGHT_KEY),
         weekKey,
         WEEK_PLAN_CACHE_MAX,
-        () => solveFiveDayWeek(garments, forecasts, affinityMap, lookbooks, undefined, archivedFilter),
+        () =>
+          solveFiveDayWeek(
+            inputs.garments,
+            forecasts,
+            inputs.affinityMap,
+            inputs.lookbooks,
+            undefined,
+            archivedFilter
+          ),
         weekStats
       );
     }
@@ -448,14 +497,9 @@ export async function GET(req: NextRequest) {
 
     const archivedCombinations = cachedArchived ?? getAllArchivedCombinations();
     const bakeQueue = cachedBakeQueue ?? getBakeQueue();
-    const formalityAudit = buildFormalityCombinationAudit(
-      garments,
-      lookbooks,
-      archivedCombinations
-    );
-    const calibrationOverview = buildCalibrationOverview(
-      garments,
-      lookbooks,
+    const { formalityAudit, calibrationOverview } = buildCalibrationViews(
+      inputs.garments,
+      inputs.lookbooks,
       archivedCombinations
     );
 
@@ -509,11 +553,11 @@ export async function GET(req: NextRequest) {
       todayWeather,
       forecasts,
       nightlyScheduler: getNightlySchedulerStatus(config),
-      garments,
-      lookbooksCount: lookbooks.length,
+      garments: inputs.garments,
+      lookbooksCount: todaySolve.lookbooksCount,
       todayOutfits,
       todayOutfitsTotal: todayOutfits.length,
-      closetSummary,
+      closetSummary: todaySolve.closetSummary,
       ...(focusedOutfit !== undefined ? { focusedOutfit } : {}),
       weekPlan,
       wearLogs,
@@ -538,8 +582,8 @@ export async function GET(req: NextRequest) {
         slim: false,
         mode,
         includeWeek,
-        garments: garments.length,
-        lookbooks: lookbooks.length,
+        garments: inputs.garments.length,
+        lookbooks: inputs.lookbooks.length,
         cache: { today: todayStats.outcome, week: includeWeek ? weekStats.outcome : undefined },
         timingsMs: timings,
       },

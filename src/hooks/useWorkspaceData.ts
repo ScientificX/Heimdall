@@ -1,22 +1,36 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DayMode, ScoredOutfit } from "@/types";
+import type {
+  AppConfig,
+  ArchivedCombination,
+  BakeQueueItem,
+  CalibrationOverviewPayload,
+  DayMode,
+  FormalityCombinationAudit,
+  ScoredOutfit,
+  TasteProfileConfig,
+} from "@/types";
 
 /**
  * @module hooks/useWorkspaceData
- * OWNS: Staged `/api/state` slice fetcher (`boot`, `today`, `board`, `week`, `full`) with generation-guarded cancellation.
+ * OWNS: Staged `/api/state` slice fetcher (`boot`, `today`, `board`, `week`, `full`) with compact board hydration, stale-slice invalidation, response-patched mutations, and generation-guarded cancellation.
  * COLLABORATORS: `@/shared/workspace-read-model`, `useWorkspaceOrchestrator`
- * INVARIANTS & TRAPS: Late responses from older request generations are dropped via reducer; `ensureBoard()` is idempotent.
- * DEBUG TRIAGE: Stale outfit list or slice stuck in error -> generation guard / `retryBoard` / `retryFull`.
+ * INVARIANTS & TRAPS: Late responses from older request generations are dropped via reducer; `ensureBoard()` is idempotent; patch-only mutations must trigger 0 `/api/state` fetches.
+ * DEBUG TRIAGE: Stale outfit list or slice stuck in error -> generation guard / `staleSlices` / `refreshForMutation` / `retryBoard` / `retryFull`.
  */
 import type { ActiveTab, TodayViewMode } from "@/shared/url-router";
 import {
+  EMPTY_STALE_SLICES,
   EMPTY_WORKSPACE_SLICES,
   buildStateQuery,
+  hydrateTodayViewPayload,
+  planPostMutationRefresh,
   planWorkspaceRequests,
   reduceWorkspaceSlices,
   type BootViewPayload,
+  type CompactBoardViewPayload,
+  type StaleSlices,
   type TodayViewPayload,
   type WeekViewPayload,
   type WorkspaceSliceState,
@@ -31,6 +45,7 @@ interface WorkspaceModel {
   bootPending: boolean;
   bootError: string | null;
   slices: WorkspaceSliceState;
+  staleSlices: StaleSlices;
   headPending: boolean;
   headError: string | null;
   boardPending: boolean;
@@ -38,6 +53,8 @@ interface WorkspaceModel {
   weekPending: boolean;
   weekError: string | null;
   full: AppStatePayload | null;
+  bakeQueueOverride: BakeQueueItem[] | null;
+  archivedOverride: ArchivedCombination[] | null;
   fullPending: boolean;
   fullError: string | null;
   optimistic: AppStatePayload | null;
@@ -54,6 +71,7 @@ export interface UseWorkspaceDataOptions {
   rainOverride: string;
   todayView: TodayViewMode;
   outfit: string | null;
+  isMobile?: boolean;
   notify?: (msg: string, opts?: NotifyOptions) => void;
   onUnauthorized?: () => void;
 }
@@ -98,6 +116,8 @@ export interface UseWorkspaceDataResult {
     outfit?: string | null;
   }) => Promise<void>;
   refreshFull: () => Promise<void>;
+  refreshForMutation: (action: string, responseData?: Record<string, unknown>) => Promise<void>;
+  refreshActive: () => Promise<void>;
   invalidate: () => void;
   applyOptimistic: (updater: (prev: AppStatePayload) => AppStatePayload) => void;
   setState: React.Dispatch<React.SetStateAction<AppStatePayload | null>>;
@@ -135,9 +155,9 @@ function deriveAppState(
     antigravityJobs: full?.antigravityJobs ?? [],
     activeBakingHashes: full?.activeBakingHashes ?? [],
     todayLiveRendersCount: full?.todayLiveRendersCount ?? boot.todayLiveRendersCount,
-    bakeQueue: full?.bakeQueue ?? [],
+    bakeQueue: model.bakeQueueOverride ?? full?.bakeQueue ?? [],
     retagQueue: full?.retagQueue,
-    archivedCombinations: full?.archivedCombinations ?? [],
+    archivedCombinations: model.archivedOverride ?? full?.archivedCombinations ?? [],
     formalityAudit: full?.formalityAudit,
     calibrationOverview: full?.calibrationOverview,
     todayWeather: board?.todayWeather ?? head?.todayWeather ?? null,
@@ -177,6 +197,7 @@ const INITIAL_MODEL: WorkspaceModel = {
   bootPending: false,
   bootError: null,
   slices: EMPTY_WORKSPACE_SLICES,
+  staleSlices: { ...EMPTY_STALE_SLICES },
   headPending: false,
   headError: null,
   boardPending: false,
@@ -184,12 +205,125 @@ const INITIAL_MODEL: WorkspaceModel = {
   weekPending: false,
   weekError: null,
   full: null,
+  bakeQueueOverride: null,
+  archivedOverride: null,
   fullPending: false,
   fullError: null,
   optimistic: null,
   wantBoard: false,
   wantWeek: false,
 };
+
+function mergeUpdatedConfig(
+  prevCfg: AppConfig | undefined,
+  rawNext: AppConfig,
+  isAdmin: boolean
+): AppConfig {
+  if (isAdmin || !prevCfg) return rawNext;
+  return {
+    ...rawNext,
+    integrations: rawNext.integrations?.imageGen
+      ? {
+          ...rawNext.integrations,
+          imageGen: {
+            ...rawNext.integrations.imageGen,
+            baseUrl: prevCfg.integrations.imageGen.baseUrl,
+          },
+        }
+      : rawNext.integrations,
+    logging: rawNext.logging?.opensearch
+      ? {
+          ...rawNext.logging,
+          opensearch: {
+            ...rawNext.logging.opensearch,
+            url: prevCfg.logging.opensearch.url,
+          },
+        }
+      : rawNext.logging,
+  };
+}
+
+function applyMutationResponsePatch(
+  prev: WorkspaceModel,
+  action: string,
+  responseData?: Record<string, unknown>
+): WorkspaceModel {
+  if (!responseData || responseData.ok === false) return prev;
+  let boot = prev.boot;
+  let full = prev.full;
+  let bakeQueueOverride = prev.bakeQueueOverride;
+  let archivedOverride = prev.archivedOverride;
+
+  if (Array.isArray(responseData.bakeQueue)) {
+    const nextBakeQueue = responseData.bakeQueue as BakeQueueItem[];
+    bakeQueueOverride = nextBakeQueue;
+    if (full) full = { ...full, bakeQueue: nextBakeQueue };
+  }
+
+  if (Array.isArray(responseData.archivedCombinations)) {
+    const nextArchived = responseData.archivedCombinations as ArchivedCombination[];
+    archivedOverride = nextArchived;
+    if (full) full = { ...full, archivedCombinations: nextArchived };
+  }
+
+  if (responseData.tasteProfile && typeof responseData.tasteProfile === "object") {
+    const nextTaste = responseData.tasteProfile as TasteProfileConfig;
+    if (boot) {
+      boot = { ...boot, config: { ...boot.config, tasteProfile: nextTaste } };
+    }
+    if (full) {
+      full = {
+        ...full,
+        config: { ...full.config, tasteProfile: nextTaste },
+        formalityAudit:
+          responseData.audit && typeof responseData.audit === "object"
+            ? (responseData.audit as FormalityCombinationAudit)
+            : full.formalityAudit,
+        calibrationOverview:
+          responseData.calibrationOverview && typeof responseData.calibrationOverview === "object"
+            ? (responseData.calibrationOverview as CalibrationOverviewPayload)
+            : full.calibrationOverview,
+      };
+    }
+  }
+
+  if (action === "update_config" && responseData.config && typeof responseData.config === "object") {
+    const rawConfig = responseData.config as AppConfig;
+    const isAdmin = (full?.currentUser?.role ?? boot?.currentUser?.role) === "admin";
+    if (boot) {
+      boot = { ...boot, config: mergeUpdatedConfig(boot.config, rawConfig, isAdmin) };
+    }
+    if (full) {
+      full = { ...full, config: mergeUpdatedConfig(full.config, rawConfig, isAdmin) };
+    }
+  }
+
+  if (action === "thermal_feedback" && typeof responseData.thermalOffsetC === "number") {
+    const thermalOffsetC = responseData.thermalOffsetC;
+    if (boot) {
+      boot = {
+        ...boot,
+        config: { ...boot.config, location: { ...boot.config.location, thermalOffsetC } },
+      };
+    }
+    if (full) {
+      full = {
+        ...full,
+        config: { ...full.config, location: { ...full.config.location, thermalOffsetC } },
+      };
+    }
+  }
+
+  if (
+    boot === prev.boot &&
+    full === prev.full &&
+    bakeQueueOverride === prev.bakeQueueOverride &&
+    archivedOverride === prev.archivedOverride
+  ) {
+    return prev;
+  }
+  return { ...prev, boot, full, bakeQueueOverride, archivedOverride };
+}
 
 export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspaceDataResult {
   const {
@@ -201,14 +335,15 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     rainOverride,
     todayView,
     outfit: routeOutfit,
+    isMobile = false,
   } = options;
 
   const queryKey = makeQueryKey(mode, lockedIds, tempOverride, rainOverride);
   const queryKeyRef = useRef(queryKey);
   queryKeyRef.current = queryKey;
 
-  const paramsRef = useRef({ mode, lockedIds, tempOverride, rainOverride, outfit: routeOutfit, tab, todayView });
-  paramsRef.current = { mode, lockedIds, tempOverride, rainOverride, outfit: routeOutfit, tab, todayView };
+  const paramsRef = useRef({ mode, lockedIds, tempOverride, rainOverride, outfit: routeOutfit, tab, todayView, isMobile });
+  paramsRef.current = { mode, lockedIds, tempOverride, rainOverride, outfit: routeOutfit, tab, todayView, isMobile };
   const notifyRef = useRef(options.notify);
   notifyRef.current = options.notify;
   const onUnauthorizedRef = useRef(options.onUnauthorized);
@@ -285,7 +420,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     }
   }, []);
 
-  const loadHead = useCallback(async () => {
+  const loadHead = useCallback(async (opts?: { replaceStaleBoard?: boolean }) => {
     const gen = generationRef.current;
     const qKey = queryKeyRef.current;
     abortRefs.current.head?.abort();
@@ -311,13 +446,26 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
       if (ctrl.signal.aborted || gen !== generationRef.current || qKey !== queryKeyRef.current) return;
       setModel((prev) => {
         if (prev.queryKey !== qKey) return prev;
+        const replaceStaleBoard = Boolean(opts?.replaceStaleBoard || prev.staleSlices.board);
         const slices = reduceWorkspaceSlices(prev.slices, {
           type: "head",
           payload,
           generation: gen,
           currentGeneration: generationRef.current,
+          replaceStaleBoard,
         });
-        return { ...prev, slices, headPending: false, headError: null, optimistic: null };
+        return {
+          ...prev,
+          slices,
+          staleSlices: {
+            ...prev.staleSlices,
+            today: false,
+            board: replaceStaleBoard ? false : prev.staleSlices.board,
+          },
+          headPending: false,
+          headError: null,
+          optimistic: null,
+        };
       });
       reportTelemetry(payload.closetSummary?.garmentsCount ?? 0);
     } catch (err) {
@@ -350,6 +498,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
         tempOverride: p.tempOverride,
         rainOverride: p.rainOverride,
         outfit: p.tab === "today" && p.todayView === "deck" ? p.outfit : null,
+        compact: true,
       });
       const res = await fetch(`/api/state?${search}`, { cache: "no-store", signal: ctrl.signal });
       if (res.status === 401) {
@@ -357,7 +506,8 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
         return;
       }
       if (!res.ok) throw new Error(await readErrorMessage(res));
-      const payload: TodayViewPayload = await res.json();
+      const rawPayload: TodayViewPayload | CompactBoardViewPayload = await res.json();
+      const payload = hydrateTodayViewPayload(rawPayload);
       if (ctrl.signal.aborted || gen !== generationRef.current || qKey !== queryKeyRef.current) return;
       setModel((prev) => {
         if (prev.queryKey !== qKey) return prev;
@@ -367,7 +517,14 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
           generation: gen,
           currentGeneration: generationRef.current,
         });
-        return { ...prev, slices, boardPending: false, boardError: null, optimistic: null };
+        return {
+          ...prev,
+          slices,
+          staleSlices: { ...prev.staleSlices, board: false, today: false },
+          boardPending: false,
+          boardError: null,
+          optimistic: null,
+        };
       });
       reportTelemetry(payload.closetSummary?.garmentsCount ?? 0);
     } catch (err) {
@@ -409,7 +566,13 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
           generation: gen,
           currentGeneration: generationRef.current,
         });
-        return { ...prev, slices, weekPending: false, weekError: null };
+        return {
+          ...prev,
+          slices,
+          staleSlices: { ...prev.staleSlices, week: false },
+          weekPending: false,
+          weekError: null,
+        };
       });
     } catch (err) {
       if (ctrl.signal.aborted || gen !== generationRef.current || qKey !== queryKeyRef.current) return;
@@ -478,8 +641,36 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
         });
         return {
           ...prev,
+          boot: prev.boot
+            ? {
+                ...prev.boot,
+                config: payload.config,
+                hasGeminiKey: payload.hasGeminiKey,
+                hasCliProxyKey: payload.hasCliProxyKey,
+                liveGatewayReady: payload.liveGatewayReady ?? prev.boot.liveGatewayReady,
+                todayLiveRendersCount: payload.todayLiveRendersCount,
+                nightlyScheduler: payload.nightlyScheduler ?? prev.boot.nightlyScheduler,
+                currentUser: payload.currentUser ?? prev.boot.currentUser,
+                instancePolicy: payload.instancePolicy ?? prev.boot.instancePolicy,
+                adminDirectImgenMode:
+                  payload.adminDirectImgenMode ?? prev.boot.adminDirectImgenMode,
+                profileRefUrl:
+                  payload.profileRefUrl !== undefined
+                    ? payload.profileRefUrl
+                    : prev.boot.profileRefUrl,
+              }
+            : prev.boot,
           slices,
+          staleSlices: {
+            ...prev.staleSlices,
+            full: false,
+            board: false,
+            today: false,
+            week: includeWeek ? false : prev.staleSlices.week,
+          },
           full: payload,
+          bakeQueueOverride: null,
+          archivedOverride: null,
           fullPending: false,
           fullError: null,
           optimistic: null,
@@ -516,6 +707,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
         ...prev,
         queryKey,
         slices: reduceWorkspaceSlices(prev.slices, { type: "reset-today" }),
+        staleSlices: { ...prev.staleSlices, today: false, board: false },
         headPending: false,
         boardPending: false,
         headError: null,
@@ -540,6 +732,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
       hasFull: Boolean(model.full),
       wantBoard: model.wantBoard,
       wantWeek: model.wantWeek,
+      staleSlices: model.staleSlices,
     });
     if (plan.boot && !model.bootPending) void loadBoot();
     if (plan.today && !model.headPending) void loadHead();
@@ -554,6 +747,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     model.queryKey,
     model.boot,
     model.slices,
+    model.staleSlices,
     model.full,
     model.wantBoard,
     model.wantWeek,
@@ -628,6 +822,61 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     invalidate();
     await loadFull(true);
   }, [invalidate, loadFull]);
+
+  const refreshForMutation = useCallback(
+    async (action: string, responseData?: Record<string, unknown>) => {
+      const cur = modelRef.current;
+      const p = paramsRef.current;
+      const sameQuery = cur.queryKey === queryKeyRef.current;
+      const plan = planPostMutationRefresh({
+        action,
+        activeTab: p.tab,
+        todayView: p.todayView,
+        isMobile: p.isMobile,
+        wantBoard: cur.wantBoard,
+        hasBoardLoaded: sameQuery && Boolean(cur.slices.board),
+        loadedSlices: {
+          head: sameQuery && Boolean(cur.slices.head),
+          board: sameQuery && Boolean(cur.slices.board),
+          week: sameQuery && Boolean(cur.slices.week),
+          full: Boolean(cur.full),
+        },
+      });
+
+      setModel((prev) => {
+        const patched = applyMutationResponsePatch(prev, action, responseData);
+        if (plan.mode === "patch_only") {
+          return { ...patched, optimistic: null };
+        }
+        return {
+          ...patched,
+          optimistic: null,
+          staleSlices: {
+            today: patched.staleSlices.today || plan.markStale.today,
+            board: patched.staleSlices.board || plan.markStale.board,
+            week: patched.staleSlices.week || plan.markStale.week,
+            full: patched.staleSlices.full || plan.markStale.full,
+          },
+        };
+      });
+
+      if (plan.mode === "patch_only") return;
+      if (plan.fetch.board) {
+        await loadBoard();
+      } else if (plan.fetch.today) {
+        await loadHead({ replaceStaleBoard: plan.markStale.board });
+      } else if (plan.fetch.week) {
+        await loadWeek();
+      } else if (plan.fetch.full) {
+        await loadFull(plan.fetch.includeWeek);
+      }
+    },
+    [loadBoard, loadHead, loadWeek, loadFull]
+  );
+
+  const refreshActive = useCallback(async () => {
+    await refreshForMutation("job_progress");
+  }, [refreshForMutation]);
 
   const ensureBoard = useCallback(() => {
     setModel((prev) => (prev.wantBoard ? prev : { ...prev, wantBoard: true }));
@@ -708,6 +957,8 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     ensureWeek,
     fetchFullState,
     refreshFull,
+    refreshForMutation,
+    refreshActive,
     invalidate,
     applyOptimistic,
     setState,

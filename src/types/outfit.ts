@@ -10,6 +10,15 @@ export interface OutfitSlots {
   footwear: Garment;
 }
 
+export interface CompactOutfitSlots {
+  baseTop: string;
+  midLayer?: string | null;
+  blazer?: string | null;
+  outerwear?: string | null;
+  trousers: string | null;
+  footwear: string;
+}
+
 export interface ScoreBreakdown {
   colorHarmony: number; // 0..30
   patternBalance: number; // 0..15
@@ -37,6 +46,10 @@ export interface ScoredOutfit {
   lookbookVersion?: string | null;
   lookbookRenderMeta?: LookbookRenderMeta | null;
 }
+
+export type CompactScoredOutfit = Omit<ScoredOutfit, "slots"> & {
+  slots: CompactOutfitSlots;
+};
 
 export type FocusedOutfitStatus =
   | "in_board"

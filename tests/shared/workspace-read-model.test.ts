@@ -5,9 +5,12 @@ import {
   EMPTY_WORKSPACE_SLICES,
   TODAY_HEAD_LIMIT,
   buildStateQuery,
+  compactBoardPayload,
+  hydrateTodayViewPayload,
   isBoardReady,
   isHeadReady,
   normalizeFocusedOutfit,
+  planPostMutationRefresh,
   planWorkspaceRequests,
   reduceWorkspaceSlices,
   selectFocusedOutfit,
@@ -539,6 +542,11 @@ describe("HD-041 workspace read model — small helpers", () => {
     assert.equal(full.get("includeWeek"), "1");
     const week = new URLSearchParams(buildStateQuery({ view: "week", outfit: "abc" }));
     assert.equal(week.get("outfit"), "abc");
+
+    const compactBoard = new URLSearchParams(buildStateQuery({ view: "board", compact: true }));
+    assert.equal(compactBoard.get("view"), "board");
+    assert.equal(compactBoard.get("compact"), "1");
+    assert.equal(new URLSearchParams(buildStateQuery({ view: "board" })).get("compact"), null);
   });
 
   it("computes the closet summary used by the Today empty state", () => {
@@ -571,5 +579,326 @@ describe("HD-041 workspace read model — small helpers", () => {
       }),
     ];
     assert.equal(computeClosetSummary(fallback, true).hasFallbackTaggedInCloset, true);
+  });
+});
+
+describe("HD-046 workspace read model — staged mutation refreshes & compact board hydration", () => {
+  it("plans zero-fetch patch-only updates for queue, archive reason, and prompt dismiss actions", () => {
+    const cases: Array<[string, "bakeQueue" | "archivedCombinations" | "tasteProfile"]> = [
+      ["queue_bake_lookbook", "bakeQueue"],
+      ["remove_bake_queue_item", "bakeQueue"],
+      ["clear_bake_queue", "bakeQueue"],
+      ["update_archived_reason", "archivedCombinations"],
+      ["dismiss_taste_calibrator_prompt", "tasteProfile"],
+    ];
+    for (const [action, expectedTarget] of cases) {
+      const plan = planPostMutationRefresh({
+        action,
+        activeTab: "today",
+        todayView: "deck",
+        isMobile: false,
+        wantBoard: true,
+        hasBoardLoaded: true,
+        loadedSlices: { head: true, board: true, week: true, full: true },
+      });
+      assert.deepEqual(plan, {
+        mode: "patch_only",
+        patchTarget: expectedTarget,
+        fetch: { today: false, board: false, week: false, full: false, includeWeek: false },
+        markStale: { today: false, board: false, week: false, full: false },
+      });
+    }
+  });
+
+  it("refetches only the active slice and marks off-screen loaded slices stale on mutations", () => {
+    const loadedAll = { head: true, board: true, week: true, full: true };
+
+    for (const action of ["wear_outfit", "update_config", "job_progress", "job_completed"]) {
+      // Desktop Top-5
+      assert.deepEqual(
+        planPostMutationRefresh({
+          action,
+          activeTab: "today",
+          todayView: "top5",
+          isMobile: false,
+          wantBoard: false,
+          hasBoardLoaded: true,
+          loadedSlices: loadedAll,
+        }),
+        {
+          mode: "refetch_active",
+          fetch: { today: true, board: false, week: false, full: false, includeWeek: false },
+          markStale: { today: false, board: true, week: true, full: true },
+        }
+      );
+
+      // Desktop Deck
+      assert.deepEqual(
+        planPostMutationRefresh({
+          action,
+          activeTab: "today",
+          todayView: "deck",
+          isMobile: false,
+          wantBoard: false,
+          hasBoardLoaded: true,
+          loadedSlices: loadedAll,
+        }),
+        {
+          mode: "refetch_active",
+          fetch: { today: false, board: true, week: false, full: false, includeWeek: false },
+          markStale: { today: false, board: false, week: true, full: true },
+        }
+      );
+
+      // Mobile unexpanded
+      assert.deepEqual(
+        planPostMutationRefresh({
+          action,
+          activeTab: "today",
+          todayView: "top5",
+          isMobile: true,
+          wantBoard: false,
+          hasBoardLoaded: false,
+          loadedSlices: { head: true, board: false, week: true, full: false },
+        }),
+        {
+          mode: "refetch_active",
+          fetch: { today: true, board: false, week: false, full: false, includeWeek: false },
+          markStale: { today: false, board: false, week: true, full: false },
+        }
+      );
+
+      // Mobile expanded via wantBoard or already-loaded board
+      for (const flags of [
+        { wantBoard: true, hasBoardLoaded: false },
+        { wantBoard: false, hasBoardLoaded: true },
+      ]) {
+        assert.deepEqual(
+          planPostMutationRefresh({
+            action,
+            activeTab: "today",
+            todayView: "top5",
+            isMobile: true,
+            ...flags,
+            loadedSlices: loadedAll,
+          }),
+          {
+            mode: "refetch_active",
+            fetch: { today: false, board: true, week: false, full: false, includeWeek: false },
+            markStale: { today: false, board: false, week: true, full: true },
+          }
+        );
+      }
+
+      // Week tab
+      assert.deepEqual(
+        planPostMutationRefresh({
+          action,
+          activeTab: "week",
+          todayView: "top5",
+          isMobile: false,
+          wantBoard: false,
+          hasBoardLoaded: true,
+          loadedSlices: loadedAll,
+        }),
+        {
+          mode: "refetch_active",
+          fetch: { today: false, board: false, week: true, full: false, includeWeek: false },
+          markStale: { today: true, board: true, week: false, full: true },
+        }
+      );
+
+      // Non-Today/non-Week tabs refetch full without week and mark week stale
+      for (const activeTab of ["laundry", "closet", "queues", "config"] as const) {
+        assert.deepEqual(
+          planPostMutationRefresh({
+            action,
+            activeTab,
+            todayView: "top5",
+            isMobile: false,
+            wantBoard: false,
+            hasBoardLoaded: true,
+            loadedSlices: loadedAll,
+          }),
+          {
+            mode: "refetch_active",
+            fetch: { today: false, board: false, week: false, full: true, includeWeek: false },
+            markStale: { today: false, board: false, week: true, full: false },
+          }
+        );
+      }
+    }
+  });
+
+  it("triggers lazy re-fetches in planWorkspaceRequests when staleSlices flags are set", () => {
+    const loaded = {
+      ...HEAD_REQ,
+      hasBoot: true,
+      hasHead: true,
+      hasBoard: true,
+      hasWeek: true,
+      hasFull: true,
+    };
+    assert.deepEqual(
+      planWorkspaceRequests({ ...loaded, tab: "today", todayView: "top5", staleSlices: { today: true } }),
+      { boot: false, today: true, board: false, week: false, full: false }
+    );
+    assert.deepEqual(
+      planWorkspaceRequests({
+        ...loaded,
+        tab: "today",
+        todayView: "top5",
+        wantBoard: true,
+        staleSlices: { board: true },
+      }),
+      { boot: false, today: false, board: true, week: false, full: false }
+    );
+    assert.deepEqual(
+      planWorkspaceRequests({ ...loaded, tab: "today", todayView: "deck", staleSlices: { board: true } }),
+      { boot: false, today: false, board: true, week: false, full: false }
+    );
+    assert.deepEqual(
+      planWorkspaceRequests({ ...loaded, tab: "week", staleSlices: { week: true } }),
+      { boot: false, today: false, board: false, week: true, full: false }
+    );
+    assert.deepEqual(
+      planWorkspaceRequests({ ...loaded, tab: "closet", staleSlices: { full: true } }),
+      { boot: false, today: false, board: false, week: false, full: true }
+    );
+    assert.deepEqual(
+      planWorkspaceRequests({ ...loaded, tab: "today", wantWeek: true, staleSlices: { week: true } }),
+      { boot: false, today: false, board: false, week: true, full: false }
+    );
+  });
+
+  it("replaces an existing board with a fresh head only when replaceStaleBoard is true", () => {
+    const initial = reduceWorkspaceSlices(EMPTY_WORKSPACE_SLICES, {
+      type: "board",
+      payload: todayPayload(75, { snapshotKey: "snap_old" }),
+      generation: 1,
+      currentGeneration: 1,
+    });
+    const freshHead = offsetPayload(5, 200);
+    freshHead.snapshotKey = "snap_fresh";
+
+    // Default omitted & explicit false keep the HD-041 guard.
+    assert.equal(
+      reduceWorkspaceSlices(initial, {
+        type: "head",
+        payload: freshHead,
+        generation: 1,
+        currentGeneration: 1,
+      }),
+      initial
+    );
+    assert.equal(
+      reduceWorkspaceSlices(initial, {
+        type: "head",
+        payload: freshHead,
+        generation: 1,
+        currentGeneration: 1,
+        replaceStaleBoard: false,
+      }),
+      initial
+    );
+
+    // Explicit replaceStaleBoard updates head and clears the stale board.
+    const replaced = reduceWorkspaceSlices(initial, {
+      type: "head",
+      payload: freshHead,
+      generation: 1,
+      currentGeneration: 1,
+      replaceStaleBoard: true,
+    });
+    assert.equal(replaced.board, null);
+    assert.equal(replaced.head?.snapshotKey, "snap_fresh");
+    assert.equal(replaced.head?.todayOutfits.length, 5);
+    assert.equal(replaced.head?.todayOutfits[0].signatureHash, freshHead.todayOutfits[0].signatureHash);
+  });
+
+  it("round-trips compact board payloads with deep equality, shared garment refs, and missing-ID errors", () => {
+    const shirt = makeGarment({ id: "g_shirt", category: "shirt" });
+    const knit = makeGarment({ id: "g_knit", category: "knitwear" });
+    const blazer = makeGarment({ id: "g_blazer", category: "blazer_suit" });
+    const trousers = makeGarment({ id: "g_trousers", category: "trousers" });
+    const shoe = makeGarment({ id: "g_shoe", category: "footwear" });
+
+    const baseOutfit = outfit(1);
+    const fullPayload: TodayViewPayload = {
+      snapshotKey: "snap_compact",
+      todayWeather: weather(10),
+      todayOutfits: [
+        {
+          ...baseOutfit,
+          signatureHash: "hash_a",
+          slots: {
+            baseTop: shirt,
+            midLayer: knit,
+            blazer: null,
+            outerwear: undefined,
+            trousers,
+            footwear: shoe,
+          },
+          garmentIds: [shirt.id, knit.id, trousers.id, shoe.id],
+        },
+        {
+          ...baseOutfit,
+          signatureHash: "hash_b",
+          slots: {
+            baseTop: shirt,
+            blazer,
+            trousers: null,
+            footwear: shoe,
+          },
+          garmentIds: [shirt.id, blazer.id, shoe.id],
+        },
+      ],
+      todayOutfitsTotal: 2,
+      lookbooksCount: 1,
+      closetSummary: { garmentsCount: 5, missingCoreSlots: [], hasFallbackTaggedInCloset: false },
+      focusedOutfit: null,
+    };
+
+    // Non-compact payload passes through untouched.
+    assert.equal(hydrateTodayViewPayload(fullPayload), fullPayload);
+
+    const compact = compactBoardPayload(fullPayload);
+    assert.deepEqual(Object.keys(compact.garmentsById).sort(), [
+      "g_blazer",
+      "g_knit",
+      "g_shirt",
+      "g_shoe",
+      "g_trousers",
+    ]);
+    assert.equal(compact.todayOutfitsCompact[0].slots.blazer, null);
+    assert.equal("outerwear" in compact.todayOutfitsCompact[0].slots, true);
+    assert.equal(compact.todayOutfitsCompact[0].slots.outerwear, undefined);
+    assert.equal("midLayer" in compact.todayOutfitsCompact[1].slots, false);
+
+    const hydrated = hydrateTodayViewPayload(compact);
+    assert.deepEqual(hydrated, fullPayload);
+    assert.equal(hydrated.todayOutfits[0].slots.baseTop, hydrated.todayOutfits[1].slots.baseTop);
+    assert.equal(hydrated.todayOutfits[0].slots.footwear, hydrated.todayOutfits[1].slots.footwear);
+
+    // Missing required garment IDs throw descriptive errors.
+    const missingBaseTop = {
+      ...compact,
+      garmentsById: { ...compact.garmentsById },
+    };
+    delete missingBaseTop.garmentsById.g_shirt;
+    assert.throws(
+      () => hydrateTodayViewPayload(missingBaseTop),
+      /missing required baseTop garment "g_shirt" for outfit "hash_a"/
+    );
+
+    const missingFootwear = {
+      ...compact,
+      garmentsById: { ...compact.garmentsById },
+    };
+    delete missingFootwear.garmentsById.g_shoe;
+    assert.throws(
+      () => hydrateTodayViewPayload(missingFootwear),
+      /missing required footwear garment "g_shoe" for outfit "hash_a"/
+    );
   });
 });

@@ -56,7 +56,7 @@ const DesktopWorkspace = dynamic(
 
 export default function HomePage() {
   const isMobile = useMobileViewport();
-  const ws = useWorkspaceOrchestrator();
+  const ws = useWorkspaceOrchestrator({ isMobile });
 
   if (!ws.state || !ws.panelContext) {
     return (

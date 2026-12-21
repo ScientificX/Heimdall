@@ -268,7 +268,10 @@ export function MobileWorkspaceSheets({
               formalityAudit: res.audit || prev.formalityAudit,
               calibrationOverview: res.calibrationOverview || prev.calibrationOverview,
             }));
-            await workspace.fetchFullState();
+            await workspace.refreshForMutation(
+              "submit_taste_calibration",
+              res as unknown as Record<string, unknown>
+            );
             notify(`Taste calibrated: ${res.archetype}`, { tone: "done", category: "TASTE" });
           }}
         />

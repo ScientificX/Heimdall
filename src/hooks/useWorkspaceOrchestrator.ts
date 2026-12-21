@@ -67,7 +67,7 @@ import type {
  *              └── jobsPoller transition ──► pushTicket({ action: ?rendered=<jobId> })
  */
 
-export function useWorkspaceOrchestrator() {
+export function useWorkspaceOrchestrator(opts?: { isMobile?: boolean }) {
   const { route, routeRef, navigate, applyConfigDefaults, routeReady, explicitFlagsRef } =
     useAtelierRouter();
   const { tab, mode, view: todayView, locked: lockedIds } = route;
@@ -109,6 +109,7 @@ export function useWorkspaceOrchestrator() {
     rainOverride,
     todayView,
     outfit: route.outfit,
+    isMobile: Boolean(opts?.isMobile),
     notify,
     onUnauthorized: () => {
       if (typeof window !== "undefined") window.location.assign("/login");
@@ -346,7 +347,14 @@ export function useWorkspaceOrchestrator() {
         });
       }
 
-      await workspace.fetchFullState();
+      if (!res.ok || data?.ok === false) {
+        workspace.invalidate();
+      } else {
+        await workspace.refreshForMutation(
+          String(payload.action || ""),
+          data && typeof data === "object" ? (data as Record<string, unknown>) : undefined
+        );
+      }
       return { ...data, traceId: effectiveTraceId };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : "Network error";
@@ -385,7 +393,7 @@ export function useWorkspaceOrchestrator() {
         const notice = describeJobTransitionNotice(job, prevPhase);
         if (notice) {
           notify(notice.message, { tone: notice.tone, category: notice.category });
-          void workspace.refreshFull();
+          void workspace.refreshActive();
         }
         return;
       }
@@ -398,7 +406,7 @@ export function useWorkspaceOrchestrator() {
       if (job.type === "bake_queue.flush") {
         setActiveFlushJobId((cur) => (cur === job.id ? null : cur));
         setFlushingProgress(null);
-        void workspace.refreshFull();
+        void workspace.refreshActive();
 
         const resObj = (job.result || {}) as {
           requestedCount?: number;
@@ -465,7 +473,7 @@ export function useWorkspaceOrchestrator() {
 
       if (job.type === "antigravity.bake") {
         lastAgDoneRef.current.delete(job.id);
-        void workspace.refreshFull();
+        void workspace.refreshActive();
         const summary = getRenderCompletionSummary(job);
         const renderedCount = summary?.renderedCount ?? 0;
         const actionLabel = formatRenderCompletionAction(renderedCount);
@@ -518,7 +526,7 @@ export function useWorkspaceOrchestrator() {
         job.type === "upload.single" ||
         job.type === "lookbook.render"
       ) {
-        void workspace.refreshFull();
+        void workspace.refreshActive();
       }
 
       if (job.type === "triptych.run") {
@@ -558,7 +566,7 @@ export function useWorkspaceOrchestrator() {
         });
       }
     },
-    [workspace.refreshFull, isAdminUser, navigate, notify]
+    [workspace.refreshActive, isAdminUser, navigate, notify]
   );
 
   const jobsPoller = useJobsPoller({
@@ -597,7 +605,7 @@ export function useWorkspaceOrchestrator() {
       const renderedCount = Number(resObj.renderedCount || 0);
       if (renderedCount > flushLastRenderedRef.current) {
         flushLastRenderedRef.current = renderedCount;
-        void workspace.refreshFull();
+        void workspace.refreshActive();
       }
     } else {
       setActiveFlushJobId((prev) => (prev === null ? prev : null));
@@ -609,14 +617,14 @@ export function useWorkspaceOrchestrator() {
       if (j.status === "waiting_external" || j.status === "running") {
         const prevDone = lastAgDoneRef.current.get(j.id);
         if (prevDone !== undefined && j.progressDone > prevDone) {
-          void workspace.refreshFull();
+          void workspace.refreshActive();
         }
         lastAgDoneRef.current.set(j.id, j.progressDone);
       } else {
         lastAgDoneRef.current.delete(j.id);
       }
     }
-  }, [activeFlushJobId, workspace.refreshFull, jobsPoller.jobs]);
+  }, [activeFlushJobId, workspace.refreshActive, jobsPoller.jobs]);
 
   useEffect(() => {
     pendingDesktopScrollRef.current = null;

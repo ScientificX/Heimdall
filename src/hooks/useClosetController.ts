@@ -41,7 +41,7 @@ import type {
  *   - Siblings: `ClosetTabPanel.tsx`, `ClosetAndSimulator.tsx`, `MobileClosetView.tsx`, `@/shared/closet-catalog`
  *
  * INVARIANTS & TRAPS:
- *   - `analyticsMode: "lazy"` (mobile) fetches `closet_analytics` only when `shouldFetchAnalytics` is true; `"eager"` (desktop) refreshes on garment changes.
+ *   - `analyticsMode: "lazy"` (desktop & mobile) fetches `closet_analytics` only when `shouldFetchAnalytics` is true and marks cached analytics stale when garments change while hidden; `"eager"` refreshes on garment changes.
  *   - `handleScreenshotFile` preserves clean filename-to-title extraction (ignoring `screenshot*` / `media*` prefixes) so desktop and mobile share identical behavior.
  *   - Never imports `src/lib/**`.
  *
@@ -207,6 +207,9 @@ export function useClosetController(opts: UseClosetControllerOptions) {
   // Analytics state
   const [analytics, setAnalytics] = useState<ClosetAnalyticsReport | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(analyticsMode === "eager");
+  const analyticsInFlightRef = useRef(false);
+  const analyticsStaleRef = useRef(false);
+  const prevGarmentsRef = useRef(garments);
   const [orphanFilter, setOrphanFilter] = useState<
     "all" | "gap_bottleneck" | "fit_friction" | "seasonal_casual"
   >("all");
@@ -354,6 +357,9 @@ export function useClosetController(opts: UseClosetControllerOptions) {
   );
 
   const fetchAnalytics = useCallback(async () => {
+    if (analyticsInFlightRef.current) return;
+    analyticsInFlightRef.current = true;
+    analyticsStaleRef.current = false;
     setAnalyticsLoading(true);
     try {
       const res = await fetch("/api/actions", {
@@ -366,6 +372,7 @@ export function useClosetController(opts: UseClosetControllerOptions) {
         setAnalytics(data.analytics);
       }
     } finally {
+      analyticsInFlightRef.current = false;
       setAnalyticsLoading(false);
     }
   }, []);
@@ -377,10 +384,28 @@ export function useClosetController(opts: UseClosetControllerOptions) {
   }, [analyticsMode, fetchAnalytics, garments]);
 
   useEffect(() => {
-    if (analyticsMode === "lazy" && shouldFetchAnalytics && !analytics && !analyticsLoading) {
+    if (prevGarmentsRef.current === garments) return;
+    prevGarmentsRef.current = garments;
+    if (analyticsMode === "lazy") {
+      if (shouldFetchAnalytics) {
+        void fetchAnalytics();
+      } else {
+        analyticsStaleRef.current = true;
+      }
+    }
+  }, [analyticsMode, garments, shouldFetchAnalytics, fetchAnalytics]);
+
+  useEffect(() => {
+    if (
+      analyticsMode === "lazy" &&
+      shouldFetchAnalytics &&
+      (!analytics || analyticsStaleRef.current) &&
+      !analyticsInFlightRef.current
+    ) {
+      analyticsStaleRef.current = false;
       void fetchAnalytics();
     }
-  }, [analyticsMode, shouldFetchAnalytics, analytics, analyticsLoading, fetchAnalytics]);
+  }, [analyticsMode, shouldFetchAnalytics, analytics, fetchAnalytics]);
 
   const runSimulation = useCallback(async (target: SimFormState) => {
     setSimLoading(true);

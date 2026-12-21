@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -13,7 +14,7 @@ import { makeGarment, makeMenswearWardrobe } from "@/../tests/helpers/fixtures";
 import { GET as stateGET } from "@/app/api/state/route";
 import { POST as loginPOST } from "@/app/api/auth/login/route";
 import { createUser } from "@/lib/core/auth";
-import { loadConfig, saveConfig } from "@/lib/core/config";
+import { getUserDataDir, loadConfig, saveConfig } from "@/lib/core/config";
 import {
   getAllGarments,
   getAllLookbooks,
@@ -30,7 +31,13 @@ import {
   WEEK_PLAN_CACHE_KEY,
   type TodaySolve,
 } from "@/lib/styling/solve-cache";
-import type { AuthUser } from "@/types";
+import { getTenantDbPool } from "@/lib/db/context";
+import {
+  hydrateTodayViewPayload,
+  type CompactBoardViewPayload,
+  type TodayViewPayload,
+} from "@/shared/workspace-read-model";
+import type { AuthUser, Garment } from "@/types";
 
 describe("HD-041 /api/state staged views", () => {
   let ws: TestWorkspace;
@@ -492,5 +499,224 @@ describe("HD-041 /api/state staged views", () => {
     );
     assert.equal(head.focusedOutfit.signatureHash, deepHash);
     assert.equal(head.focusedOutfit.status, "in_board");
+  });
+
+  it("supports opt-in compact board payloads with exact hydration parity, >75% reduction, 401, and tenant isolation", async () => {
+    assert.equal((await stateGET(makeRequest("/api/state?view=board&compact=1"))).status, 401);
+
+    // Seed realistic 3-cluster OKLCH swatches + extra garments to mirror live
+    // enriched closets and verify >75% wire byte reduction on a 75-look board.
+    const realisticSwatches = [
+      { hex: "#2b3a4a", L: 0.34, C: 0.04, H: 255, weight: 0.62, undertone: "cool", value: "dark" },
+      { hex: "#5a6875", L: 0.51, C: 0.03, H: 248, weight: 0.24, undertone: "cool", value: "mid" },
+      { hex: "#c7ced4", L: 0.84, C: 0.01, H: 240, weight: 0.14, undertone: "neutral", value: "light" },
+    ];
+    const extraAlice = Array.from({ length: 6 }, (_, i) =>
+      makeGarment({
+        id: `alice_compact_trousers_${i}`,
+        name: `Alice Compact Trousers ${i}`,
+        category: "trousers",
+        colorFamily: i % 2 === 0 ? "navy" : "charcoal",
+      })
+    );
+    const aliceExclusive = makeGarment({
+      id: "alice_only_compact_shirt",
+      name: "Alice Exclusive Compact Shirt",
+      category: "shirt",
+      colorFamily: "light_blue",
+    });
+    const bossExclusive = makeGarment({
+      id: "boss_only_compact_shirt",
+      name: "Boss Exclusive Compact Shirt",
+      category: "shirt",
+      colorFamily: "white",
+    });
+    runWithTenant(alice, () => {
+      insertGarmentsBatch([...extraAlice, aliceExclusive]);
+      const aliceCtx = getTenantDbPool().get(path.resolve(getUserDataDir(alice.slug)));
+      assert.ok(aliceCtx);
+      aliceCtx.db
+        .prepare("UPDATE garments SET swatches_json = ?, notes = ?")
+        .run(JSON.stringify(realisticSwatches), "Mid-weight tailored weave for temperate commute.");
+      aliceCtx.garmentsCache = null;
+    });
+    runWithTenant(boss, () => {
+      insertGarmentsBatch([bossExclusive]);
+    });
+
+    const fullRes = await stateGET(
+      makeRequest("/api/state?view=board&mode=office_smart", { cookie: aliceCookie })
+    );
+    assert.equal(fullRes.status, 200);
+    const fullText = await fullRes.text();
+    const fullPayload = JSON.parse(fullText) as TodayViewPayload;
+    assert.ok(Array.isArray(fullPayload.todayOutfits));
+    assert.ok(fullPayload.todayOutfits.length >= 25);
+
+    const compactRes = await stateGET(
+      makeRequest("/api/state?view=board&compact=1&mode=office_smart", { cookie: aliceCookie })
+    );
+    assert.equal(compactRes.status, 200);
+    const compactText = await compactRes.text();
+    const compactPayload = JSON.parse(compactText) as CompactBoardViewPayload;
+
+    assert.equal("todayOutfits" in compactPayload, false);
+    assert.equal(typeof compactPayload.garmentsById, "object");
+    assert.ok(Array.isArray(compactPayload.todayOutfitsCompact));
+    assert.equal(compactPayload.snapshotKey, fullPayload.snapshotKey);
+    assert.equal(compactPayload.todayOutfitsTotal, fullPayload.todayOutfitsTotal);
+    assert.equal(compactPayload.lookbooksCount, fullPayload.lookbooksCount);
+    assert.deepEqual(compactPayload.closetSummary, fullPayload.closetSummary);
+
+    const hydrated = hydrateTodayViewPayload(compactPayload);
+    assert.deepEqual(hydrated, fullPayload);
+
+    // Hydrated outfits share identical Garment object references for reused IDs.
+    const seenRefs = new Map<string, Garment>();
+    let sharedRefChecks = 0;
+    for (const outfit of hydrated.todayOutfits) {
+      for (const g of [outfit.slots.baseTop, outfit.slots.trousers, outfit.slots.footwear]) {
+        if (!g) continue;
+        const prev = seenRefs.get(g.id);
+        if (prev) {
+          assert.equal(g, prev, `expected shared object reference for garment ${g.id}`);
+          sharedRefChecks += 1;
+        } else {
+          seenRefs.set(g.id, g);
+        }
+      }
+    }
+    assert.ok(sharedRefChecks > 0, "expected repeated garments across the board");
+
+    const fullBytes = Buffer.byteLength(fullText, "utf8");
+    const compactBytes = Buffer.byteLength(compactText, "utf8");
+    const reductionPct = ((fullBytes - compactBytes) / fullBytes) * 100;
+    assert.ok(
+      reductionPct > 75,
+      `expected >75% wire byte reduction for compact board, got ${reductionPct.toFixed(1)}% (${compactBytes}/${fullBytes} bytes)`
+    );
+
+    // Cross-tenant isolation: distinct snapshotKey and zero garment leakage.
+    const bossCompactRes = await stateGET(
+      makeRequest("/api/state?view=board&compact=1&mode=office_smart", { cookie: bossCookie })
+    );
+    assert.equal(bossCompactRes.status, 200);
+    const bossCompact = (await bossCompactRes.json()) as CompactBoardViewPayload;
+    assert.notEqual(bossCompact.snapshotKey, compactPayload.snapshotKey);
+    assert.equal("alice_only_compact_shirt" in bossCompact.garmentsById, false);
+    assert.equal("boss_only_compact_shirt" in compactPayload.garmentsById, false);
+  });
+
+  it("skips garment/lookbook/affinity loads on warm today/board/week hits, caches calibration views on full, and honors laundry timer expiry", async () => {
+    const initialToday = (await (
+      await stateGET(
+        makeRequest("/api/state?view=today&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json()) as TodayViewPayload;
+    const initialWeek = await (
+      await stateGET(
+        makeRequest("/api/state?view=week&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    assert.equal(initialWeek.weekPlan.length, 5);
+
+    const ctx = getTenantDbPool().get(path.resolve(getUserDataDir(alice.slug)));
+    assert.ok(ctx, "expected active TenantDbContext for alice");
+    // Drop parsed repo caches without bumping ctx.revision so a warm solve-cache
+    // hit must leave them unset.
+    ctx.garmentsCache = null;
+    ctx.lookbooksCache = null;
+    ctx.affinityCache = null;
+
+    const warmToday = (await (
+      await stateGET(
+        makeRequest("/api/state?view=today&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json()) as TodayViewPayload;
+    assert.equal(warmToday.snapshotKey, initialToday.snapshotKey);
+    assert.equal(warmToday.lookbooksCount, initialToday.lookbooksCount);
+    assert.deepEqual(warmToday.closetSummary, initialToday.closetSummary);
+    assert.equal(ctx.garmentsCache, null);
+    assert.equal(ctx.lookbooksCache, null);
+    assert.equal(ctx.affinityCache, null);
+
+    const warmBoard = (await (
+      await stateGET(
+        makeRequest("/api/state?view=board&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json()) as TodayViewPayload;
+    assert.equal(warmBoard.snapshotKey, initialToday.snapshotKey);
+    assert.equal(warmBoard.lookbooksCount, initialToday.lookbooksCount);
+    assert.deepEqual(warmBoard.closetSummary, initialToday.closetSummary);
+    assert.equal(ctx.garmentsCache, null);
+    assert.equal(ctx.lookbooksCache, null);
+    assert.equal(ctx.affinityCache, null);
+
+    const warmCompact = (await (
+      await stateGET(
+        makeRequest("/api/state?view=board&compact=1&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json()) as CompactBoardViewPayload;
+    assert.equal(warmCompact.snapshotKey, initialToday.snapshotKey);
+    assert.equal(ctx.garmentsCache, null);
+    assert.equal(ctx.lookbooksCache, null);
+    assert.equal(ctx.affinityCache, null);
+
+    const warmWeek = await (
+      await stateGET(
+        makeRequest("/api/state?view=week&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json();
+    assert.equal(warmWeek.snapshotKey, initialWeek.snapshotKey);
+    assert.equal(ctx.garmentsCache, null);
+    assert.equal(ctx.lookbooksCache, null);
+    assert.equal(ctx.affinityCache, null);
+
+    // view=full populates __heimdallCalibrationViewCache and reuses it on repeat.
+    const full1 = await (
+      await stateGET(
+        makeRequest("/api/state?view=full&includeWeek=0&mode=office_smart", {
+          cookie: aliceCookie,
+        })
+      )
+    ).json();
+    assert.ok(full1.formalityAudit);
+    assert.ok(full1.calibrationOverview);
+    const calCache = (
+      globalThis as unknown as Record<string, Map<string, unknown> | undefined>
+    ).__heimdallCalibrationViewCache;
+    assert.ok(calCache && calCache.size >= 1);
+    const cachedCalEntry = calCache.values().next().value;
+
+    const full2 = await (
+      await stateGET(
+        makeRequest("/api/state?view=full&includeWeek=0&mode=office_smart", {
+          cookie: aliceCookie,
+        })
+      )
+    ).json();
+    assert.equal(calCache.values().next().value, cachedCalEntry);
+    assert.deepEqual(full2.formalityAudit, full1.formalityAudit);
+    assert.deepEqual(full2.calibrationOverview, full1.calibrationOverview);
+
+    // Expiring a laundry timer forces advanceLaundryTimers() to bump dbRevision
+    // even when today would otherwise hit TODAY_SOLVE_CACHE.
+    ctx.db
+      .prepare(
+        "UPDATE garments SET laundry_state = 'airing_rest', ready_at = ? WHERE id = ?"
+      )
+      .run("2020-01-01T00:00:00.000Z", "m_shirt_white");
+    ctx.lastTimerCheckMs = 0;
+
+    const afterTimer = (await (
+      await stateGET(
+        makeRequest("/api/state?view=today&mode=office_smart", { cookie: aliceCookie })
+      )
+    ).json()) as TodayViewPayload;
+    assert.notEqual(afterTimer.snapshotKey, initialToday.snapshotKey);
+    const row = ctx.db
+      .prepare("SELECT laundry_state FROM garments WHERE id = ?")
+      .get("m_shirt_white") as { laundry_state: string };
+    assert.equal(row.laundry_state, "clean_ready");
   });
 });

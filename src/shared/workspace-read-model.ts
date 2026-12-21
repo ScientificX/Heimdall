@@ -1,20 +1,24 @@
 /**
  * @module shared/workspace-read-model
- * OWNS: Pure HD-041 staged `/api/state` request planner, generation-guarded slice reducer, and empty-Today fallback rules.
+ * OWNS: Pure HD-041/HD-046 staged `/api/state` request planner, stale-slice & post-mutation refresh planner, compact board codec, generation-guarded slice reducer, and empty-Today fallback rules.
  * COLLABORATORS: `./closet-summary`, `./url-router`, consumed by `useWorkspaceData` and `useWorkspaceOrchestrator`
- * INVARIANTS & TRAPS: Pure isomorphic TS; late head responses must never shorten an already-loaded 75-look board.
- * DEBUG TRIAGE: Unnecessary `board`/`week` fetch on boot -> `planWorkspaceRequests()` / `shouldResolveEmptyTodayFallback()`.
+ * INVARIANTS & TRAPS: Pure isomorphic TS; late head responses must never shorten an already-loaded 75-look board unless `replaceStaleBoard` is explicitly set.
+ * DEBUG TRIAGE: Unnecessary `board`/`week`/`full` fetch on boot or mutation -> `planWorkspaceRequests()` / `planPostMutationRefresh()` / `shouldResolveEmptyTodayFallback()`.
  */
 
 import type {
   AppConfig,
+  CompactOutfitSlots,
+  CompactScoredOutfit,
   CurrentUserPayload,
   DailyForecastSummary,
   DayMode,
   DirectImgenMode,
   FocusedOutfitResolution,
+  Garment,
   InstancePolicySummary,
   NightlySchedulerStatus,
+  OutfitSlots,
   ScoredOutfit,
 } from "../types";
 import type { ActiveTab, TodayViewMode } from "./url-router";
@@ -58,6 +62,132 @@ export interface TodayViewPayload {
   lookbooksCount: number;
   closetSummary: ClosetSummary;
   focusedOutfit?: FocusedOutfitResolution | null;
+}
+
+export interface CompactBoardViewPayload {
+  snapshotKey: string;
+  todayWeather: DailyForecastSummary;
+  garmentsById: Record<string, Garment>;
+  todayOutfitsCompact: CompactScoredOutfit[];
+  todayOutfitsTotal: number;
+  lookbooksCount: number;
+  closetSummary: ClosetSummary;
+  focusedOutfit?: FocusedOutfitResolution | null;
+}
+
+const OPTIONAL_SLOT_KEYS = ["midLayer", "blazer", "outerwear"] as const;
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function registerGarment(garment: Garment, garmentsById: Record<string, Garment>): string {
+  if (!hasOwn(garmentsById, garment.id)) {
+    garmentsById[garment.id] = garment;
+  }
+  return garment.id;
+}
+
+function lookupGarment(
+  garmentsById: Record<string, Garment>,
+  id: string | null | undefined,
+  slotName: string,
+  signatureHash: string
+): Garment {
+  if (typeof id !== "string" || !hasOwn(garmentsById, id) || !garmentsById[id]) {
+    throw new Error(
+      `Compact board payload is missing required ${slotName} garment "${String(id)}" for outfit "${signatureHash}"`
+    );
+  }
+  return garmentsById[id];
+}
+
+/**
+ * Deduplicates `Garment` objects across a `TodayViewPayload` into `garmentsById`
+ * and replaces slot objects with IDs while preserving `undefined` vs `null` on
+ * optional layers.
+ */
+export function compactBoardPayload(payload: TodayViewPayload): CompactBoardViewPayload {
+  const garmentsById: Record<string, Garment> = {};
+  const todayOutfitsCompact: CompactScoredOutfit[] = payload.todayOutfits.map((outfit) => {
+    const slots: CompactOutfitSlots = {
+      baseTop: registerGarment(outfit.slots.baseTop, garmentsById),
+      trousers:
+        outfit.slots.trousers === null ? null : registerGarment(outfit.slots.trousers, garmentsById),
+      footwear: registerGarment(outfit.slots.footwear, garmentsById),
+    };
+    for (const key of OPTIONAL_SLOT_KEYS) {
+      if (key in outfit.slots) {
+        const value = outfit.slots[key];
+        slots[key] =
+          value === undefined ? undefined : value === null ? null : registerGarment(value, garmentsById);
+      }
+    }
+    return { ...outfit, slots };
+  });
+
+  const compact: CompactBoardViewPayload = {
+    snapshotKey: payload.snapshotKey,
+    todayWeather: payload.todayWeather,
+    garmentsById,
+    todayOutfitsCompact,
+    todayOutfitsTotal: payload.todayOutfitsTotal,
+    lookbooksCount: payload.lookbooksCount,
+    closetSummary: payload.closetSummary,
+  };
+  if ("focusedOutfit" in payload) {
+    compact.focusedOutfit = payload.focusedOutfit;
+  }
+  return compact;
+}
+
+/**
+ * Rehydrates a `CompactBoardViewPayload` into a `TodayViewPayload`, sharing
+ * identical `Garment` object references across outfits. Non-compact payloads
+ * are returned unchanged.
+ */
+export function hydrateTodayViewPayload(
+  raw: TodayViewPayload | CompactBoardViewPayload
+): TodayViewPayload {
+  if (!("todayOutfitsCompact" in raw)) {
+    return raw;
+  }
+  const { garmentsById } = raw;
+  const todayOutfits: ScoredOutfit[] = raw.todayOutfitsCompact.map((outfit) => {
+    const slots: OutfitSlots = {
+      baseTop: lookupGarment(garmentsById, outfit.slots.baseTop, "baseTop", outfit.signatureHash),
+      trousers:
+        outfit.slots.trousers === null
+          ? null
+          : lookupGarment(garmentsById, outfit.slots.trousers, "trousers", outfit.signatureHash),
+      footwear: lookupGarment(garmentsById, outfit.slots.footwear, "footwear", outfit.signatureHash),
+    };
+    for (const key of OPTIONAL_SLOT_KEYS) {
+      if (key in outfit.slots) {
+        const value = outfit.slots[key];
+        slots[key] =
+          value === undefined
+            ? undefined
+            : value === null
+              ? null
+              : lookupGarment(garmentsById, value, key, outfit.signatureHash);
+      }
+    }
+    return { ...outfit, slots };
+  });
+
+  const hydrated: TodayViewPayload = {
+    snapshotKey: raw.snapshotKey,
+    todayWeather: raw.todayWeather,
+    todayOutfits,
+    todayOutfitsTotal: raw.todayOutfitsTotal,
+    lookbooksCount: raw.lookbooksCount,
+    closetSummary: raw.closetSummary,
+  };
+  if ("focusedOutfit" in raw) {
+    hydrated.focusedOutfit = raw.focusedOutfit;
+  }
+  return hydrated;
 }
 
 export interface WeekViewPayload {
@@ -163,6 +293,7 @@ export type WorkspaceSliceEvent =
       payload: TodayViewPayload;
       generation: number;
       currentGeneration: number;
+      replaceStaleBoard?: boolean;
     }
   | {
       type: "board";
@@ -201,11 +332,14 @@ export function reduceWorkspaceSlices(
       return EMPTY_WORKSPACE_SLICES;
     case "head": {
       if (event.generation !== event.currentGeneration) return state;
-      if (state.board) {
+      if (state.board && !event.replaceStaleBoard) {
         // A board (or full snapshot) is already authoritative; never let a
         // five-item head shorten it. A different snapshot key means the head
         // belongs to an older solve — discard it.
         return state;
+      }
+      if (event.replaceStaleBoard) {
+        return { ...state, head: toHeadSlice(event.payload), board: null };
       }
       return { ...state, head: toHeadSlice(event.payload) };
     }
@@ -308,6 +442,20 @@ export function isBoardReady(state: WorkspaceSliceState): boolean {
  * Request planning
  * ------------------------------------------------------------------------- */
 
+export interface StaleSlices {
+  today: boolean;
+  board: boolean;
+  week: boolean;
+  full: boolean;
+}
+
+export const EMPTY_STALE_SLICES: StaleSlices = {
+  today: false,
+  board: false,
+  week: false,
+  full: false,
+};
+
 export interface WorkspaceRequestInput {
   routeReady: boolean;
   tab: ActiveTab;
@@ -329,6 +477,10 @@ export interface WorkspaceRequestInput {
    * office_smart Today with no pin/deep link.
    */
   wantWeek: boolean;
+  /**
+   * HD-046 lazy invalidation flags for already-loaded off-screen slices.
+   */
+  staleSlices?: Partial<StaleSlices>;
 }
 
 export interface WorkspaceRequestPlan {
@@ -350,6 +502,7 @@ export const EMPTY_REQUEST_PLAN: WorkspaceRequestPlan = {
 export function planWorkspaceRequests(input: WorkspaceRequestInput): WorkspaceRequestPlan {
   if (!input.routeReady) return { ...EMPTY_REQUEST_PLAN };
   const plan: WorkspaceRequestPlan = { boot: !input.hasBoot, today: false, board: false, week: false, full: false };
+  const stale = input.staleSlices;
   // Only hydrated slices count for Today. A full snapshot from an earlier
   // mode/query still lives in the model (for non-Today tabs) after `reset-today`
   // and must not suppress the new mode's head/board request.
@@ -359,21 +512,128 @@ export function planWorkspaceRequests(input: WorkspaceRequestInput): WorkspaceRe
     if (input.todayView === "deck") {
       // Deck and deep links always need the full board — never settle for the
       // five-item head. A full response hydrates the board slice too.
-      plan.board = !input.hasBoard;
+      plan.board = !input.hasBoard || Boolean(stale?.board);
     } else {
-      plan.today = !hasTodayData;
-      if (input.wantBoard && !input.hasBoard) {
+      plan.today = !hasTodayData || Boolean(stale?.today);
+      if (input.wantBoard && (!input.hasBoard || Boolean(stale?.board))) {
         plan.board = true;
       }
     }
   } else if (input.tab === "week") {
-    plan.week = !input.hasWeek;
+    plan.week = !input.hasWeek || Boolean(stale?.week);
   } else {
-    plan.full = !input.hasFull;
+    plan.full = !input.hasFull || Boolean(stale?.full);
   }
 
-  if (input.wantWeek && !input.hasWeek) plan.week = true;
+  if (input.wantWeek && (!input.hasWeek || Boolean(stale?.week))) plan.week = true;
   return plan;
+}
+
+/* ---------------------------------------------------------------------------
+ * Post-mutation staged refresh planning (HD-046)
+ * ------------------------------------------------------------------------- */
+
+export type MutationPatchTarget = "bakeQueue" | "archivedCombinations" | "tasteProfile";
+
+const PATCH_ONLY_TARGETS: Record<string, MutationPatchTarget> = {
+  queue_bake_lookbook: "bakeQueue",
+  remove_bake_queue_item: "bakeQueue",
+  clear_bake_queue: "bakeQueue",
+  update_archived_reason: "archivedCombinations",
+  dismiss_taste_calibrator_prompt: "tasteProfile",
+};
+
+export interface PostMutationRefreshInput {
+  action: string;
+  activeTab: ActiveTab;
+  todayView: TodayViewMode;
+  isMobile: boolean;
+  wantBoard: boolean;
+  hasBoardLoaded: boolean;
+  loadedSlices: {
+    head: boolean;
+    board: boolean;
+    week: boolean;
+    full: boolean;
+  };
+}
+
+export interface PostMutationRefreshPlan {
+  mode: "patch_only" | "refetch_active";
+  patchTarget?: MutationPatchTarget;
+  fetch: {
+    today: boolean;
+    board: boolean;
+    week: boolean;
+    full: boolean;
+    includeWeek: boolean;
+  };
+  markStale: StaleSlices;
+}
+
+export function planPostMutationRefresh(input: PostMutationRefreshInput): PostMutationRefreshPlan {
+  const patchTarget = hasOwn(PATCH_ONLY_TARGETS, input.action)
+    ? PATCH_ONLY_TARGETS[input.action]
+    : undefined;
+  if (patchTarget) {
+    return {
+      mode: "patch_only",
+      patchTarget,
+      fetch: { today: false, board: false, week: false, full: false, includeWeek: false },
+      markStale: { ...EMPTY_STALE_SLICES },
+    };
+  }
+
+  const { activeTab, todayView, isMobile, wantBoard, hasBoardLoaded, loadedSlices } = input;
+  if (activeTab === "today") {
+    const needsBoard = todayView === "deck" || (isMobile && (wantBoard || hasBoardLoaded));
+    if (needsBoard) {
+      return {
+        mode: "refetch_active",
+        fetch: { today: false, board: true, week: false, full: false, includeWeek: false },
+        markStale: {
+          today: false,
+          board: false,
+          week: loadedSlices.week,
+          full: loadedSlices.full,
+        },
+      };
+    }
+    return {
+      mode: "refetch_active",
+      fetch: { today: true, board: false, week: false, full: false, includeWeek: false },
+      markStale: {
+        today: false,
+        board: loadedSlices.board,
+        week: loadedSlices.week,
+        full: loadedSlices.full,
+      },
+    };
+  }
+
+  if (activeTab === "week") {
+    return {
+      mode: "refetch_active",
+      fetch: { today: false, board: false, week: true, full: false, includeWeek: false },
+      markStale: {
+        today: loadedSlices.head,
+        board: loadedSlices.board,
+        week: false,
+        full: loadedSlices.full,
+      },
+    };
+  }
+
+  return {
+    mode: "refetch_active",
+    fetch: { today: false, board: false, week: false, full: true, includeWeek: false },
+    markStale: {
+      today: false,
+      board: false,
+      week: loadedSlices.week,
+      full: false,
+    },
+  };
 }
 
 /* ---------------------------------------------------------------------------
@@ -437,6 +697,7 @@ export interface StateQueryInput {
   outfit?: string | null;
   includeWeek?: boolean;
   slim?: boolean;
+  compact?: boolean;
 }
 
 export function buildStateQuery(input: StateQueryInput): string {
@@ -449,5 +710,6 @@ export function buildStateQuery(input: StateQueryInput): string {
   if (input.outfit) params.set("outfit", input.outfit);
   if (input.includeWeek !== undefined) params.set("includeWeek", input.includeWeek ? "1" : "0");
   if (input.slim) params.set("slim", "1");
+  if (input.compact) params.set("compact", "1");
   return params.toString();
 }

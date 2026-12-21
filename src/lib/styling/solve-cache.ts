@@ -1,16 +1,22 @@
 import type { ScoredOutfit } from "../../types";
+import type { ClosetSummary } from "../../shared/closet-summary";
 import type { WeekPlanDay } from "../../shared/workspace-read-model";
 
 /**
- * HD-041 — shared server-side solve caches.
+ * HD-041 / HD-046 — shared server-side solve caches.
  *
- * The Today cache holds the authoritative 75-outfit solve (`TodaySolve`), never
- * a projected head. `today` and `board` both read the same map entry under the
- * same key; the only difference is the `.slice(0, 5)` at serialization time.
- * These names are also cleared by `clearHeimdallGlobals()` in tests/helpers/env.ts.
+ * The Today cache holds the authoritative 75-outfit solve (`TodaySolve`) plus
+ * its derived `lookbooksCount` and `closetSummary` scalars so warm `today`,
+ * `board`, and `slim` hits avoid loading `garments`, `lookbooks`, or pairwise
+ * affinity. `today` and `board` read the same map entry under the same key;
+ * the only difference is the `.slice(0, 5)` (and optional `?compact=1`) at
+ * serialization time. These names are also cleared by `clearHeimdallGlobals()`
+ * in tests/helpers/env.ts.
  */
 export interface TodaySolve {
   outfits: ScoredOutfit[];
+  lookbooksCount: number;
+  closetSummary: ClosetSummary;
 }
 
 export type WeekSolve = WeekPlanDay[];

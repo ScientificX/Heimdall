@@ -222,6 +222,7 @@ const HELD_SHELL = `(() => {
     header: Boolean(document.querySelector("header")),
     appShell: Boolean(document.getElementById("heimdall-app-shell")),
     modeTabs: document.querySelectorAll("[data-mode-tab]").length,
+    mobileOccasionTrigger: Boolean(document.querySelector("[data-mobile-occasion-trigger]")),
     skeleton: Boolean(document.querySelector("[data-today-boot-skeleton]")),
     bootChassis: text.includes("SYS.BOOT // HEIMDALL // WARDROBE ENGINE"),
     bottomNav: Boolean(document.querySelector('nav[aria-label="Primary"]')),
@@ -286,7 +287,11 @@ await ensureChrome();
     if (!painted) fail(failures, "held state: shell/skeleton did not paint while /api/state was paused");
     if (!shell.header) fail(failures, "held state: real header missing");
     if (!shell.appShell) fail(failures, "held state: app shell missing");
-    if (shell.modeTabs !== 5) fail(failures, `held state: expected 5 mode tabs, got ${shell.modeTabs}`);
+    if (shell.modeTabs !== 5 && !shell.mobileOccasionTrigger)
+      fail(
+        failures,
+        `held state: expected 5 mode tabs or mobile occasion trigger, got modeTabs=${shell.modeTabs}`
+      );
     if (!shell.skeleton) fail(failures, "held state: in-frame boot skeleton missing");
     if (shell.bootChassis) fail(failures, "held state: full-screen boot chassis is still the page gate");
     if (!shell.bottomNav) fail(failures, "held state: bottom nav missing");
@@ -361,21 +366,35 @@ for (const viewport of VIEWPORTS) {
       fail(failures, `${viewport.name}: legacy slim request used on initial boot`);
     if (timing.fcpMs === null) fail(failures, `${viewport.name}: no first-contentful-paint entry`);
 
-    // Deck: board request is allowed only after this explicit intent.
+    // Deck / Board: board request is allowed only after explicit board intent
+    // (CYCLE tab on desktop, or Occasion & Board Filter trigger on HD-047 mobile).
     const clickedDeck = await page.evaluate(`(() => {
+      const mobileOccasion = document.querySelector("button[data-mobile-occasion-trigger]");
+      if (mobileOccasion) {
+        mobileOccasion.click();
+        return "mobile-occasion";
+      }
       const btns = [...document.querySelectorAll("button[role=tab]")];
       const b = btns.find((el) => /CYCLE/i.test(el.textContent || ""));
-      if (!b) return false;
+      if (!b) return "";
       b.click();
-      return true;
+      return "desktop-cycle";
     })()`);
-    if (!clickedDeck) fail(failures, `${viewport.name}: could not find CYCLE view tab`);
+    if (!clickedDeck)
+      fail(failures, `${viewport.name}: could not find CYCLE view tab or mobile occasion trigger`);
     const boardReady = await waitFor(
       page,
       'performance.getEntriesByName("heimdall:today-board-ready").length > 0',
       20000
     );
-    if (!boardReady) fail(failures, `${viewport.name}: board did not resolve after selecting Deck`);
+    if (!boardReady) fail(failures, `${viewport.name}: board did not resolve after board intent`);
+    if (clickedDeck === "mobile-occasion") {
+      await sleep(150);
+      await page.evaluate(`(() => {
+        document.querySelector('button[aria-label="Close occasion and filter sheet"]')?.click();
+      })()`);
+      await sleep(250);
+    }
     await sleep(200);
     const afterBoard = await page.evaluate(READ_MARKS);
     const boardViews = stateRequests(afterBoard.resources).map((r) => r.view);
@@ -383,14 +402,16 @@ for (const viewport of VIEWPORTS) {
     if (!afterBoard.marks["heimdall:today-head-ready"])
       fail(failures, `${viewport.name}: Today head mark disappeared`);
 
-    // Week tab: week request only after opening it.
+    // Week tab: week request only after opening 5-DAY (desktop) or PLAN (mobile).
     const clickedWeek = await page.evaluate(`(() => {
-      const b = [...document.querySelectorAll("button")].find((el) => /5-DAY/i.test(el.textContent || ""));
+      const b = [...document.querySelectorAll("button")].find((el) =>
+        /5-DAY|\\bPLAN\\b/i.test(el.textContent || "")
+      );
       if (!b) return false;
       b.click();
       return true;
     })()`);
-    if (!clickedWeek) fail(failures, `${viewport.name}: could not find 5-DAY tab`);
+    if (!clickedWeek) fail(failures, `${viewport.name}: could not find 5-DAY / PLAN tab`);
     const weekReady = await waitFor(
       page,
       'performance.getEntriesByName("heimdall:week-ready").length > 0',

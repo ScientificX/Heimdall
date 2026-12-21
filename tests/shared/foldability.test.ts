@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  MOBILE_CARE_CLEAN_UNIT,
+  MOBILE_DOSSIER_METRICS_UNIT,
+  MOBILE_PLAN_PACKING_UNIT,
   TRIPTYCH_BAKER_UNIT,
   resolveFoldDisposition,
   resolveFoldViewKey,
@@ -51,6 +54,22 @@ describe("view-scoped foldability policy", () => {
     });
     assert.equal(resolveFoldDisposition("bogus.view", TRIPTYCH_BAKER_UNIT).presence, "absent");
     assert.equal(resolveFoldDisposition("queues.bake", "unknown.unit").presence, "absent");
+    assert.deepEqual(resolveFoldDisposition("mobile.dossier", MOBILE_DOSSIER_METRICS_UNIT), {
+      presence: "present",
+      defaultOpen: false,
+    });
+    assert.deepEqual(resolveFoldDisposition("mobile.care", MOBILE_CARE_CLEAN_UNIT), {
+      presence: "present",
+      defaultOpen: false,
+    });
+    assert.deepEqual(resolveFoldDisposition("mobile.plan.trip", MOBILE_PLAN_PACKING_UNIT), {
+      presence: "present",
+      defaultOpen: true,
+    });
+    assert.equal(
+      resolveFoldDisposition("mobile.dossier", TRIPTYCH_BAKER_UNIT).presence,
+      "absent"
+    );
   });
 
   it("returns fresh dispositions that cannot mutate the policy table", () => {

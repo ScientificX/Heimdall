@@ -14,12 +14,22 @@ export type FoldViewKey =
   | "closet.onboarding"
   | "queues.all"
   | "queues.bake"
+  | "mobile.dossier"
+  | "mobile.care"
+  | "mobile.plan.trip"
   | "render"
   | "other";
 
-export type FoldUnitId = "triptych.baker";
+export type FoldUnitId =
+  | "triptych.baker"
+  | "mobile.dossier.metrics"
+  | "mobile.care.clean"
+  | "mobile.plan.packing";
 
 export const TRIPTYCH_BAKER_UNIT: FoldUnitId = "triptych.baker";
+export const MOBILE_DOSSIER_METRICS_UNIT: FoldUnitId = "mobile.dossier.metrics";
+export const MOBILE_CARE_CLEAN_UNIT: FoldUnitId = "mobile.care.clean";
+export const MOBILE_PLAN_PACKING_UNIT: FoldUnitId = "mobile.plan.packing";
 
 export interface FoldDisposition {
   presence: "absent" | "present";
@@ -39,6 +49,9 @@ const FOLD_DEFAULTS: Readonly<
   "closet.onboarding": { [TRIPTYCH_BAKER_UNIT]: true },
   "queues.all": { [TRIPTYCH_BAKER_UNIT]: false },
   "queues.bake": { [TRIPTYCH_BAKER_UNIT]: true },
+  "mobile.dossier": { [MOBILE_DOSSIER_METRICS_UNIT]: false },
+  "mobile.care": { [MOBILE_CARE_CLEAN_UNIT]: false },
+  "mobile.plan.trip": { [MOBILE_PLAN_PACKING_UNIT]: true },
   render: {},
   other: {},
 };

@@ -33,6 +33,7 @@ interface WorkspaceModel {
   fullPending: boolean;
   fullError: string | null;
   optimistic: AppStatePayload | null;
+  wantBoard: boolean;
   wantWeek: boolean;
 }
 
@@ -79,6 +80,7 @@ export interface UseWorkspaceDataResult {
   retryBoard: () => void;
   retryWeek: () => void;
   retryFull: () => void;
+  ensureBoard: () => void;
   ensureWeek: () => void;
   fetchFullState: (opts?: {
     m?: DayMode;
@@ -177,6 +179,7 @@ const INITIAL_MODEL: WorkspaceModel = {
   fullPending: false,
   fullError: null,
   optimistic: null,
+  wantBoard: false,
   wantWeek: false,
 };
 
@@ -510,6 +513,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
         headError: null,
         boardError: null,
         optimistic: null,
+        wantBoard: false,
       };
     });
   }, [queryKey, model.queryKey]);
@@ -526,6 +530,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
       hasBoard: Boolean(model.slices.board),
       hasWeek: Boolean(model.slices.week),
       hasFull: Boolean(model.full),
+      wantBoard: model.wantBoard,
       wantWeek: model.wantWeek,
     });
     if (plan.boot && !model.bootPending) void loadBoot();
@@ -542,6 +547,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     model.boot,
     model.slices,
     model.full,
+    model.wantBoard,
     model.wantWeek,
     loadBoot,
     loadHead,
@@ -615,6 +621,10 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     await loadFull(true);
   }, [invalidate, loadFull]);
 
+  const ensureBoard = useCallback(() => {
+    setModel((prev) => (prev.wantBoard ? prev : { ...prev, wantBoard: true }));
+  }, []);
+
   const ensureWeek = useCallback(() => {
     setModel((prev) => (prev.wantWeek ? prev : { ...prev, wantWeek: true }));
   }, []);
@@ -686,6 +696,7 @@ export function useWorkspaceData(options: UseWorkspaceDataOptions): UseWorkspace
     retryBoard,
     retryWeek,
     retryFull,
+    ensureBoard,
     ensureWeek,
     fetchFullState,
     refreshFull,

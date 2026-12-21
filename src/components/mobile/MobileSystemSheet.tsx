@@ -6,12 +6,13 @@ import { DialogSurface } from "@/components/ui/DialogSurface";
 import { useDialogSurface } from "@/hooks/useDialogSurface";
 import type { HeimdallTheme } from "@/hooks/useHeimdallTheme";
 
-interface MobileMenuSheetProps {
+export interface MobileSystemSheetProps {
   open: boolean;
   onClose: () => void;
   theme: HeimdallTheme;
   onToggleTheme: () => void;
   isAdmin: boolean;
+  onOpenQueues: () => void;
   onOpenConfig: () => void;
   onOpenCalibrator: () => void;
   onSignOut: () => void;
@@ -23,20 +24,33 @@ interface MobileMenuSheetProps {
   role: string;
   garmentCount: number;
   lookbookCount: number;
+  bakeQueueCount: number;
+  archivedCount: number;
+  retagCount: number;
+  activeLaneLabel: string;
+  isTasteCalibrated: boolean;
 }
 
 const ROW =
-  "w-full min-h-[52px] px-3 py-2.5 flex items-center justify-between gap-3 text-left border-b border-[var(--border-grid)] bg-[var(--bg-panel)] hover:bg-[var(--bg-recessed)]";
+  "w-full min-h-[50px] px-3 py-2 flex items-center justify-between gap-3 text-left border-b border-[var(--border-grid)] bg-[var(--bg-panel)] hover:bg-[var(--bg-recessed)]";
 
-function MenuValue({ children, tone }: { children: React.ReactNode; tone?: "volt" | "crimson" }) {
+function SysValue({
+  children,
+  tone,
+}: {
+  children: React.ReactNode;
+  tone?: "volt" | "crimson" | "orange";
+}) {
   return (
     <span
-      className={`shrink-0 border border-[var(--border-strong)] px-1.5 py-0.5 text-[0.6875rem] font-bold uppercase tracking-[0.04em] ${
+      className={`shrink-0 border border-[var(--border-strong)] px-2 py-0.5 text-[0.6875rem] font-bold uppercase tracking-[0.04em] tabular-nums ${
         tone === "volt"
-          ? "bg-[var(--signal-volt)] text-[#090A0D]"
-          : tone === "crimson"
-            ? "text-[var(--signal-crimson)]"
-            : "bg-[var(--bg-panel)] text-[var(--ink-primary)]"
+          ? "bg-[var(--signal-volt)] text-[#090A0D] border-[#090A0D]"
+          : tone === "orange"
+            ? "bg-[var(--signal-orange)] text-[#090A0D] border-[#090A0D]"
+            : tone === "crimson"
+              ? "text-[var(--signal-crimson)] border-[var(--signal-crimson)]"
+              : "bg-[var(--bg-panel)] text-[var(--ink-primary)]"
       }`}
     >
       {children}
@@ -45,16 +59,19 @@ function MenuValue({ children, tone }: { children: React.ReactNode; tone?: "volt
 }
 
 /**
- * HD-040 — below `sm`, the header's utility cluster lives here so the 320px
- * header only has brand + weather + a 44px MENU control. Uses the shared
- * DialogSurface contract (focus trap, inert shell, scroll lock, Back close).
+ * HD-047 — Top-right `SYS` drawer (`<768px`).
+ *
+ * Houses occasional pipeline & governance surfaces (`QUEUES`, `30S CALIBRATOR`,
+ * `SETTINGS`, `ADMIN`), Wardrobe `SCOPE` switches, `THEME`, and `SIGN OUT` so
+ * the primary bottom bar stays focused on the 4 daily tasks.
  */
-export function MobileMenuSheet({
+export function MobileSystemSheet({
   open,
   onClose,
   theme,
   onToggleTheme,
   isAdmin,
+  onOpenQueues,
   onOpenConfig,
   onOpenCalibrator,
   onSignOut,
@@ -66,7 +83,12 @@ export function MobileMenuSheet({
   role,
   garmentCount,
   lookbookCount,
-}: MobileMenuSheetProps) {
+  bakeQueueCount,
+  archivedCount,
+  retagCount,
+  activeLaneLabel,
+  isTasteCalibrated,
+}: MobileSystemSheetProps) {
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const { surfaceRef } = useDialogSurface<HTMLDivElement>({
     open,
@@ -77,10 +99,12 @@ export function MobileMenuSheet({
 
   if (!open) return null;
 
+  const totalQueueCount = bakeQueueCount + archivedCount + retagCount;
+
   return (
     <DialogSurface>
       <div
-        className="fixed inset-0 z-[70] flex items-end justify-center bg-[#090A0D]/80"
+        className="fixed inset-0 z-[70] flex items-end justify-center bg-[#090A0D]/78"
         onClick={onClose}
       >
         <div
@@ -88,12 +112,12 @@ export function MobileMenuSheet({
           role="dialog"
           aria-modal="true"
           aria-labelledby="mobile-menu-title"
-          className="w-full max-h-[92dvh] flex flex-col bg-[var(--bg-panel)] text-[var(--ink-primary)] border-t border-[var(--border-strong)] pb-safe"
+          className="w-full max-h-[90dvh] flex flex-col bg-[var(--bg-panel)] text-[var(--ink-primary)] border-t-2 border-[var(--border-strong)] pb-safe"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="chrome-cap-strip shrink-0">
             <span id="mobile-menu-title" className="dymo-punch">
-              SYS.MENU // MOBILE UTILITIES
+              SYS.MENU // PIPELINES &amp; CONTROLS
             </span>
             <button
               ref={closeButtonRef}
@@ -119,21 +143,54 @@ export function MobileMenuSheet({
             <div className="flex flex-col">
               <button
                 type="button"
+                onClick={onOpenQueues}
+                data-mobile-sys-queues=""
+                className={ROW}
+              >
+                <span className="min-w-0">
+                  <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
+                    [01] QUEUES &amp; PIPELINE HUB
+                  </span>
+                  <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5 tabular-nums">
+                    BAKE {bakeQueueCount} · ARCH {archivedCount} · RETAG {retagCount}
+                  </span>
+                </span>
+                <SysValue tone={bakeQueueCount > 0 || retagCount > 0 ? "volt" : undefined}>
+                  {totalQueueCount > 0 ? `${totalQueueCount} ->` : "OPEN ->"}
+                </SysValue>
+              </button>
+
+              <button type="button" onClick={onOpenCalibrator} className={ROW}>
+                <span className="min-w-0">
+                  <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
+                    [02] 30S TASTE CALIBRATOR
+                  </span>
+                  <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5">
+                    Active lane: {activeLaneLabel}
+                  </span>
+                </span>
+                <SysValue tone={!isTasteCalibrated ? "volt" : undefined}>
+                  {!isTasteCalibrated ? "INIT ->" : "RUN ->"}
+                </SysValue>
+              </button>
+
+              <button
+                type="button"
                 aria-pressed={includeIncomingOrders}
                 onClick={onToggleIncomingOrders}
                 className={ROW}
               >
                 <span className="min-w-0">
                   <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
-                    [01] SCOPE // INCOMING ORDERS
+                    [03] SCOPE // INCOMING ORDERS
                   </span>
-                  <span className="block text-[0.625rem] text-[var(--ink-secondary)] mt-0.5">
+                  <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5">
                     Include incoming wardrobe orders in recommendations
                   </span>
                 </span>
-                <MenuValue tone={includeIncomingOrders ? "volt" : undefined}>
+                <SysValue tone={includeIncomingOrders ? "volt" : undefined}>
                   {includeIncomingOrders ? "ON" : "OFF"}
-                </MenuValue>
+                </SysValue>
               </button>
 
               <button
@@ -144,66 +201,54 @@ export function MobileMenuSheet({
               >
                 <span className="min-w-0">
                   <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
-                    [02] SCOPE // WISHLIST TROUSERS
+                    [04] SCOPE // WISHLIST PREVIEW
                   </span>
-                  <span className="block text-[0.625rem] text-[var(--ink-secondary)] mt-0.5">
-                    Preview straight mid-grey flannels &amp; stone chinos
+                  <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5">
+                    Preview prospective wardrobe pieces
                   </span>
                 </span>
-                <MenuValue tone={wishlistPreview ? "volt" : undefined}>
+                <SysValue tone={wishlistPreview ? "volt" : undefined}>
                   {wishlistPreview ? "ON" : "OFF"}
-                </MenuValue>
+                </SysValue>
               </button>
 
               <button type="button" onClick={onToggleTheme} className={ROW}>
                 <span className="min-w-0">
                   <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
-                    [03] THEME
+                    [05] APPEARANCE THEME
                   </span>
-                  <span className="block text-[0.625rem] text-[var(--ink-secondary)] mt-0.5">
+                  <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5">
                     {theme === "light" ? "Archival Xerox Light" : "Anodized Obsidian Dark"}
                   </span>
                 </span>
-                <MenuValue>{theme === "light" ? "[DRK]" : "[LGT]"}</MenuValue>
+                <SysValue>{theme === "light" ? "[DRK]" : "[LGT]"}</SysValue>
               </button>
-
-              <button type="button" onClick={onOpenCalibrator} className={ROW}>
-                <span className="min-w-0">
-                  <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
-                    [04] 30S TASTE CALIBRATOR
-                  </span>
-                  <span className="block text-[0.625rem] text-[var(--ink-secondary)] mt-0.5">
-                    Apples-to-apples looks in the active lane
-                  </span>
-                </span>
-                <MenuValue>RUN -&gt;</MenuValue>
-              </button>
-
-              {isAdmin && (
-                <Link href="/admin" onClick={onClose} className={ROW}>
-                  <span className="min-w-0">
-                    <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
-                      [05] ADMIN CONSOLE
-                    </span>
-                    <span className="block text-[0.625rem] text-[var(--ink-secondary)] mt-0.5">
-                      Users, invites, quotas &amp; the job queue
-                    </span>
-                  </span>
-                  <MenuValue>-&gt;</MenuValue>
-                </Link>
-              )}
 
               <button type="button" onClick={onOpenConfig} className={ROW}>
                 <span className="min-w-0">
                   <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
                     [06] SETTINGS / CONFIG.JSON
                   </span>
-                  <span className="block text-[0.625rem] text-[var(--ink-secondary)] mt-0.5">
+                  <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5">
                     Profile, gateway, integrations &amp; schedule
                   </span>
                 </span>
-                <MenuValue>-&gt;</MenuValue>
+                <SysValue>-&gt;</SysValue>
               </button>
+
+              {isAdmin && (
+                <Link href="/admin" onClick={onClose} className={ROW}>
+                  <span className="min-w-0">
+                    <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
+                      [07] ADMIN CONSOLE
+                    </span>
+                    <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5">
+                      Users, invites, quotas &amp; the job queue
+                    </span>
+                  </span>
+                  <SysValue>-&gt;</SysValue>
+                </Link>
+              )}
 
               <button
                 type="button"
@@ -212,19 +257,15 @@ export function MobileMenuSheet({
               >
                 <span className="min-w-0">
                   <span className="block text-[0.6875rem] font-bold uppercase tracking-[0.05em]">
-                    [07] SIGN OUT
+                    [{isAdmin ? "08" : "07"}] SIGN OUT
                   </span>
-                  <span className="block text-[0.625rem] text-[var(--ink-secondary)] mt-0.5">
+                  <span className="block text-[0.6875rem] text-[var(--ink-secondary)] mt-0.5">
                     End this session
                   </span>
                 </span>
-                <MenuValue tone="crimson">[OUT]</MenuValue>
+                <SysValue tone="crimson">[OUT]</SysValue>
               </button>
             </div>
-          </div>
-
-          <div className="shrink-0 px-3 py-2 border-t border-[var(--border-grid)] text-[0.625rem] uppercase tracking-[0.05em] text-[var(--ink-secondary)]">
-            TAP OUTSIDE OR PRESS BACK TO CLOSE
           </div>
         </div>
       </div>

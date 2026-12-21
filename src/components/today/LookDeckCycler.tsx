@@ -7,6 +7,7 @@ import { OutfitCard, type SwappableSlotRole } from "@/components/today/OutfitCar
 import { OutfitRenderActions } from "@/components/today/OutfitRenderActions";
 import { resolveAdjacentDeckIndex, resolveDeckSelection } from "@/shared/deck-selection";
 import { appendMediaVersion } from "@/shared/media-url";
+import { findBestSlotSwap, getSubVibesForMode } from "@/shared/sub-vibes";
 import type { DayMode, FocusedOutfitResolution, ScoredOutfit } from "@/types";
 
 interface LookDeckCyclerProps {
@@ -47,129 +48,6 @@ interface LookDeckCyclerProps {
   onRegenerateOutfit?: (outfit: ScoredOutfit) => Promise<void>;
   onDeleteLookbook?: (outfit: ScoredOutfit) => Promise<void>;
   onQueueForBake?: (outfit: ScoredOutfit) => Promise<void>;
-}
-
-interface SubVibeDef {
-  id: string;
-  label: string;
-  match: (o: ScoredOutfit) => boolean;
-}
-
-function getSubVibesForMode(mode: DayMode): SubVibeDef[] {
-  if (mode === "evening_drinks") {
-    return [
-      { id: "all", label: "All Evening", match: () => true },
-      {
-        id: "blazer_suiting",
-        label: "Blazer & Suiting",
-        match: (o) => Boolean(o.slots.blazer) || o.slots.midLayer?.subcategory === "waistcoat",
-      },
-      {
-        id: "dark_knit",
-        label: "Dark Knit & Layer",
-        match: (o) => Boolean(o.slots.midLayer) && !o.slots.blazer,
-      },
-      {
-        id: "coat_night",
-        label: "Coat & Jacket Night",
-        match: (o) => Boolean(o.slots.outerwear),
-      },
-      {
-        id: "smart_solo",
-        label: "Smart Polo & Shirt",
-        match: (o) => !o.slots.blazer && !o.slots.midLayer && !o.slots.outerwear,
-      },
-      {
-        id: "dark_denim",
-        label: "Dark Denim & Boots",
-        match: (o) =>
-          o.slots.trousers?.subcategory === "jeans" ||
-          o.slots.trousers?.subcategory === "denim_skirt",
-      },
-      {
-        id: "dresses_skirts",
-        label: "Dresses & Skirts",
-        match: (o) =>
-          o.slots.baseTop.category === "dress_jumpsuit" ||
-          o.slots.trousers?.category === "skirt",
-      },
-    ];
-  }
-
-  if (mode === "casual_weekend") {
-    return [
-      { id: "all", label: "All Weekend", match: () => true },
-      {
-        id: "jackets_gilets",
-        label: "Jackets & Gilets",
-        match: (o) => Boolean(o.slots.outerwear) || Boolean(o.slots.blazer),
-      },
-      {
-        id: "knits_hoodies",
-        label: "Knits & Hoodies",
-        match: (o) => Boolean(o.slots.midLayer),
-      },
-      {
-        id: "shirts_polos",
-        label: "Shirts & Polos",
-        match: (o) =>
-          !o.slots.midLayer &&
-          !o.slots.outerwear &&
-          (o.slots.baseTop.category === "shirt" ||
-            o.slots.baseTop.subcategory === "pique_polo" ||
-            o.slots.baseTop.subcategory === "knit_polo"),
-      },
-      {
-        id: "tees_shorts",
-        label: "Tees & Warm Weather",
-        match: (o) =>
-          o.slots.trousers?.subcategory === "joggers_shorts" ||
-          o.slots.baseTop.category === "dress_jumpsuit" ||
-          o.slots.trousers?.category === "skirt" ||
-          o.slots.baseTop.subcategory === "t_shirt" ||
-          o.slots.baseTop.subcategory === "graphic_tee",
-      },
-    ];
-  }
-
-  return [
-    { id: "all", label: "All Looks", match: () => true },
-    {
-      id: "blazers",
-      label: "Blazers & Tailoring",
-      match: (o) => Boolean(o.slots.blazer) || o.slots.midLayer?.subcategory === "waistcoat",
-    },
-    {
-      id: "knits",
-      label: "Quarter-Zips & Knits",
-      match: (o) => Boolean(o.slots.midLayer) && o.slots.midLayer?.subcategory !== "waistcoat",
-    },
-    {
-      id: "coats",
-      label: "Coats & Gilets",
-      match: (o) => Boolean(o.slots.outerwear),
-    },
-    {
-      id: "solo",
-      label: "Shirts & Dresses Solo",
-      match: (o) => !o.slots.blazer && !o.slots.midLayer && !o.slots.outerwear,
-    },
-    {
-      id: "one_piece_skirts",
-      label: "Dresses & Skirts",
-      match: (o) =>
-        o.slots.baseTop.category === "dress_jumpsuit" ||
-        o.slots.trousers?.category === "skirt",
-    },
-  ];
-}
-
-function getSlotId(o: ScoredOutfit, slotKey: SwappableSlotRole): string {
-  if (slotKey === "outer") return o.slots.blazer?.id || o.slots.outerwear?.id || "none";
-  if (slotKey === "midLayer") return o.slots.midLayer?.id || "none";
-  if (slotKey === "baseTop") return o.slots.baseTop.id;
-  if (slotKey === "trousers") return o.slots.trousers?.id || "none";
-  return o.slots.footwear.id;
 }
 
 export function LookDeckCycler({
@@ -418,57 +296,24 @@ export function LookDeckCycler({
 
   const handleSwapSlot = useCallback(
     (slotKey: SwappableSlotRole, currentItemId: string) => {
-      if (!currentOutfit || activeDeck.length === 0 || (activeIndex !== null && activeDeck.length <= 1)) {
-        return;
-      }
-      const otherRoles: SwappableSlotRole[] = (
-        ["outer", "midLayer", "baseTop", "trousers", "footwear"] as SwappableSlotRole[]
-      ).filter((r) => r !== slotKey);
-
-      let bestIdx = -1;
-      let bestOverlap = -1;
-      const startIdx = activeIndex ?? 0;
-      const startStep = activeIndex === null ? 0 : 1;
-
-      for (let step = startStep; step < activeDeck.length; step++) {
-        const candIdx = (startIdx + step) % activeDeck.length;
-        const cand = activeDeck[candIdx];
-        if (getSlotId(cand, slotKey) === currentItemId) continue;
-
-        let overlap = 0;
-        for (const r of otherRoles) {
-          if (getSlotId(cand, r) === getSlotId(currentOutfit, r)) {
-            overlap += r === "outer" || r === "trousers" ? 2 : 1;
-          }
+      const res = findBestSlotSwap({
+        activeDeck,
+        currentOutfit,
+        activeIndex,
+        slotKey,
+        currentItemId,
+      });
+      if (!res.found) {
+        if (!currentOutfit || activeDeck.length === 0 || (activeIndex !== null && activeDeck.length <= 1)) {
+          return;
         }
-        if (overlap > bestOverlap) {
-          bestOverlap = overlap;
-          bestIdx = candIdx;
-          if (overlap >= 5) break;
-        }
-      }
-
-      if (bestIdx >= 0) {
-        const nextLook = activeDeck[bestIdx];
-        const nextName =
-          slotKey === "outer"
-            ? nextLook.slots.blazer?.name || nextLook.slots.outerwear?.name || "No outer layer"
-            : slotKey === "midLayer"
-              ? nextLook.slots.midLayer?.name || "No mid-layer"
-              : slotKey === "baseTop"
-                ? nextLook.slots.baseTop.name
-                : slotKey === "trousers"
-                  ? nextLook.slots.trousers?.name || "One-piece silhouette"
-                  : nextLook.slots.footwear.name;
-        onDeckRouteChange({ outfit: nextLook.signatureHash, look: 1 });
-        setSwapNote(`SWAPPED ${slotKey === "baseTop" ? "TOP" : slotKey.toUpperCase()} -> ${nextName}`);
-        if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
-        swapTimerRef.current = setTimeout(() => setSwapNote(null), 2600);
+        setSwapNote(res.note);
       } else {
-        setSwapNote("NO ALTERNATE PIECE IN FILTER // CLEAR SUB-VIBE OR PIN");
-        if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
-        swapTimerRef.current = setTimeout(() => setSwapNote(null), 2600);
+        onDeckRouteChange({ outfit: res.outfit.signatureHash, look: 1 });
+        setSwapNote(res.note.replace(/\s*\(\+ \d+ AUTO-PAIRED\)$/, ""));
       }
+      if (swapTimerRef.current) clearTimeout(swapTimerRef.current);
+      swapTimerRef.current = setTimeout(() => setSwapNote(null), 2600);
     },
     [currentOutfit, activeDeck, activeIndex, onDeckRouteChange]
   );

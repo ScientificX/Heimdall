@@ -498,6 +498,41 @@ describe("HD-041 workspace read model — small helpers", () => {
     assert.equal(today.get("locked"), "a,b");
     assert.equal(today.get("tempOverride"), "4");
     assert.equal(today.get("rainOverride"), "true");
+
+    // HD-047 wantBoard extends a top5 Today head to the cached 75-look board on demand
+    assert.deepEqual(planWorkspaceRequests({ ...HEAD_REQ, hasBoot: true, hasHead: true }), {
+      boot: false,
+      today: false,
+      board: false,
+      week: false,
+      full: false,
+    });
+    assert.deepEqual(
+      planWorkspaceRequests({ ...HEAD_REQ, hasBoot: true, hasHead: true, wantBoard: true }),
+      {
+        boot: false,
+        today: false,
+        board: true,
+        week: false,
+        full: false,
+      }
+    );
+    assert.deepEqual(
+      planWorkspaceRequests({
+        ...HEAD_REQ,
+        hasBoot: true,
+        hasHead: true,
+        hasBoard: true,
+        wantBoard: true,
+      }),
+      {
+        boot: false,
+        today: false,
+        board: false,
+        week: false,
+        full: false,
+      }
+    );
     assert.equal(today.get("includeWeek"), null);
 
     const full = new URLSearchParams(buildStateQuery({ view: "full", includeWeek: true }));

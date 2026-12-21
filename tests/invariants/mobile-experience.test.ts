@@ -8,7 +8,11 @@ function read(rel: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
 }
 
-describe("HD-040 mobile experience invariants", () => {
+function exists(rel: string): boolean {
+  return fs.existsSync(path.join(REPO_ROOT, rel));
+}
+
+describe("HD-040 & HD-047 mobile experience invariants", () => {
   it("defines layout-level safe-area primitives, a QA notch hook and 16px coarse-pointer fields", () => {
     const css = read("src/styles/globals.css");
 
@@ -17,7 +21,10 @@ describe("HD-040 mobile experience invariants", () => {
     }
     assert.ok(css.includes('html[data-safe-sim="notch"]'));
     assert.match(css, /@media \(pointer: coarse\), \(max-width: 767px\)/);
-    assert.match(css, /input:not\(\[type="range"\]\):not\(\[type="checkbox"\]\):not\(\[type="radio"\]\)/);
+    assert.match(
+      css,
+      /input:not\(\[type="range"\]\):not\(\[type="checkbox"\]\):not\(\[type="radio"\]\)/
+    );
     assert.match(css, /font-size:\s*16px/);
     assert.match(css, /\.pb-safe-nav\s*\{[\s\S]*?var\(--safe-bottom\)/);
     assert.ok(css.includes(".mobile-gutter"));
@@ -36,38 +43,107 @@ describe("HD-040 mobile experience invariants", () => {
     assert.equal(/userScalable\s*:\s*false/.test(layout), false);
   });
 
-  it("wires the compact header, MENU sheet, safe-area gutters and bottom-nav semantics", () => {
+  it("routes <768px to MobileWorkspace and removes superseded shared-tree mobile docks", () => {
     const page = read("src/app/page.tsx");
+    const mobileWorkspace = read("src/components/mobile/MobileWorkspace.tsx");
+    const mobileShell = read("src/components/mobile/MobileShell.tsx");
+    const bootFrame = read("src/components/today/WorkspaceBootFrame.tsx");
 
-    assert.ok(page.includes("MobileMenuSheet"));
-    assert.ok(page.includes('id="heimdall-app-shell"'));
-    assert.ok(page.includes("mobile-gutter"));
-    assert.ok(page.includes("pt-safe"));
-    assert.ok(page.includes('aria-haspopup="dialog"'));
-    assert.ok(page.includes('aria-label="Primary"'));
-    assert.match(page, /aria-current=\{active \? "page" : undefined\}/);
-    assert.ok(page.includes("hasMobileActionDock"));
-    assert.ok(page.includes("resolveMobileCarouselIndex"));
-    assert.ok(page.includes("MobileOutfitActionDock"));
-    assert.ok(page.includes('aria-roledescription="carousel"'));
+    assert.ok(page.includes("useMobileViewport"));
+    assert.ok(page.includes("<MobileWorkspace"));
+    assert.equal(page.includes("MobileOutfitActionDock"), false);
+    assert.equal(page.includes("MobileMenuSheet"), false);
+    assert.equal(exists("src/components/today/MobileOutfitActionDock.tsx"), false);
+    assert.equal(exists("src/components/ui/MobileMenuSheet.tsx"), false);
+
+    assert.ok(mobileWorkspace.includes("MobileShell"));
+    assert.ok(mobileWorkspace.includes("MobileTodayStage"));
+    assert.ok(mobileWorkspace.includes("MobileSystemSheet"));
+    assert.ok(mobileWorkspace.includes("MobileOccasionSheet"));
+    assert.ok(mobileWorkspace.includes("MobileWeatherSheet"));
+    assert.ok(mobileWorkspace.includes("mobile-dock-offset--action"));
+
+    assert.ok(mobileShell.includes('id="heimdall-app-shell"'));
+    assert.ok(mobileShell.includes("mobile-gutter"));
+    assert.ok(mobileShell.includes("pt-safe"));
+    assert.ok(mobileShell.includes("pb-safe-nav"));
+    assert.ok(mobileShell.includes("grid-cols-4"));
+    assert.ok(mobileShell.includes('aria-label="Primary"'));
+    assert.match(mobileShell, /aria-current=\{active \? "page" : undefined\}/);
+    assert.ok(mobileShell.includes("data-mobile-occasion-trigger"));
+    assert.ok(mobileShell.includes("data-mobile-weather-trigger"));
+    assert.ok(mobileShell.includes("data-mobile-sys-trigger"));
+    assert.ok(mobileShell.includes("data-mobile-sys-breadcrumb"));
+
+    assert.ok(bootFrame.includes("useMobileViewport"));
+    assert.ok(bootFrame.includes("MobileStageBootSkeleton"));
+    assert.ok(bootFrame.includes("grid-cols-4"));
   });
 
-  it("runs every full-screen overlay through the shared DialogSurface/useDialogSurface contract", () => {
+  it("enforces the zero-scroll Contact-Sheet Stage, BRIEF dock, Closet STYLE trigger and in-place Dossier SWAP contract", () => {
+    const stage = read("src/components/mobile/MobileTodayStage.tsx");
+    const dossier = read("src/components/mobile/MobileOutfitDossierSheet.tsx");
+    const closet = read("src/components/mobile/MobileClosetView.tsx");
+    const garmentSheet = read("src/components/mobile/MobileGarmentSheet.tsx");
+
+    assert.ok(stage.includes('aria-roledescription="carousel"'));
+    assert.ok(stage.includes("resolveMobileCarouselIndex"));
+    assert.ok(stage.includes("resolveVirtualStageWindow"));
+    assert.ok(stage.includes("shouldPrefetchMobileBoard"));
+    assert.ok(stage.includes("data-mobile-dossier-trigger"));
+    assert.ok(stage.includes("data-mobile-wear-trigger"));
+    assert.ok(stage.includes("data-mobile-brief-trigger"));
+    assert.ok(stage.includes("WEAR TODAY ->"));
+    assert.ok(stage.includes('"BRIEF"'));
+
+    assert.ok(closet.includes("data-mobile-closet-style"));
+    assert.ok(closet.includes("<span>STYLE</span>"));
+    assert.ok(garmentSheet.includes("STYLE -&gt;"));
+
+    // In-place SWAP contract: ~68dvh max height, flat unblurred #090A0D/42 scrim,
+    // live 40x48 header thumbnail + WEAR -> chip, and companion delta badges.
+    assert.ok(dossier.includes("max-h-[68dvh]"));
+    assert.ok(dossier.includes("bg-[#090A0D]/42"));
+    assert.ok(dossier.includes("SWAPPED"));
+    assert.ok(dossier.includes("AUTO-PAIRED"));
+    assert.ok(dossier.includes("MOBILE_DOSSIER_METRICS_UNIT"));
+  });
+
+  it("runs every full-screen and pull-up overlay through DialogSurface + useDialogSurface", () => {
     const surfaces = [
       "src/components/ui/ImageLightbox.tsx",
       "src/components/taste/TasteCalibratorModal.tsx",
       "src/components/queues/ArchivedQueuePanel.tsx",
       "src/components/ui/JustRenderedView.tsx",
-      "src/components/ui/MobileMenuSheet.tsx",
+      "src/components/mobile/MobileSystemSheet.tsx",
+      "src/components/mobile/MobileOutfitDossierSheet.tsx",
+      "src/components/mobile/MobileOccasionSheet.tsx",
+      "src/components/mobile/MobileWeatherSheet.tsx",
+      "src/components/mobile/MobileShortlistCompareSheet.tsx",
+      "src/components/mobile/MobileGarmentSheet.tsx",
+      "src/components/mobile/MobileClosetFilterSheet.tsx",
     ];
     for (const rel of surfaces) {
       const src = read(rel);
       assert.ok(src.includes("useDialogSurface"), `${rel} must use useDialogSurface`);
       assert.ok(src.includes("DialogSurface"), `${rel} must portal via DialogSurface`);
     }
-    assert.ok(read("src/hooks/useDialogSurface.ts").includes('shell.inert = true'));
+
+    const mobileHistorySheets = [
+      "src/components/mobile/MobileSystemSheet.tsx",
+      "src/components/mobile/MobileOutfitDossierSheet.tsx",
+      "src/components/mobile/MobileOccasionSheet.tsx",
+      "src/components/mobile/MobileWeatherSheet.tsx",
+      "src/components/mobile/MobileShortlistCompareSheet.tsx",
+      "src/components/mobile/MobileGarmentSheet.tsx",
+      "src/components/mobile/MobileClosetFilterSheet.tsx",
+    ];
+    for (const rel of mobileHistorySheets) {
+      assert.ok(read(rel).includes("history: true"), `${rel} must enable history: true`);
+    }
+
+    assert.ok(read("src/hooks/useDialogSurface.ts").includes("shell.inert = true"));
     assert.ok(read("src/hooks/useDialogSurface.ts").includes('main.style.overflow = "hidden"'));
     assert.ok(read("src/hooks/useDialogSurface.ts").includes("dialogStack"));
-    assert.ok(read("src/components/ui/MobileMenuSheet.tsx").includes("history: true"));
   });
 });

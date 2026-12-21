@@ -11,8 +11,8 @@ import {
   type CompletionTicket,
   type CompletionTone,
 } from "@/components/ui/HeimdallLoader";
+import { MobileWorkspace } from "@/components/mobile/MobileWorkspace";
 import { OutfitCard } from "@/components/today/OutfitCard";
-import { MobileOutfitActionDock } from "@/components/today/MobileOutfitActionDock";
 import { TodayBootSkeleton } from "@/components/today/TodayBootSkeleton";
 import { WorkspaceBootFrame } from "@/components/today/WorkspaceBootFrame";
 import type { WorkspacePanelContext } from "@/components/workspace/workspace-panel-context";
@@ -20,10 +20,10 @@ import { JobsPollerProvider, useJobsPoller } from "@/hooks/useJobsPoller";
 import { useAtelierRouter } from "@/hooks/useAtelierRouter";
 import { useCompletionTickets } from "@/hooks/useCompletionTickets";
 import { useHeimdallTheme } from "@/hooks/useHeimdallTheme";
+import { useMobileViewport } from "@/hooks/useMobileViewport";
 import { useTodayActions } from "@/hooks/useTodayActions";
 import { useWorkspaceData } from "@/hooks/useWorkspaceData";
 import type { AppStatePayload, NotifyOptions } from "@/hooks/today-types";
-import { resolveMobileCarouselIndex, resolveMobileSlideIndex } from "@/shared/deck-selection";
 import { describeJobTransitionNotice } from "@/shared/job-status";
 import {
   formatRenderCompletionAction,
@@ -96,9 +96,6 @@ const TasteCalibratorModal = dynamic(
 const JustRenderedView = dynamic(
   () => import("@/components/ui/JustRenderedView").then((m) => m.JustRenderedView)
 );
-const MobileMenuSheet = dynamic(
-  () => import("@/components/ui/MobileMenuSheet").then((m) => m.MobileMenuSheet)
-);
 
 function SliceFrameLoader({
   label,
@@ -145,6 +142,7 @@ const DAY_MODES: { id: DayMode; code: string; label: string; shortLabel: string;
 ];
 
 export default function HomePage() {
+  const isMobile = useMobileViewport();
   const { route, routeRef, navigate, applyConfigDefaults, routeReady, explicitFlagsRef } =
     useAtelierRouter();
   const { tab, mode, view: todayView, locked: lockedIds, renderedJob } = route;
@@ -199,40 +197,20 @@ export default function HomePage() {
 
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [mobileSlideIdx, setMobileSlideIdx] = useState(0);
-  const [mobileSlideHash, setMobileSlideHash] = useState<string | null>(null);
-  const carouselRef = useRef<HTMLDivElement | null>(null);
   const filtersRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
-
-  const scrollCarouselToSlide = useCallback((index: number) => {
-    const scroller = carouselRef.current;
-    if (!scroller) return;
-    const child = scroller.children[index] as HTMLElement | undefined;
-    if (!child) return;
-    const delta = child.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
-    scroller.scrollTo({ left: scroller.scrollLeft + delta, behavior: "auto" });
-  }, []);
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0, behavior: "auto" });
   }, [tab]);
 
   useEffect(() => {
-    if (typeof window === "undefined" || window.innerWidth < 640) return;
+    if (typeof window === "undefined" || window.innerWidth < 768) return;
     const active = document.querySelector<HTMLElement>('[data-mode-tab="' + mode + '"]');
     active?.scrollIntoView({ inline: "nearest", block: "nearest" });
   }, [mode, tab]);
 
   const lockSignature = lockedIds.join(",");
-  useEffect(() => {
-    setMobileSlideIdx(0);
-    setMobileSlideHash(null);
-    if (carouselRef.current) {
-      carouselRef.current.scrollTo({ left: 0, behavior: "auto" });
-    }
-  }, [mode, lockSignature]);
 
   useEffect(() => {
     if (!filtersOpen) return;
@@ -798,12 +776,6 @@ export default function HomePage() {
 
   useEffect(() => {
     if (!workspace.headReady) return;
-    const resolvedIdx = resolveMobileSlideIndex(topFiveHashes, mobileSlideHash, mobileSlideIdx);
-    if (resolvedIdx !== mobileSlideIdx) {
-      setMobileSlideIdx(resolvedIdx);
-      scrollCarouselToSlide(resolvedIdx);
-    }
-
     const pending = pendingDesktopScrollRef.current;
     if (pending && todayOutfits !== pending.baselineOutfits) {
       pendingDesktopScrollRef.current = null;
@@ -820,7 +792,7 @@ export default function HomePage() {
         }
       }
     }
-  }, [workspace.headReady, todayOutfits, topFiveHashes, todayView, mobileSlideHash, mobileSlideIdx, scrollCarouselToSlide]);
+  }, [workspace.headReady, todayOutfits, topFiveHashes, todayView]);
 
   const byId = useMemo(
     () => new Map((state?.garments || []).map((g) => [g.id, g])),
@@ -829,11 +801,6 @@ export default function HomePage() {
 
   const hamperCount = useMemo(
     () => (state?.garments || []).filter((g) => g.laundryState === "in_hamper").length,
-    [state?.garments]
-  );
-
-  const laundryPendingCount = useMemo(
-    () => (state?.garments || []).filter((g) => g.laundryState !== "clean_ready").length,
     [state?.garments]
   );
 
@@ -928,8 +895,6 @@ export default function HomePage() {
     routeRef,
     setActiveFlushJobId,
     setFlushingProgress,
-    setMobileSlideHash,
-    setMobileSlideIdx,
     setState: workspace.setState,
     state,
     tab,
@@ -937,20 +902,15 @@ export default function HomePage() {
     todayView,
   });
   const {
-    anchorActiveOutfit,
     handleWearOutfit,
     handleFeedback,
     handleRestoreArchived,
     handleRestoreAllArchived,
-    handleResetTasteCalibration,
     handleUpdateArchivedReason,
     handleArchiveOutfit,
-    handleArchiveBakeQueueItem,
-    handleRenderBakeQueueItemLive,
     handleRegenerateOutfit,
     handleDeleteLookbook,
     handleGenerateLiveLookbook,
-    handleFlushBakeQueue,
     handleQueueForBake,
   } = todayActions;
 
@@ -994,9 +954,6 @@ export default function HomePage() {
     { id: "queues", code: "05", label: "QUEUES", badge: totalQueueCount },
   ];
 
-  const hasMobileActionDock =
-    tab === "today" && todayView === "top5" && todayOutfits.length > 0;
-
   const toggleScopeFeature = (key: "includeIncomingOrders" | "wishlistPreview") => {
     const nextVal = !config.features[key];
     const label = key === "includeIncomingOrders" ? "Incoming Orders" : "Wishlist Trousers Preview";
@@ -1024,32 +981,43 @@ export default function HomePage() {
     }
   };
 
-  const openMobileConfig = () => {
-    setMobileMenuOpen(false);
-    navigate({ tab: "config" }, { scrollTop: true });
-  };
-
-  const openMobileCalibrator = () => {
-    setMobileMenuOpen(false);
-    // Let the menu's history entry unwind before opening the next overlay;
-    // otherwise its popstate lands on the calibrator's freshly pushed marker.
-    window.setTimeout(() => {
-      setCalibratorState({ open: true, initialLane: resolveStyleLane(mode) });
-    }, 200);
-  };
+  if (isMobile) {
+    return (
+      <JobsPollerProvider value={jobsPoller}>
+        <MobileWorkspace
+          ctx={panelContext}
+          tickets={tickets}
+          onDismissTicket={dismissTicket}
+          tempOverride={tempOverride}
+          setTempOverride={setTempOverride}
+          rainOverride={rainOverride}
+          setRainOverride={setRainOverride}
+          awaitingConfigDefault={awaitingConfigDefault}
+          missingCoreSlots={missingCoreSlots}
+          garmentsCount={garmentsCount}
+          hasCasualFallbackOutfits={hasCasualFallbackOutfits}
+          hasFallbackTaggedInCloset={hasFallbackTaggedInCloset}
+          retagQueueCount={retagQueueCount}
+          canDirectRender={canDirectRender}
+          bakeQueueHashes={bakeQueueHashes}
+          activeBakingHashes={activeBakingHashes}
+          calibratorState={calibratorState}
+          onToggleLock={toggleLock}
+          onToggleScopeFeature={toggleScopeFeature}
+          onSignOut={handleSignOut}
+        />
+      </JobsPollerProvider>
+    );
+  }
 
   return (
     <JobsPollerProvider value={jobsPoller}>
-      <div id="heimdall-app-shell" className="h-[100dvh] flex flex-col overflow-hidden md:h-auto md:min-h-screen md:block md:overflow-visible md:pb-12 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <div id="heimdall-app-shell" className="min-h-screen pb-12 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       {/* Bottom-Right Thermal Dispatch Completion Dock */}
       <HeimdallCompletionDock
           tickets={tickets}
           onDismiss={dismissTicket}
-          bottomOffsetClass={
-            hasMobileActionDock
-              ? "mobile-dock-offset mobile-dock-offset--action"
-              : "mobile-dock-offset"
-          }
+          bottomOffsetClass="mobile-dock-offset"
         />
 
       {renderedJob && (
@@ -1313,45 +1281,6 @@ export default function HomePage() {
                 </button>
               )}
             </div>
-          </div>
-
-          {/* HD-040 compact header: brand + weather + 44px MENU below sm */}
-          <div className="ml-auto flex sm:hidden items-center gap-1">
-            {tab === "today" && todayWeather && (
-              <button
-                type="button"
-                onClick={() => setWeatherOpen((v) => !v)}
-                aria-expanded={weatherOpen}
-                aria-label={`Toggle ${cityShort} 3-slice commute weather`}
-                title={`Toggle ${cityShort} 3-slice commute weather & calibration`}
-                className={`tap h-11 px-2 border text-[0.6875rem] font-semibold uppercase tracking-[0.04em] flex items-center gap-0.5 whitespace-nowrap ${
-                  weatherOpen
-                    ? "tab-secondary is-active"
-                    : todayWeather.commuteRainRisk
-                      ? "bg-[var(--signal-cyan-tint)] border-[var(--signal-cyan)] text-[var(--signal-cyan)]"
-                      : "bg-[var(--bg-panel)] border-[var(--border-strong)] text-[var(--ink-primary)]"
-                }`}
-              >
-                <span>{Math.round(todayWeather.effectiveTempC)}°</span>
-                <span>{weatherOpen ? "▲" : "▼"}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setFiltersOpen(false);
-                setMobileMenuOpen(true);
-              }}
-              aria-haspopup="dialog"
-              aria-expanded={mobileMenuOpen}
-              aria-label="Open mobile system menu"
-              className="tap h-11 px-2.5 border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--ink-primary)] text-[0.6875rem] font-semibold uppercase tracking-[0.04em] inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <span>MENU</span>
-              <span aria-hidden="true" className="text-base leading-none">
-                ≡
-              </span>
-            </button>
           </div>
         </div>
         <HeimdallSyncRail
@@ -1706,7 +1635,15 @@ export default function HomePage() {
                   isResolvingFocused={Boolean(route.outfit && !workspace.boardReady && !workspace.boardError)}
                   canRestoreFocusedArchive={Boolean(
                     route.outfit &&
-                      archivedCombinations.some((a) => a.signatureHash === route.outfit)
+                      (workspace.fullReady
+                        ? archivedCombinations.some((a) => a.signatureHash === route.outfit)
+                        : (state.focusedOutfit ?? workspace.focusedOutfit)?.signatureHash ===
+                            route.outfit &&
+                          (state.focusedOutfit ?? workspace.focusedOutfit)?.status ===
+                            "archived" &&
+                          !(state.focusedOutfit ?? workspace.focusedOutfit)?.reason?.startsWith(
+                            "Matches a twin"
+                          ))
                   )}
                   subVibe={route.vibe}
                   lookbookOnly={route.photosOnly}
@@ -1840,163 +1777,8 @@ export default function HomePage() {
                   </div>
                 ) : (
                   <>
-                    {/* Mobile Swipeable Top-5 Carousel */}
-                    {(() => {
-                      const topFive = todayOutfits.slice(0, 5);
-                      const slideCount = topFive.length;
-                      const maxSlide = Math.max(0, slideCount - 1);
-                      const activeSlide = resolveMobileSlideIndex(
-                        topFive.map((o) => o.signatureHash),
-                        mobileSlideHash,
-                        mobileSlideIdx
-                      );
-                      const scrollToSlide = (i: number) => {
-                        const clamped = Math.max(0, Math.min(maxSlide, i));
-                        setMobileSlideIdx(clamped);
-                        setMobileSlideHash(topFive[clamped]?.signatureHash ?? null);
-                        scrollCarouselToSlide(clamped);
-                      };
-                      return (
-                        <div className="md:hidden space-y-2">
-                          {slideCount > 1 && (
-                            <div className="border border-[var(--border-grid)] bg-[var(--bg-panel)]">
-                              <div className="flex items-center justify-between gap-2 px-2 py-1.5">
-                                <span
-                                  className="font-display text-base font-bold text-[var(--ink-primary)]"
-                                  aria-live="polite"
-                                  aria-atomic="true"
-                                  aria-label={`Look ${activeSlide + 1} of ${slideCount}`}
-                                >
-                                  LOOK {String(activeSlide + 1).padStart(2, "0")} // {String(slideCount).padStart(2, "0")}
-                                </span>
-
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    aria-label="Previous look"
-                                    disabled={activeSlide === 0}
-                                    onClick={() => scrollToSlide(activeSlide - 1)}
-                                    className="tap inline-flex items-center justify-center border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--ink-primary)] disabled:opacity-35 text-sm font-bold"
-                                  >
-                                    &lt;
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label="Next look"
-                                    disabled={activeSlide >= maxSlide}
-                                    onClick={() => scrollToSlide(activeSlide + 1)}
-                                    className="tap inline-flex items-center justify-center border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--ink-primary)] disabled:opacity-35 text-sm font-bold"
-                                  >
-                                    &gt;
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="flex items-center justify-center gap-0.5 border-t border-[var(--border-grid)] px-1">
-                                {topFive.map((o, i) => (
-                                  <button
-                                    key={o.signatureHash}
-                                    type="button"
-                                    aria-label={`Show look ${i + 1}`}
-                                    aria-current={i === activeSlide ? "true" : undefined}
-                                    onClick={() => scrollToSlide(i)}
-                                    className="tap-dense inline-flex items-center justify-center bg-transparent p-0"
-                                  >
-                                    <span
-                                      aria-hidden="true"
-                                      className={`h-2 ${
-                                        i === activeSlide
-                                          ? "w-5 bg-[var(--ink-primary)]"
-                                          : "w-2 bg-[var(--border-grid)]"
-                                      }`}
-                                    />
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          <div
-                            ref={carouselRef}
-                            role="region"
-                            aria-roledescription="carousel"
-                            aria-label="Top 5 looks"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === "ArrowLeft") {
-                                e.preventDefault();
-                                scrollToSlide(activeSlide - 1);
-                              } else if (e.key === "ArrowRight") {
-                                e.preventDefault();
-                                scrollToSlide(activeSlide + 1);
-                              } else if (e.key === "Home") {
-                                e.preventDefault();
-                                scrollToSlide(0);
-                              } else if (e.key === "End") {
-                                e.preventDefault();
-                                scrollToSlide(maxSlide);
-                              }
-                            }}
-                            onScroll={(e) => {
-                              const el = e.currentTarget;
-                              if (el.clientWidth <= 0) return;
-                              const idx = resolveMobileCarouselIndex(
-                                el.scrollLeft,
-                                el.clientWidth,
-                                16,
-                                slideCount
-                              );
-                              const nextHash = topFive[idx]?.signatureHash ?? null;
-                              if (idx !== activeSlide || nextHash !== mobileSlideHash) {
-                                setMobileSlideIdx(idx);
-                                setMobileSlideHash(nextHash);
-                              }
-                            }}
-                            className="flex overflow-x-auto snap-x snap-mandatory gap-4 no-scrollbar focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--signal-volt)]"
-                          >
-                            {topFive.map((outfit, idx) => (
-                              <div
-                                key={outfit.signatureHash}
-                                role="group"
-                                aria-roledescription="slide"
-                                aria-label={`Look ${idx + 1} of ${slideCount}`}
-                                className="w-full shrink-0 snap-center pt-3.5"
-                              >
-                                <OutfitCard
-                                  rank={idx + 1}
-                                  outfit={outfit}
-                                  weatherSpineLabel={weatherSpineLabel}
-                                  lockedIds={lockedIds}
-                                  studioCutoutDefault={config.features.studioCutoutView}
-                                  liveGenEnabled={config.features.liveLookbookGeneration}
-                                  canDirectRender={canDirectRender}
-                                  isQueuedForBake={bakeQueueHashes.includes(outfit.signatureHash)}
-                                  isBakingInAntigravity={activeBakingHashes.includes(outfit.signatureHash)}
-                                  onToggleLock={toggleLock}
-                                  onWearOutfit={handleWearOutfit}
-                                  onFeedback={handleFeedback}
-                                  onArchiveOutfit={handleArchiveOutfit}
-                                  onGenerateLiveLookbook={handleGenerateLiveLookbook}
-                                  onDirectRender={handleGenerateLiveLookbook}
-                                  onRegenerateOutfit={handleRegenerateOutfit}
-                                  onDeleteLookbook={handleDeleteLookbook}
-                                  onQueueForBake={handleQueueForBake}
-                                />
-                              </div>
-                            ))}
-                          </div>
-
-                          <MobileOutfitActionDock
-                            outfit={topFive[activeSlide] ?? null}
-                            rank={activeSlide + 1}
-                            total={slideCount}
-                            onWearOutfit={handleWearOutfit}
-                          />
-                        </div>
-                      );
-                    })()}
-
                     {/* Desktop & Tablet Top-5 Stack */}
-                    <div className="hidden md:block space-y-5">
+                    <div className="space-y-5">
                       {todayOutfits.slice(0, 5).map((outfit, idx) => (
                         <OutfitCard
                           key={outfit.signatureHash}
@@ -2120,46 +1902,6 @@ export default function HomePage() {
         )}
       </main>
 
-      {/* Mobile PWA 5-Cell Shared-Border Bottom Matrix */}
-      <nav aria-label="Primary" className="md:hidden shrink-0 z-40 border-t border-[var(--border-grid)] bg-[var(--border-grid)] pb-safe-nav grid grid-cols-5 gap-[1px]">
-        {navTabs.map((item) => {
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              aria-current={active ? "page" : undefined}
-              onClick={() => navigate({ tab: item.id }, { scrollTop: true })}
-              className={`relative min-h-[44px] py-1 flex flex-col items-center justify-center gap-0.5 text-[0.6875rem] leading-none uppercase tracking-[0.06em] ${
-                active
-                  ? "bg-[var(--signal-volt)] text-[#090A0D] border border-[#090A0D] font-bold"
-                  : "bg-[var(--bg-panel)] text-[var(--ink-secondary)] font-semibold"
-              }`}
-            >
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-0 inset-x-0 h-[2px] bg-[#090A0D]"
-                />
-              )}
-              <span className="opacity-70">[{item.code}]</span>
-              <span className="whitespace-nowrap">{item.label}</span>
-              {item.badge > 0 && (
-                <span
-                  className={`absolute top-0.5 right-0.5 px-1 text-[0.5625rem] font-bold leading-tight ${
-                    active
-                      ? "bg-[#090A0D] text-[#C8FF00]"
-                      : "bg-[var(--tab-active-bg)] text-[var(--tab-active-ink)]"
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
       {/* 30-Second Taste Calibrator Overlay */}
       {calibratorState.open && (
       <TasteCalibratorModal
@@ -2179,27 +1921,6 @@ export default function HomePage() {
           await workspace.fetchFullState();
           notify(`Taste calibrated: ${res.archetype}`, { tone: "done", category: "TASTE" });
         }}
-      />
-      )}
-
-      {mobileMenuOpen && (
-      <MobileMenuSheet
-        open={mobileMenuOpen}
-        onClose={() => setMobileMenuOpen(false)}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        isAdmin={isAdmin}
-        onOpenConfig={openMobileConfig}
-        onOpenCalibrator={openMobileCalibrator}
-        onSignOut={() => void handleSignOut()}
-        includeIncomingOrders={config.features.includeIncomingOrders}
-        wishlistPreview={config.features.wishlistPreview}
-        onToggleIncomingOrders={() => toggleScopeFeature("includeIncomingOrders")}
-        onToggleWishlistPreview={() => toggleScopeFeature("wishlistPreview")}
-        displayName={state.currentUser?.displayName || "HEIMDALL"}
-        role={state.currentUser?.role || "member"}
-        garmentCount={garmentsCount}
-        lookbookCount={state.lookbooksCount}
       />
       )}
       </div>

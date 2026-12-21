@@ -210,6 +210,10 @@ const AUDIT_EXPRESSION = `(() => {
     .map((el) => ({ tag: el.tagName, fontSize: getComputedStyle(el).fontSize }));
   const main = document.querySelector("main");
   const activeNav = document.querySelector('nav[aria-label="Primary"] [aria-current="page"]');
+  const navButtons = [...document.querySelectorAll('nav[aria-label="Primary"] button')].filter(visible);
+  const wearButtons = [...document.querySelectorAll("button")]
+    .filter(visible)
+    .filter((el) => /WEAR TODAY/i.test(el.textContent || ""));
   return {
     title: document.title,
     width: vw,
@@ -217,12 +221,18 @@ const AUDIT_EXPRESSION = `(() => {
     docWidth: document.documentElement.scrollWidth,
     mainWidth: main ? main.scrollWidth : 0,
     mainClientWidth: main ? main.clientWidth : 0,
+    mainScrollHeight: main ? main.scrollHeight : 0,
+    mainClientHeight: main ? main.clientHeight : 0,
     overflow,
     tiny,
     zoomInputs,
+    navButtonsCount: navButtons.length,
     activeBottomNav: Boolean(activeNav),
-    menuButton: Boolean(document.querySelector('button[aria-haspopup="dialog"]')),
-    modeTabs: document.querySelectorAll("[data-mode-tab]").length,
+    sysBreadcrumb: Boolean(document.querySelector("[data-mobile-sys-breadcrumb]")),
+    sysTrigger: Boolean(document.querySelector("button[data-mobile-sys-trigger]")),
+    occasionTrigger: Boolean(document.querySelector("button[data-mobile-occasion-trigger]")),
+    dossierTrigger: Boolean(document.querySelector("button[data-mobile-dossier-trigger]")),
+    visibleWearButtons: wearButtons.length,
   };
 })()`;
 
@@ -230,9 +240,50 @@ const VIEWPORTS = [
   { width: 320, height: 568 },
   { width: 390, height: 844 },
 ];
+const PRIMARY_TABS = new Set(["today", "week", "laundry", "closet"]);
 const TABS = ["today", "week", "laundry", "closet", "queues", "config"];
 const failures = [];
 const report = [];
+
+async function verifySheetContract(page, prefix, label, triggerSelector, dialogLabelId, extraCheck = null) {
+  const clicked = await page.evaluate(
+    `(() => { const b=document.querySelector(${JSON.stringify(triggerSelector)}); if(!b) return false; b.click(); return true; })()`
+  );
+  await sleep(450);
+  const dialog = await page.evaluate(
+    `(() => {
+      const d = document.querySelector('[role="dialog"][aria-labelledby=${JSON.stringify(dialogLabelId)}]');
+      return {
+        open: !!d,
+        inDialog: d ? d.contains(document.activeElement) : false,
+        inert: !!document.getElementById("heimdall-app-shell")?.inert,
+        mainLocked: document.querySelector("main")?.style.overflow === "hidden",
+        modeTabs: d ? d.querySelectorAll("[data-mode-tab]").length : 0,
+      };
+    })()`
+  );
+  if (!clicked || !dialog.open || !dialog.inDialog || !dialog.inert || !dialog.mainLocked) {
+    failures.push(`${prefix}: ${label} dialog contract failed ${JSON.stringify(dialog)}`);
+  }
+  if (extraCheck) extraCheck(dialog);
+  await page.send("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await page.send("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await sleep(350);
+  const closed = await page.evaluate(
+    `!document.querySelector('[role="dialog"][aria-labelledby=${JSON.stringify(dialogLabelId)}]') && !document.getElementById("heimdall-app-shell")?.inert`
+  );
+  if (!closed) failures.push(`${prefix}: Escape did not close ${label} / restore inert`);
+}
 
 await ensureChrome();
 
@@ -244,32 +295,65 @@ for (const viewport of VIEWPORTS) {
       const result = await page.evaluate(AUDIT_EXPRESSION);
       report.push({ viewport, tab, ...result });
       const prefix = `${viewport.width}px ${tab}`;
-      if (result.docWidth > result.innerWidth + 1) failures.push(`${prefix}: document scrollWidth ${result.docWidth} > ${result.innerWidth}`);
-      if (result.mainWidth > result.mainClientWidth + 1) failures.push(`${prefix}: main scrollWidth ${result.mainWidth} > ${result.mainClientWidth}`);
-      if (result.overflow.length) failures.push(`${prefix}: ${result.overflow.length} clipped interactive control(s)`);
-      if (result.tiny.length) failures.push(`${prefix}: ${result.tiny.length} control(s) below 24x24`);
-      if (result.zoomInputs.length) failures.push(`${prefix}: ${result.zoomInputs.length} input(s) below 16px`);
-      // Settings is opened from the header/menu and is not one of the five bottom-nav tabs.
-      if (tab !== "config" && !result.activeBottomNav) failures.push(`${prefix}: no aria-current on bottom nav`);
-      if (tab === "today" && viewport.width < 640) {
-        if (!result.menuButton) failures.push(`${prefix}: MENU trigger missing`);
-        if (result.modeTabs !== 5) failures.push(`${prefix}: expected 5 occasion tabs, got ${result.modeTabs}`);
-        // Open the menu with a real pointer event and verify the shared dialog contract.
-        const clicked = await page.evaluate(
-          '(() => { const b=document.querySelector("button[aria-haspopup=dialog]"); if(!b) return false; b.click(); return true; })()'
-        );
-        await sleep(450);
-        const dialog = await page.evaluate(
-          '(() => { const d=document.querySelector("[role=dialog][aria-labelledby=\\"mobile-menu-title\\"]"); return { open:!!d, inDialog: d ? d.contains(document.activeElement) : false, inert: !!document.getElementById("heimdall-app-shell")?.inert, mainLocked: document.querySelector("main")?.style.overflow === "hidden" }; })()'
-        );
-        if (!clicked || !dialog.open || !dialog.inDialog || !dialog.inert || !dialog.mainLocked) {
-          failures.push(`${prefix}: mobile menu dialog contract failed ${JSON.stringify(dialog)}`);
+      if (result.docWidth > result.innerWidth + 1)
+        failures.push(`${prefix}: document scrollWidth ${result.docWidth} > ${result.innerWidth}`);
+      if (result.mainWidth > result.mainClientWidth + 1)
+        failures.push(`${prefix}: main scrollWidth ${result.mainWidth} > ${result.mainClientWidth}`);
+      if (result.overflow.length)
+        failures.push(`${prefix}: ${result.overflow.length} clipped interactive control(s)`);
+      if (result.tiny.length)
+        failures.push(`${prefix}: ${result.tiny.length} control(s) below 24x24`);
+      if (result.zoomInputs.length)
+        failures.push(`${prefix}: ${result.zoomInputs.length} input(s) below 16px`);
+      if (result.navButtonsCount !== 4)
+        failures.push(`${prefix}: expected 4 daily bottom-nav buttons, got ${result.navButtonsCount}`);
+      if (PRIMARY_TABS.has(tab) && !result.activeBottomNav)
+        failures.push(`${prefix}: no aria-current on 4-tab bottom nav`);
+      if (!PRIMARY_TABS.has(tab) && !result.sysBreadcrumb)
+        failures.push(`${prefix}: missing SYS // breadcrumb on secondary destination`);
+
+      if (tab === "today") {
+        if (result.mainScrollHeight > result.mainClientHeight + 1) {
+          failures.push(
+            `${prefix}: Today Contact-Sheet Stage must be zero-scroll (scrollHeight ${result.mainScrollHeight} > clientHeight ${result.mainClientHeight})`
+          );
         }
-        await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-        await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-        await sleep(350);
-        const closed = await page.evaluate('!document.querySelector("[role=dialog][aria-labelledby=\\"mobile-menu-title\\"]") && !document.getElementById("heimdall-app-shell")?.inert');
-        if (!closed) failures.push(`${prefix}: Escape did not close menu / restore inert`);
+        if (result.visibleWearButtons > 1) {
+          failures.push(
+            `${prefix}: expected at most 1 visible WEAR TODAY button, got ${result.visibleWearButtons}`
+          );
+        }
+        if (!result.sysTrigger) failures.push(`${prefix}: SYS trigger missing`);
+        if (!result.occasionTrigger) failures.push(`${prefix}: Occasion trigger missing`);
+
+        await verifySheetContract(
+          page,
+          prefix,
+          "SYS menu",
+          "button[data-mobile-sys-trigger]",
+          "mobile-menu-title"
+        );
+        await verifySheetContract(
+          page,
+          prefix,
+          "Occasion sheet",
+          "button[data-mobile-occasion-trigger]",
+          "mobile-occasion-title",
+          (dialog) => {
+            if (dialog.modeTabs !== 5) {
+              failures.push(`${prefix}: expected 5 occasion tabs in sheet, got ${dialog.modeTabs}`);
+            }
+          }
+        );
+        if (result.dossierTrigger) {
+          await verifySheetContract(
+            page,
+            prefix,
+            "Outfit Dossier sheet",
+            "button[data-mobile-dossier-trigger]",
+            "mobile-dossier-title"
+          );
+        }
       }
     } finally {
       page.ws.close();

@@ -7,9 +7,9 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
-  --mobile-nav-height: 51px;
+  --mobile-nav-height: 55px;
   --mobile-nav-total: calc(var(--mobile-nav-height) + var(--safe-bottom));
-  --mobile-action-dock-height: 58px;
+  --mobile-action-dock-height: 56px;
 }
 
 /* QA-only notch simulation (see docs/plans/2026-12-19-mobile-experience-hardening.md) */

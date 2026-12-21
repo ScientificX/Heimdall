@@ -310,6 +310,12 @@ export interface WorkspaceRequestInput {
   hasWeek: boolean;
   hasFull: boolean;
   /**
+   * Set when the unified mobile Today stage needs the full 75-look board (for
+   * example after swiping past Look 03 or activating a board filter/slot swap)
+   * without forcing `view=deck` on initial boot.
+   */
+  wantBoard?: boolean;
+  /**
    * Set when the empty-Today auto-relax rule needs the five-day plan to
    * decide whether to switch to casual weekend. Only ever true for an empty
    * office_smart Today with no pin/deep link.
@@ -348,6 +354,9 @@ export function planWorkspaceRequests(input: WorkspaceRequestInput): WorkspaceRe
       plan.board = !input.hasBoard;
     } else {
       plan.today = !hasTodayData;
+      if (input.wantBoard && !input.hasBoard) {
+        plan.board = true;
+      }
     }
   } else if (input.tab === "week") {
     plan.week = !input.hasWeek;

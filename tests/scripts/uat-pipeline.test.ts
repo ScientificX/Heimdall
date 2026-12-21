@@ -216,7 +216,10 @@ describe("UAT pipeline scripts and safety invariants", () => {
     writeText(path.join(tmpRepo, "src/secrets.local.json"), '{"secret":"nope"}');
     writeText(path.join(tmpRepo, "src/.DS_Store"), "ds-store-junk");
     writeText(path.join(tmpRepo, "node_modules/pkg/index.js"), "console.log(1)\n");
+    writeText(path.join(tmpRepo, "services/enrichment-worker/tests/test_worker.py"), "def test_changed(): pass\n");
     writeText(path.join(tmpRepo, "services/enrichment-worker/test_worker.py"), "def test_changed(): pass\n");
+    writeText(path.join(tmpRepo, "services/enrichment-worker/worker/__pycache__/color.cpython-312.pyc"), "pyc-bytes");
+    writeText(path.join(tmpRepo, "services/enrichment-worker/worker/.DS_Store"), "ds-store-junk");
     writeText(path.join(tmpRepo, "services/enrichment-worker/data/model.onnx"), "ignored-binary");
 
     assert.equal(

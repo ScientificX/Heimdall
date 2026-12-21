@@ -7,3 +7,12 @@
 !app.py
 !worker
 !worker/**
+
+# Defense-in-depth exclusions inside allowlisted directories
+**/__pycache__
+**/__pycache__/**
+**/*.py[cod]
+**/.pytest_cache
+**/.pytest_cache/**
+**/.DS_Store
+**/Thumbs.db

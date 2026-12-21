@@ -4,7 +4,7 @@
 - **Date:** `2026-12-21`
 - **Repo Baseline:** `fea8674` (`main`, plus awareness of `HD-046` solver optimization and `HD-047` `src/components/mobile/MobileClosetView.tsx`)
 - **Backlog IDs:** `HD-043`
-- **Related / Supersedes:** Companion execution runbook for [`2026-12-19-wardrobe-driven-purchase-intelligence.md`](2026-12-19-wardrobe-driven-purchase-intelligence.md); synced with [`../ROADMAP_AND_BACKLOG.md`](../ROADMAP_AND_BACKLOG.md)
+- **Related / Supersedes:** Companion execution runbook for [`2026-12-19-wardrobe-driven-purchase-intelligence.md`](2026-12-19-wardrobe-driven-purchase-intelligence.md); coordinates with [`2026-12-21-hd046-implementation-milestones.md`](2026-12-21-hd046-implementation-milestones.md) (`HD-046` `P01`–`P02` solver & `P11` worker); synced with [`../ROADMAP_AND_BACKLOG.md`](../ROADMAP_AND_BACKLOG.md)
 - **Execution Order:** `M01` → `M02` → `M03` → (`M04` ∥ `M09`) → `M05` → `M06` → `M07` → `M08` → `M10` → `M11` → `M12` → `M13` → `M14`
 
 ---
@@ -128,7 +128,7 @@ flowchart LR
   - *Modify/Extend:* `tests/lib/styling/styling-model.test.ts` (add zero-`loadConfig()` check + `0-diff` golden parity test across 5 modes × 3 style packs)
   - *Out of scope:* Do **not** alter scoring rules, weights, caps, `SIM_PRESETS`, or `getBridgeArchetypes()`.
 - **Implementation Checklist & Traps:**
-  - Coordinate cleanly with any `HD-046` Phase 1 edits in `engine.ts`: honor `taste.recencyReferenceMs` (falling back to `Date.now()` once per solve when `undefined`, and disabling recency penalty when `null`) and `taste.includeLookbookBonus` (defaulting `true` for live ranking).
+  - Coordinate cleanly with any `HD-046` `P01`–`P02` edits in `engine.ts` (`docs/plans/2026-12-21-hd046-implementation-milestones.md`): honor `taste.recencyReferenceMs` (falling back to `Date.now()` once per solve when `undefined`, and disabling recency penalty when `null`) and `taste.includeLookbookBonus` (defaulting `true` for live ranking).
   - Resolve `{ model, taste, env }` once at each outer entry point (`/api/state`, `planners.ts`, `analytics.ts`, `scheduler.ts`, `triptych-baker.ts`) and pass explicitly down.
   - Keep optional legacy parameter fallback on outer helpers only if needed so untouched unit tests continue compiling—never call `loadConfig()` inside the inner candidate scoring loop.
 - **Acceptance Criteria:**
